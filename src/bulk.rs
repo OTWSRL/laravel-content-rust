@@ -13,7 +13,7 @@ use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Notice};
 
 use crate::actor::{self, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE};
+use crate::entry::{Entry, Kind, Status, TABLE, of_kind};
 use crate::form::entry_id;
 use crate::rules::Standing;
 
@@ -96,7 +96,7 @@ async fn set_status(
     status: Status,
     trashed: Option<Status>,
 ) -> laravel::Result<u64> {
-    let entries = Entry::query().filter(Entry::kind.eq(kind) & Entry::id.is_in(ids) & Entry::status.eq(from));
+    let entries = Entry::query().filter(of_kind(kind) & Entry::id.is_in(ids) & Entry::status.eq(from));
 
     update!(entries {
         status: status,
@@ -110,7 +110,7 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
     // Held in the order of their keys, so that two bulk actions on the same entries wait for
     // each other and never for each other's second row.
     let held: Vec<Held> = db::table(TABLE)
-        .filter(Entry::kind.eq(kind) & Entry::id.is_in(ids))
+        .filter(of_kind(kind) & Entry::id.is_in(ids))
         .select(["id", "status", "trashed_status", "author_id", "published_at"])
         .order_by(Entry::id.asc())
         .lock_for_update()
@@ -169,12 +169,12 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
         }
         Act::Delete => {
             changed = Entry::query()
-                .filter(Entry::kind.eq(kind) & Entry::id.is_in(all.clone()) & Entry::status.eq(Status::Trash))
+                .filter(of_kind(kind) & Entry::id.is_in(all.clone()) & Entry::status.eq(Status::Trash))
                 .delete()
                 .await?;
             // A deleted page's children stay, as pages with no parent.
             if kind == Kind::Page {
-                let children = Entry::query().filter(Entry::kind.eq(kind) & Entry::parent_id.is_in(all.clone()));
+                let children = Entry::query().filter(of_kind(kind) & Entry::parent_id.is_in(all.clone()));
                 update!(children { parent_id: None::<i64> }).await?;
             }
         }

@@ -13,7 +13,7 @@ use otwdesign_admin::{
 };
 
 use crate::actor::{self, Actor};
-use crate::entry::{Entry, Kind, Status, TABLE, public_at};
+use crate::entry::{Entry, Kind, Status, TABLE, of_kind, public_at, status_is, status_known};
 use crate::rules::{Editing, Standing};
 use crate::when::{Zone, month_from_key, month_key, month_label};
 use crate::{bulk, form};
@@ -71,11 +71,11 @@ impl<U> Entries<U> {
 fn in_view(view: Option<&str>, now: Timestamp) -> Condition {
     match view {
         Some("publish") => public_at(now),
-        Some("future") => Entry::status.eq(Status::Publish) & Entry::published_at.gt(now),
-        Some("draft") => Entry::status.eq(Status::Draft),
-        Some("pending") => Entry::status.eq(Status::Pending),
-        Some("trash") => Entry::status.eq(Status::Trash),
-        _ => Entry::status.ne(Status::Trash),
+        Some("future") => status_is(Status::Publish) & Entry::published_at.gt(now),
+        Some("draft") => status_is(Status::Draft),
+        Some("pending") => status_is(Status::Pending),
+        Some("trash") => status_is(Status::Trash),
+        _ => status_known() & Entry::status.ne(Status::Trash),
     }
 }
 
@@ -143,7 +143,7 @@ struct CountedRow {
 #[laravel::once]
 async fn summary(kind: Kind, me: i64, sees_others: bool) -> laravel::Result<Arc<Summary>> {
     let now = laravel::now().timestamp();
-    let mut entries = db::table(TABLE).filter(Entry::kind.eq(kind));
+    let mut entries = db::table(TABLE).filter(of_kind(kind)).filter(status_known());
     if let Some(theirs) = shown_to(me, sees_others, now) {
         entries = entries.filter(theirs);
     }
@@ -320,9 +320,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         let now = laravel::now().timestamp();
         let view = query.view.as_deref();
         let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
-        let mut entries = db::table(TABLE)
-            .filter(Entry::kind.eq(self.kind))
-            .filter(in_view(view, now));
+        let mut entries = db::table(TABLE).filter(of_kind(self.kind)).filter(in_view(view, now));
         if let Some(theirs) = shown_to(editing.me, editing.others, now) {
             entries = entries.filter(theirs);
         }

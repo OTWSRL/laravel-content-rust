@@ -149,7 +149,10 @@ async fn install_gives_each_role_what_wordpress_gives_it(_app: Application) -> l
     assert_eq!(content(held_by_role("subscriber").await?), Vec::<String>::new());
     // The names are the ones the package says it registers.
     assert_eq!(otwdesign_content::capability::POSTS.publish, "publish_posts");
-    assert_eq!(otwdesign_content::capability::PAGES.delete_others, "delete_others_pages");
+    assert_eq!(
+        otwdesign_content::capability::PAGES.delete_others,
+        "delete_others_pages"
+    );
     assert_eq!(Kind::Page.capabilities().edit, "edit_pages");
 
     Ok(())
@@ -208,13 +211,17 @@ async fn the_menu_and_the_screens_are_for_those_who_hold_the_capability(app: App
             add(&app, &session, screen, &[("title", "Mine now"), ("status", "draft")])
                 .await
                 .assert_forbidden();
-            save(&app, &session, screen, id, &[("title", "Mine now"), ("status", "publish")])
-                .await
-                .assert_forbidden();
+            save(
+                &app,
+                &session,
+                screen,
+                id,
+                &[("title", "Mine now"), ("status", "publish")],
+            )
+            .await
+            .assert_forbidden();
             for action in ["trash", "restore", "delete"] {
-                bulk(&app, &session, screen, action, &[id])
-                    .await
-                    .assert_forbidden();
+                bulk(&app, &session, screen, action, &[id]).await.assert_forbidden();
             }
             app.post(format!("/admin/direct/{screen}"))
                 .with_cookies_from(&session)
@@ -271,20 +278,32 @@ async fn each_role_opens_and_saves_what_wordpress_lets_it(app: Application) -> l
                     through_admin.assert_redirect_to(&edit);
                     direct.assert_ok();
                     assert_eq!(direct.text(), "saved", "{case}");
-                    assert_eq!((after_admin.as_str(), after_direct.as_str()), ("Changed", "Changed"), "{case}");
+                    assert_eq!(
+                        (after_admin.as_str(), after_direct.as_str()),
+                        ("Changed", "Changed"),
+                        "{case}"
+                    );
                 }
                 Refuses => {
                     form_page.assert_forbidden();
                     through_admin.assert_forbidden();
                     direct.assert_forbidden();
-                    assert_eq!((after_admin.as_str(), after_direct.as_str()), (title.as_str(), title.as_str()), "{case}");
+                    assert_eq!(
+                        (after_admin.as_str(), after_direct.as_str()),
+                        (title.as_str(), title.as_str()),
+                        "{case}"
+                    );
                 }
                 NotThere => {
                     form_page.assert_not_found();
                     through_admin.assert_not_found();
                     direct.assert_ok();
                     assert_eq!(direct.text(), "gone", "{case}");
-                    assert_eq!((after_admin.as_str(), after_direct.as_str()), (title.as_str(), title.as_str()), "{case}");
+                    assert_eq!(
+                        (after_admin.as_str(), after_direct.as_str()),
+                        (title.as_str(), title.as_str()),
+                        "{case}"
+                    );
                 }
             }
         }
@@ -314,7 +333,9 @@ async fn each_role_trashes_restores_and_deletes_what_wordpress_lets_it(app: Appl
                 let before = (entry.status, entry.trashed_status);
 
                 let answered = bulk(&app, session, "posts", action, &[entry.id]).await;
-                let after = stored(entry.id).await?.map(|entry| (entry.status, entry.trashed_status));
+                let after = stored(entry.id)
+                    .await?
+                    .map(|entry| (entry.status, entry.trashed_status));
 
                 match (answer, action) {
                     (Does, "trash") => assert_eq!(after, Some((Status::Trash, Some(status))), "{case}"),
@@ -434,16 +455,25 @@ async fn each_capability_is_asked_for_by_name(app: Application) -> laravel::Resu
     let ottos = enter(&app, "Otto").await;
     visit(&app, &ottos, &edit(&draft)).await.assert_ok();
     visit(&app, &ottos, &edit(&published)).await.assert_forbidden();
-    save(&app, &ottos, "posts", published.id, &[("title", "Otto's"), ("status", "publish")])
-        .await
-        .assert_forbidden();
+    save(
+        &app,
+        &ottos,
+        "posts",
+        published.id,
+        &[("title", "Otto's"), ("status", "publish")],
+    )
+    .await
+    .assert_forbidden();
     bulk(&app, &ottos, "posts", "trash", &[published.id])
         .await
         .assert_forbidden();
     assert!(unchanged(&published).await?);
     // And publish nothing: Otto's form offers Draft and Pending, and a draft stays one.
     let statuses = page(&app, &ottos, &edit(&draft)).await["fields"][4]["options"].clone();
-    assert_eq!(statuses, serde_json::json!([["draft", "Draft"], ["pending", "Pending Review"]]));
+    assert_eq!(
+        statuses,
+        serde_json::json!([["draft", "Draft"], ["pending", "Pending Review"]])
+    );
 
     // `edit_published_posts` and `delete_published_posts` stop at one's own. Someone else's
     // published post is seen and shut; someone else's draft isn't there.
@@ -482,9 +512,7 @@ async fn each_capability_is_asked_for_by_name(app: Application) -> laravel::Resu
     let list = page(&app, &wims, "/admin/posts").await;
     assert_eq!(list["resource"]["bulk_actions"], serde_json::json!([]));
     for action in ["trash", "restore", "delete"] {
-        bulk(&app, &wims, "posts", action, &[draft.id])
-            .await
-            .assert_forbidden();
+        bulk(&app, &wims, "posts", action, &[draft.id]).await.assert_forbidden();
     }
     assert!(unchanged(&draft).await?);
     assert_eq!(Entry::query().count().await?, 3);
@@ -514,9 +542,15 @@ async fn a_capability_for_posts_opens_no_page(app: Application) -> laravel::Resu
     visit(&app, &arts, &format!("/admin/posts/{}/edit", page_of_eves.id))
         .await
         .assert_not_found();
-    save(&app, &arts, "posts", page_of_eves.id, &[("title", "A post now"), ("status", "publish")])
-        .await
-        .assert_not_found();
+    save(
+        &app,
+        &arts,
+        "posts",
+        page_of_eves.id,
+        &[("title", "A post now"), ("status", "publish")],
+    )
+    .await
+    .assert_not_found();
     let direct = app
         .put(format!("/admin/direct/posts/{}", page_of_eves.id))
         .with_cookies_from(&arts)
@@ -526,10 +560,17 @@ async fn a_capability_for_posts_opens_no_page(app: Application) -> laravel::Resu
     for action in ["trash", "delete", "restore"] {
         let answered = bulk(&app, &arts, "posts", action, &[page_of_eves.id]).await;
         answered.assert_redirect_to("/admin/posts");
-        assert_eq!(notice(&app, &answered, "/admin/posts").await["kind"], "error", "{action}");
+        assert_eq!(
+            notice(&app, &answered, "/admin/posts").await["kind"],
+            "error",
+            "{action}"
+        );
     }
     let now = stored(page_of_eves.id).await?.unwrap();
-    assert_eq!((now.kind, now.status, now.title.as_str()), (Kind::Page, Status::Draft, "Art's page"));
+    assert_eq!(
+        (now.kind, now.status, now.title.as_str()),
+        (Kind::Page, Status::Draft, "Art's page")
+    );
     assert!(titles(&page(&app, &arts, "/admin/posts").await).is_empty());
 
     Ok(())

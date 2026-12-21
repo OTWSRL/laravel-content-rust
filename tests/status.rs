@@ -1,0 +1,590 @@
+//! Draft, Pending Review, Published, Scheduled and Trash: who may set which, what the date
+//! does, and what the Trash remembers.
+
+mod common;
+
+use common::*;
+use laravel::testing::prelude::*;
+use otwdesign_content::{Entry, Kind, Status};
+use serde_json::json;
+
+const NOW: &str = "2026-12-22T10:00:00Z";
+
+fn field<'a>(props: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
+    props["fields"]
+        .as_array()
+        .expect("a form has fields")
+        .iter()
+        .find(|field| field["key"] == key)
+        .unwrap_or_else(|| panic!("no field named {key}"))
+}
+
+/// A contributor writes and hands in. Their form offers Draft and Pending Review; Published,
+/// sent by hand, is refused by the admin's reading of the form and by the resource itself.
+#[laravel::test(app = create)]
+async fn a_contributor_submits_for_review_and_never_publishes(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    account_as("Cy", "contributor").await?;
+    account_as("Art", "author").await?;
+    let (cys, arts) = (enter(&app, "Cy").await, enter(&app, "Art").await);
+    let offered = json!([["draft", "Draft"], ["pending", "Pending Review"]]);
+
+    let new = page(&app, &cys, "/admin/posts/new").await;
+    assert_eq!(field(&new, "status")["options"], offered);
+    assert_eq!(field(&new, "published_at")["disabled"], true);
+    // An author's form offers Published too, and lets them choose the date.
+    let authors = page(&app, &arts, "/admin/posts/new").await;
+    assert_eq!(
+        field(&authors, "status")["options"],
+        json!([
+            ["draft", "Draft"],
+            ["pending", "Pending Review"],
+            ["publish", "Published"]
+        ])
+    );
+    assert_eq!(field(&authors, "published_at")["disabled"], false);
+
+    // Published, sent by hand to the add screen: the form goes back with what is wrong.
+    let refused = add(&app, &cys, "posts", &[("title", "Sneaky"), ("status", "publish")]).await;
+    refused.assert_redirect_to("/admin/posts/new");
+    assert_eq!(
+        errors(&app, &refused, "/admin/posts/new").await,
+        json!({ "status": "Choose one of the options for Status." })
+    );
+    // And sent straight to the resource, past the form: refused there too.
+    for status in ["publish", "trash", "future", "Publish", ""] {
+        app.post("/admin/direct/posts")
+            .with_cookies_from(&cys)
+            .form(form(&[("title", "Sneaky"), ("status", status)]))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(Entry::query().count().await?, 0);
+
+    // A draft, then handed in.
+    add(&app, &cys, "posts", &[("title", "My piece"), ("status", "draft")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    let piece = titled("My piece").await?;
+    let edit = format!("/admin/posts/{}/edit", piece.id);
+    assert_eq!(field(&page(&app, &cys, &edit).await, "status")["options"], offered);
+    save(
+        &app,
+        &cys,
+        "posts",
+        piece.id,
+        &[("title", "My piece"), ("status", "pending")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(stored(piece.id).await?.unwrap().status, Status::Pending);
+
+    // Publishing their own piece, by hand, at both doors.
+    let refused = save(
+        &app,
+        &cys,
+        "posts",
+        piece.id,
+        &[("title", "My piece"), ("status", "publish")],
+    )
+    .await;
+    refused.assert_redirect_to(&edit);
+    assert_eq!(
+        errors(&app, &refused, &edit).await,
+        json!({ "status": "Choose one of the options for Status." })
+    );
+    for status in ["publish", "trash", "nope"] {
+        app.put(format!("/admin/direct/posts/{}", piece.id))
+            .with_cookies_from(&cys)
+            .form(form(&[("title", "Mine, live"), ("status", status)]))
+            .await
+            .assert_forbidden();
+    }
+    let now = stored(piece.id).await?.unwrap();
+    assert_eq!((now.status, now.title.as_str()), (Status::Pending, "My piece"));
+    assert!(!now.is_public());
+
+    // A date sent by hand schedules nothing and back-dates nothing: it isn't theirs to choose.
+    for typed in ["2020-01-01T00:00", "2031-01-01T00:00"] {
+        let direct = app
+            .put(format!("/admin/direct/posts/{}", piece.id))
+            .with_cookies_from(&cys)
+            .form(form(&[
+                ("title", "My piece"),
+                ("status", "pending"),
+                ("published_at", typed),
+            ]))
+            .await;
+        assert_eq!(direct.text(), "saved");
+        assert_eq!(stored(piece.id).await?.unwrap().published_at, moment(NOW), "{typed}");
+    }
+
+    // An editor publishes it. From then on it is shut to the contributor who wrote it.
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    save(
+        &app,
+        &eves,
+        "posts",
+        piece.id,
+        &[("title", "My piece"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert!(stored(piece.id).await?.unwrap().is_public());
+    visit(&app, &cys, &edit).await.assert_forbidden();
+    save(
+        &app,
+        &cys,
+        "posts",
+        piece.id,
+        &[("title", "Changed live"), ("status", "draft")],
+    )
+    .await
+    .assert_forbidden();
+    bulk(&app, &cys, "posts", "trash", &[piece.id]).await.assert_forbidden();
+    let now = stored(piece.id).await?.unwrap();
+    assert_eq!((now.status, now.title.as_str()), (Status::Publish, "My piece"));
+
+    Ok(())
+}
+
+/// An entry published for a later time is scheduled: it is not public until that time, and
+/// then it is, with nothing run in between.
+#[laravel::test(app = create)]
+async fn an_entry_published_for_later_is_scheduled_until_its_time(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    account_as("Art", "author").await?;
+    let arts = enter(&app, "Art").await;
+
+    add(&app, &arts, "posts", &[("title", "Out now"), ("status", "publish")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    add(
+        &app,
+        &arts,
+        "posts",
+        &[
+            ("title", "Out later"),
+            ("status", "publish"),
+            ("published_at", "2026-12-22T10:30"),
+        ],
+    )
+    .await
+    .assert_redirect_to("/admin/posts");
+    let (out_now, later) = (titled("Out now").await?, titled("Out later").await?);
+    assert_eq!(out_now.published_at, moment(NOW));
+    assert_eq!(later.published_at, moment("2026-12-22T10:30:00Z"));
+    assert_eq!(
+        (later.status, later.is_public(), later.is_scheduled()),
+        (Status::Publish, false, true)
+    );
+    assert!(out_now.is_public() && !out_now.is_scheduled());
+
+    let list = page(&app, &arts, "/admin/posts").await;
+    assert_eq!(list["rows"][0]["cells"]["date"], "Scheduled 2026/12/22 at 10:30 am");
+    assert_eq!(list["rows"][1]["cells"]["date"], "Published 2026/12/22 at 10:00 am");
+    assert_eq!((counts(&list)["publish"], counts(&list)["future"]), (1, 1));
+    assert_eq!(
+        titles(&page(&app, &arts, "/admin/posts?view=future").await),
+        ["Out later"]
+    );
+    assert_eq!(
+        titles(&page(&app, &arts, "/admin/posts?view=publish").await),
+        ["Out now"]
+    );
+
+    // One second before its time it is still scheduled; at its time, and after, it is public.
+    for (at, public) in [
+        ("2026-12-22T10:29:59Z", false),
+        ("2026-12-22T10:30:00Z", true),
+        ("2026-12-22T10:30:01Z", true),
+    ] {
+        app.travel_to(moment(at));
+        let later = stored(later.id).await?.unwrap();
+        assert_eq!(later.is_public(), public, "{at}");
+        let names: Vec<String> = otwdesign_content::published(Kind::Post)
+            .get()
+            .await?
+            .into_iter()
+            .map(|entry| entry.title)
+            .collect();
+        let found = otwdesign_content::find_published(Kind::Post, "out-later").await?;
+        if public {
+            assert_eq!(names, ["Out later", "Out now"], "{at}");
+            assert_eq!(found.map(|entry| entry.id), Some(later.id), "{at}");
+        } else {
+            assert_eq!(names, ["Out now"], "{at}");
+            assert!(found.is_none(), "{at}");
+        }
+    }
+    let arts = enter(&app, "Art").await;
+    let list = page(&app, &arts, "/admin/posts").await;
+    assert_eq!((counts(&list)["publish"], counts(&list)["future"]), (2, 0));
+    assert_eq!(list["rows"][0]["cells"]["date"], "Published 2026/12/22 at 10:30 am");
+
+    Ok(())
+}
+
+/// Until an entry is published its date follows its saves; published, it keeps its date; and a
+/// date the person types is taken as typed.
+#[laravel::test(app = create)]
+async fn a_date_follows_the_saves_until_the_entry_is_published(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    account_as("Art", "author").await?;
+    let arts = enter(&app, "Art").await;
+    add(&app, &arts, "posts", &[("title", "Piece"), ("status", "draft")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    let piece = titled("Piece").await?;
+    let edit = format!("/admin/posts/{}/edit", piece.id);
+    assert_eq!(piece.published_at, moment(NOW));
+    let date = async || -> laravel::Result<String> { Ok(stored(piece.id).await?.unwrap().published_at.to_string()) };
+    // What the form shows for the date, sent back as it is: the person chose nothing.
+    let shown = async |session: &laravel::testing::TestResponse| -> String {
+        page(&app, session, &edit).await["values"]["published_at"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    app.travel_to(moment("2026-12-22T10:10:00Z"));
+    let arts = enter(&app, "Art").await;
+    assert_eq!(shown(&arts).await, "2026-12-22T10:00");
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece"),
+            ("status", "draft"),
+            ("published_at", "2026-12-22T10:00"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(date().await?, "2026-12-22T10:10:00Z", "a draft saved again");
+
+    app.travel_to(moment("2026-12-22T10:20:00Z"));
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece"),
+            ("status", "publish"),
+            ("published_at", "2026-12-22T10:10"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(
+        date().await?,
+        "2026-12-22T10:20:00Z",
+        "published now, not when it was begun"
+    );
+
+    app.travel_to(moment("2026-12-22T10:30:00Z"));
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece, mended"),
+            ("status", "publish"),
+            ("published_at", "2026-12-22T10:20"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(
+        date().await?,
+        "2026-12-22T10:20:00Z",
+        "a published entry keeps its date"
+    );
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[("title", "Piece, mended"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(date().await?, "2026-12-22T10:20:00Z", "and with no date sent at all");
+
+    // A date typed is the date: an earlier one back-dates, a later one schedules.
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece, mended"),
+            ("status", "publish"),
+            ("published_at", "2026-11-05T08:15"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(date().await?, "2026-11-05T08:15:00Z");
+    assert_eq!(stored(piece.id).await?.unwrap().month, 202_611);
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece, mended"),
+            ("status", "publish"),
+            ("published_at", "2027-01-02T03:04"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(date().await?, "2027-01-02T03:04:00Z");
+    assert!(stored(piece.id).await?.unwrap().is_scheduled());
+    assert_eq!(stored(piece.id).await?.unwrap().month, 202_701);
+    // Taken back to a draft with its later date, it keeps it: it is still planned for then.
+    save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[
+            ("title", "Piece, mended"),
+            ("status", "draft"),
+            ("published_at", "2027-01-02T03:04"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(date().await?, "2027-01-02T03:04:00Z");
+    // What isn't a date is refused by name, and nothing of the form is saved.
+    let refused = save(
+        &app,
+        &arts,
+        "posts",
+        piece.id,
+        &[("title", "Other"), ("status", "draft"), ("published_at", "next week")],
+    )
+    .await;
+    refused.assert_redirect_to(&edit);
+    assert_eq!(
+        errors(&app, &refused, &edit).await,
+        json!({ "published_at": "Enter a date and a time for Publish on." })
+    );
+    assert_eq!(stored(piece.id).await?.unwrap().title, "Piece, mended");
+
+    Ok(())
+}
+
+/// The Trash remembers what an entry was, and gives it back. In the Trash an entry has no edit
+/// screen and is not public; outside it, nothing is deleted for good.
+#[laravel::test(app = create)]
+async fn the_trash_remembers_the_status_to_restore_to(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let earlier = moment("2026-12-01T09:00:00Z");
+    let later = moment("2027-02-01T09:00:00Z");
+    let mut entries = Vec::new();
+    for (title, status, at) in [
+        ("A draft", Status::Draft, earlier),
+        ("A pending", Status::Pending, earlier),
+        ("A published", Status::Publish, earlier),
+        ("A scheduled", Status::Publish, later),
+    ] {
+        entries.push(plant(Kind::Post, &eve, title, status, at).await?);
+    }
+    let ids: Vec<i64> = entries.iter().map(|entry| entry.id).collect();
+    let said = async |answered: &laravel::testing::TestResponse| -> String {
+        notice(&app, answered, "/admin/posts").await["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    // Outside the Trash, "Restore" and "Delete Permanently" change nothing.
+    for (action, nothing) in [
+        ("restore", "No posts were restored."),
+        ("delete", "No posts were deleted."),
+    ] {
+        let answered = bulk(&app, &eves, "posts", action, &ids).await;
+        assert_eq!(
+            said(&answered).await,
+            format!("{nothing} 4 not in the Trash, and left as they are."),
+        );
+        for entry in &entries {
+            let now = stored(entry.id).await?.expect("still there");
+            assert_eq!((now.status, now.trashed_status), (entry.status, None), "{action}");
+        }
+    }
+
+    let answered = bulk(&app, &eves, "posts", "trash", &ids).await;
+    assert_eq!(said(&answered).await, "4 posts moved to the Trash.");
+    for entry in &entries {
+        let now = stored(entry.id).await?.unwrap();
+        assert_eq!(
+            (now.status, now.trashed_status),
+            (Status::Trash, Some(entry.status)),
+            "{}",
+            entry.title
+        );
+        assert_eq!(now.published_at, entry.published_at, "{}", entry.title);
+        assert!(!now.is_public() && !now.is_scheduled(), "{}", entry.title);
+        // No edit screen, and no save, at either door.
+        let edit = format!("/admin/posts/{}/edit", entry.id);
+        visit(&app, &eves, &edit).await.assert_not_found();
+        save(
+            &app,
+            &eves,
+            "posts",
+            entry.id,
+            &[("title", "Out of the Trash"), ("status", "publish")],
+        )
+        .await
+        .assert_not_found();
+        let direct = app
+            .put(format!("/admin/direct/posts/{}", entry.id))
+            .with_cookies_from(&eves)
+            .form(form(&[("title", "Out of the Trash"), ("status", "publish")]))
+            .await;
+        assert_eq!(direct.text(), "gone");
+        assert_eq!(stored(entry.id).await?.unwrap().status, Status::Trash);
+    }
+    assert!(otwdesign_content::published(Kind::Post).get().await?.is_empty());
+    let trash = page(&app, &eves, "/admin/posts?view=trash").await;
+    assert_eq!(titles(&trash).len(), 4);
+    assert_eq!(
+        locked(&trash).len(),
+        4,
+        "an entry in the Trash has no way into an edit screen"
+    );
+    assert!(
+        titles(&page(&app, &eves, "/admin/posts").await).is_empty(),
+        "All leaves the Trash out"
+    );
+    // Trashed again, they are already there.
+    let answered = bulk(&app, &eves, "posts", "trash", &ids[..2]).await;
+    assert_eq!(
+        said(&answered).await,
+        "No posts were moved to the Trash. 2 already in the Trash."
+    );
+
+    // Restored, each is what it was.
+    let answered = bulk(&app, &eves, "posts", "restore", &ids).await;
+    assert_eq!(said(&answered).await, "4 posts restored from the Trash.");
+    for entry in &entries {
+        let now = stored(entry.id).await?.unwrap();
+        assert_eq!(
+            (now.status, now.trashed_status),
+            (entry.status, None),
+            "{}",
+            entry.title
+        );
+        assert_eq!(
+            (now.published_at, now.title.as_str()),
+            (entry.published_at, entry.title.as_str())
+        );
+    }
+    assert_eq!(otwdesign_content::published(Kind::Post).get().await?.len(), 1);
+
+    // Deleted for good from the Trash only: one in it, one outside it, ticked together.
+    bulk(&app, &eves, "posts", "trash", &ids[..1]).await;
+    let answered = bulk(&app, &eves, "posts", "delete", &ids[..2]).await;
+    assert_eq!(
+        said(&answered).await,
+        "1 post permanently deleted. 1 not in the Trash, and left as they are."
+    );
+    assert!(stored(ids[0]).await?.is_none());
+    assert_eq!(stored(ids[1]).await?.unwrap().status, Status::Pending);
+    // An action the screen doesn't have is refused, whoever asks.
+    for action in ["publish", "destroy", "Trash"] {
+        bulk(&app, &eves, "posts", action, &ids[1..]).await.assert_forbidden();
+    }
+    assert_eq!(Entry::query().count().await?, 3);
+
+    Ok(())
+}
+
+fn in_rome() -> Application {
+    bare().with_env("CONTENT_TIMEZONE", "Europe/Rome").create()
+}
+
+/// A date is typed and shown in the application's time zone, and stored as the moment it names.
+#[laravel::test(app = in_rome)]
+async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-31T22:00:00Z"));
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+
+    add(
+        &app,
+        &eves,
+        "posts",
+        &[
+            ("title", "New year"),
+            ("status", "publish"),
+            ("published_at", "2027-01-01T00:30"),
+        ],
+    )
+    .await
+    .assert_redirect_to("/admin/posts");
+    let entry = titled("New year").await?;
+    // Half past midnight in Rome is half past eleven the evening before in UTC.
+    assert_eq!(entry.published_at, moment("2026-12-31T23:30:00Z"));
+    assert_eq!(entry.month, 202_701);
+    let form = page(&app, &eves, &format!("/admin/posts/{}/edit", entry.id)).await;
+    assert_eq!(form["values"]["published_at"], "2027-01-01T00:30");
+    assert!(
+        field(&form, "published_at")["help"]
+            .as_str()
+            .unwrap()
+            .contains("Europe/Rome")
+    );
+    let list = page(&app, &eves, "/admin/posts").await;
+    assert_eq!(list["rows"][0]["cells"]["date"], "Scheduled 2027/01/01 at 12:30 am");
+    assert_eq!(
+        list["resource"]["filters"],
+        json!([{ "key": "month", "label": "All dates", "options": [["2027-01", "January 2027"]] }])
+    );
+    // A draft added now is dated now, which is eleven in the evening in Rome, in December.
+    add(&app, &eves, "posts", &[("title", "Old year"), ("status", "draft")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    assert_eq!(titled("Old year").await?.month, 202_612);
+    assert_eq!(
+        titles(&page(&app, &eves, "/admin/posts?filter[month]=2026-12").await),
+        ["Old year"]
+    );
+    assert_eq!(
+        titles(&page(&app, &eves, "/admin/posts?filter[month]=2027-01").await),
+        ["New year"]
+    );
+
+    Ok(())
+}
+
+/// A time zone nobody knows stops the application where its owner sees it.
+#[laravel::test]
+async fn an_unknown_time_zone_stops_the_application_from_starting() {
+    // An empty setting is an unset one, which is UTC.
+    for (zone, starts) in [
+        ("Mars/Olympus", false),
+        ("Europe/Rome; drop table", false),
+        ("", true),
+        ("UTC", true),
+        ("America/Chicago", true),
+    ] {
+        let booted = bare().with_env("CONTENT_TIMEZONE", zone).create().boot().await;
+        match (booted, starts) {
+            (Ok(_), true) => {}
+            (Err(error), false) => assert!(error.to_string().contains("CONTENT_TIMEZONE"), "{zone:?}: {error}"),
+            (booted, _) => panic!("{zone:?}: started is {}, and should be {starts}", booted.is_ok()),
+        }
+    }
+}

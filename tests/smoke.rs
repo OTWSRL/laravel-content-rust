@@ -15,12 +15,19 @@ async fn an_editor_adds_a_post_and_finds_it_in_the_list(app: Application) -> lar
         &app,
         &eves,
         "posts",
-        &[("title", "Hello World"), ("body", "<p>First.</p>"), ("status", "publish")],
+        &[
+            ("title", "Hello World"),
+            ("body", "<p>First.</p>"),
+            ("status", "publish"),
+        ],
     )
     .await
     .assert_redirect_to("/admin/posts");
     let entry = titled("Hello World").await?;
-    assert_eq!((entry.kind, entry.status, entry.slug.as_str()), (Kind::Post, Status::Publish, "hello-world"));
+    assert_eq!(
+        (entry.kind, entry.status, entry.slug.as_str()),
+        (Kind::Post, Status::Publish, "hello-world")
+    );
     assert!(entry.is_public());
 
     let list = page(&app, &eves, "/admin/posts").await;

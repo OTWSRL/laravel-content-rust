@@ -1,6 +1,6 @@
 //! An entry: a post or a page, and how the application's own pages read what is published.
 
-use laravel::db::{Builder, Condition};
+use laravel::db::{self, Builder, Condition};
 use laravel::model::{Changes, Draft, Hooks, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -166,10 +166,30 @@ impl Entry {
     }
 }
 
+/// Entries that are `status`, by the status's own spelling.
+///
+/// The status is asked for twice. MySQL and MariaDB read `Publish`, and MariaDB `publish `, as
+/// the status `publish`; the second asking takes the spelling as it is written. So a row that
+/// something else stored under a status of its own is that status on no database: it is not
+/// public, and no view of the list counts or shows it.
+pub(crate) fn status_is(status: Status) -> Condition {
+    Entry::status.eq(status) & db::col("status").like_case_sensitive(status.name())
+}
+
+/// Entries in one of the four statuses there are.
+pub(crate) fn status_known() -> Condition {
+    db::any([Status::Draft, Status::Pending, Status::Publish, Status::Trash].map(status_is))
+}
+
 /// What makes an entry public at `now`: it is published, and its date has come. A draft, an
 /// entry waiting for review, one in the Trash and one scheduled for later are not.
 pub(crate) fn public_at(now: Timestamp) -> Condition {
-    Entry::status.eq(Status::Publish) & Entry::published_at.le(now)
+    status_is(Status::Publish) & Entry::published_at.le(now)
+}
+
+/// Entries of `kind`, by the kind's own spelling, for the same reason.
+pub(crate) fn of_kind(kind: Kind) -> Condition {
+    Entry::kind.eq(kind) & db::col("type").like_case_sensitive(kind.name())
 }
 
 /// The published entries of one kind, newest first: what the application's own pages may show.
@@ -189,7 +209,7 @@ pub(crate) fn public_at(now: Timestamp) -> Condition {
 #[must_use]
 pub fn published(kind: Kind) -> Builder<Entry> {
     Entry::query()
-        .filter(Entry::kind.eq(kind) & public_at(laravel::now().timestamp()))
+        .filter(of_kind(kind) & public_at(laravel::now().timestamp()))
         .order_by(Entry::published_at.desc())
         .order_by(Entry::id.desc())
 }

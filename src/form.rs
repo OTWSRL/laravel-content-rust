@@ -15,7 +15,7 @@ use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, shown};
 
 use crate::actor::{self, Actor, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE};
+use crate::entry::{Entry, Kind, Status, TABLE, of_kind};
 use crate::rules::{Editing, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -48,10 +48,7 @@ pub(crate) fn entry_id(id: &str) -> Option<i64> {
 /// what the form is drawn from. A save reads the entry again, behind its lock.
 #[laravel::once]
 async fn loaded(kind: Kind, id: i64) -> laravel::Result<Option<Arc<Entry>>> {
-    let entry = Entry::query()
-        .filter(Entry::id.eq(id) & Entry::kind.eq(kind))
-        .first()
-        .await?;
+    let entry = Entry::query().filter(Entry::id.eq(id) & of_kind(kind)).first().await?;
 
     Ok(entry.map(Arc::new))
 }
@@ -92,7 +89,7 @@ impl Tree {
     /// the other, and the second sees what the first did.
     async fn read(kind: Kind, hold: bool) -> laravel::Result<Self> {
         let nodes = db::table(TABLE)
-            .filter(Entry::kind.eq(kind))
+            .filter(of_kind(kind))
             .select([
                 "id",
                 "parent_id",
@@ -351,6 +348,8 @@ async fn free_slug(kind: Kind, current: Option<&Entry>, values: &Values, now: Ti
         return Ok(entry.slug.clone());
     }
     let text = if typed.is_empty() { value(values, TITLE) } else { typed };
+    // Asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose
+    // kind is spelled in capitals, and a slug that only such a row has is taken all the same.
     let mut others = db::table(TABLE).filter(Entry::kind.eq(kind));
     if let Some(entry) = current {
         others = others.filter(Entry::id.ne(entry.id));
@@ -529,7 +528,7 @@ async fn save<U: AdminUser>(
         None
     };
     let entry = Entry::query()
-        .filter(Entry::id.eq(id) & Entry::kind.eq(kind))
+        .filter(Entry::id.eq(id) & of_kind(kind))
         .lock_for_update()
         .first()
         .await?;
