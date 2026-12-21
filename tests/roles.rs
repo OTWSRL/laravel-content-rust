@@ -520,6 +520,63 @@ async fn each_capability_is_asked_for_by_name(app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// The resource asks for its own capabilities itself. The admin asks first, at its own routes;
+/// asked straight, with nothing in front, the resource still refuses whoever lacks `edit_posts`
+/// or `delete_posts`, whatever else they hold, and runs no action it doesn't have.
+#[laravel::test(app = create)]
+async fn the_resource_itself_asks_for_the_capability_and_names_every_action(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    // Everything for other people's and published posts, and neither of the two that come first.
+    role_with(
+        "no_base",
+        &[
+            "access_admin",
+            "edit_others_posts",
+            "edit_published_posts",
+            "publish_posts",
+            "delete_others_posts",
+            "delete_published_posts",
+        ],
+    )
+    .await?;
+    account_as("Nob", "no_base").await?;
+    let (nobs, eves) = (enter(&app, "Nob").await, enter(&app, "Eve").await);
+    let draft = entry_of(&people, "editor", Status::Draft, "Eve's draft").await?;
+    let direct_bulk = async |session: &TestResponse, action: &str, id: i64| {
+        app.post("/admin/direct/posts/bulk")
+            .with_cookies_from(session)
+            .form([("action", action.to_owned()), ("ids[]", id.to_string())])
+            .await
+    };
+
+    app.put(format!("/admin/direct/posts/{}", draft.id))
+        .with_cookies_from(&nobs)
+        .form(form(&[("title", "Nob's now"), ("status", "publish")]))
+        .await
+        .assert_forbidden();
+    for action in ["trash", "restore", "delete"] {
+        direct_bulk(&nobs, action, draft.id).await.assert_forbidden();
+    }
+    // An action the screen doesn't have is refused for an editor too, and does nothing: least
+    // of all the action that deletes.
+    for action in ["publish", "destroy", "Delete", "deletes", ""] {
+        direct_bulk(&eves, action, draft.id).await.assert_forbidden();
+    }
+    let now = stored(draft.id).await?.expect("the draft is still there");
+    assert_eq!((now.title.as_str(), now.status), ("Eve's draft", Status::Draft));
+    // The same door does what it is asked when the action is one of the three.
+    let trashed = direct_bulk(&eves, "trash", draft.id).await;
+    trashed.assert_ok();
+    assert!(
+        trashed.text().contains("1 post moved to the Trash."),
+        "{}",
+        trashed.text()
+    );
+    assert_eq!(stored(draft.id).await?.unwrap().status, Status::Trash);
+
+    Ok(())
+}
+
 /// Posts and pages have capabilities of their own. Holding every one for posts opens no page.
 #[laravel::test(app = create)]
 async fn a_capability_for_posts_opens_no_page(app: Application) -> laravel::Result<()> {

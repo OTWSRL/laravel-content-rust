@@ -217,6 +217,28 @@ async fn direct_update(Params((slug, id)): Params<(String, String)>, request: Re
     })
 }
 
+/// What the bulk controls send.
+#[laravel::input]
+pub struct Ticked {
+    action: Option<String>,
+    ids: Option<Vec<String>>,
+}
+
+/// `POST {admin}/direct/{screen}/bulk`: the same for the resource's `bulk`, past the admin's own
+/// look at the action and at who may run it.
+async fn direct_bulk(Params(slug): Params<String>, request: Request) -> laravel::Result<String> {
+    let ticked = request.parse::<Ticked>()?;
+    let notice = screen(&slug)?
+        .bulk(
+            &request,
+            &ticked.action.unwrap_or_default(),
+            &ticked.ids.unwrap_or_default(),
+        )
+        .await?;
+
+    Ok(format!("{notice:?}"))
+}
+
 /// A host with a database, its users, the admin and this package.
 pub fn bare() -> ApplicationBuilder {
     host(None)
@@ -252,6 +274,7 @@ fn host(megabytes: Option<usize>) -> ApplicationBuilder {
             app.admin().routes(|route| {
                 route.post("/direct/{screen}", direct_create);
                 route.put("/direct/{screen}/{id}", direct_update);
+                route.post("/direct/{screen}/bulk", direct_bulk);
             });
         })
 }
