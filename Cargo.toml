@@ -1,0 +1,43 @@
+[package]
+name = "otwdesign-laravel-content"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Posts and Pages for OTW Admin, the WordPress-style admin panel for Laravel Rust"
+readme = "README.md"
+license = "Apache-2.0"
+keywords = ["laravel", "admin", "cms", "posts", "pages"]
+categories = ["web-programming"]
+include = ["/src/", "/database/migrations/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE"]
+publish = false
+
+[lib]
+name = "otwdesign_content"
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "0.4", default-features = false, features = ["database"] }
+# The admin this package adds its screens to. It lives on the branch `content-fields` for now,
+# in the worktree beside this one: once that branch is merged, this path is `../laravel-admin-rust`.
+otwdesign-laravel-admin = { path = "../laravel-admin-rust-next" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Turns a title into a slug: its language maps and its rules, so a slug here reads as one made
+# anywhere else in the application. Which slugs are taken is asked here, in one query.
+spatie-laravel-sluggable = "0.1.2"
+tracing = "0.1"
+
+[dev-dependencies]
+# Every driver, so that the same tests run on each database: `CONTENT_TEST_DATABASE_URL` picks one.
+laravel = { package = "laravel-rust", version = "0.4", default-features = false, features = [
+    "inertia",
+    "minijinja",
+    "database-sqlite",
+    "database-postgres",
+    "database-mysql",
+] }
+serde_json = "1"
+spatie-laravel-permission = "=0.1.7"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

@@ -1,0 +1,151 @@
+//! Who is asking, and what they hold.
+
+use std::collections::BTreeMap;
+
+use laravel::prelude::Request;
+use otwdesign_admin::{Access, AdminUser};
+
+use crate::entry::Kind;
+use crate::rules::{Deleting, Editing};
+
+/// The signed-in person: their key, and what Spatie says they may do.
+#[derive(Debug, Clone)]
+pub(crate) struct Actor {
+    pub(crate) id: i64,
+    access: Access,
+}
+
+/// The key `id` stands for in the application's user model.
+fn key<U: AdminUser>(id: i64) -> Option<U::Key> {
+    serde_json::from_value(serde_json::Value::from(id)).ok()
+}
+
+/// The key of the user an [`Access`] is for. An entry keeps its author's key as a number, as
+/// Spatie's own tables keep a user's.
+fn id_of(access: &Access) -> laravel::Result<i64> {
+    access.user_id().parse().map_err(|_| {
+        laravel::Error::msg(format!(
+            "the content screens need users with an integer key, and the signed-in user's is `{}`",
+            access.user_id()
+        ))
+    })
+}
+
+impl Actor {
+    /// The person this request was let in as. Their grants are the ones the admin read when
+    /// the request arrived.
+    pub(crate) fn of(request: &Request) -> laravel::Result<Self> {
+        let Some(access) = Access::of(request) else {
+            laravel::abort!(403);
+        };
+
+        Ok(Self {
+            id: id_of(&access)?,
+            access,
+        })
+    }
+
+    /// What the person may do when writing entries of `kind`.
+    pub(crate) async fn editing(&self, kind: Kind) -> laravel::Result<Editing> {
+        let names = kind.capabilities();
+
+        Ok(Editing {
+            me: self.id,
+            own: self.access.can(names.edit).await?,
+            others: self.access.can(names.edit_others).await?,
+            published: self.access.can(names.edit_published).await?,
+            publish: self.access.can(names.publish).await?,
+        })
+    }
+
+    /// What the person may do when trashing, restoring and deleting entries of `kind`.
+    pub(crate) async fn deleting(&self, kind: Kind) -> laravel::Result<Deleting> {
+        let names = kind.capabilities();
+
+        Ok(Deleting {
+            me: self.id,
+            own: self.access.can(names.delete).await?,
+            others: self.access.can(names.delete_others).await?,
+            published: self.access.can(names.delete_published).await?,
+            sees_others: self.access.can(names.edit_others).await?,
+        })
+    }
+}
+
+/// The account a request was let in as: its key, and the password it had then.
+#[derive(Debug, Clone)]
+pub(crate) struct Entered {
+    id: i64,
+    password: Option<String>,
+}
+
+/// The account behind this request, as it was when the request arrived.
+pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<Entered> {
+    let user: Option<U> = request.user().await?;
+    let Some(user) = user else {
+        laravel::abort!(403);
+    };
+
+    Ok(Entered {
+        id: Actor::of(request)?.id,
+        password: user.auth_password().map(|hash| hash.as_str().to_owned()),
+    })
+}
+
+/// The person as they are now, read again: themselves, and what they hold.
+///
+/// A request carries what was true when it arrived. A change asks again inside its transaction,
+/// once it holds the rows it changes: while it waited for them, the person may have lost a
+/// role, or the account may have been taken back from whoever held its session by a new
+/// password. Such a change is refused.
+pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Actor> {
+    let user = match key::<U>(entered.id) {
+        Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
+        None => None,
+    };
+    let Some(user) = user else {
+        laravel::abort!(403);
+    };
+    if user.auth_password().map(|hash| hash.as_str()) != entered.password.as_deref() {
+        laravel::abort!(403);
+    }
+
+    Ok(Actor {
+        id: entered.id,
+        access: Access::for_user(&user).await?,
+    })
+}
+
+/// The names the admin shows for the users `ids`, in one query however many there are. A user
+/// who is gone, or who isn't the admin's to show, has no name here.
+pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap<i64, String>> {
+    let keys: Vec<U::Key> = ids.iter().filter_map(|id| key::<U>(*id)).collect();
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let users: Vec<U> = U::admin_users().filter(U::META.key.is_in(keys)).get().await?;
+
+    Ok(users
+        .into_iter()
+        .filter_map(|user| Some((user.auth_id().to_string().parse().ok()?, user.admin_name())))
+        .collect())
+}
+
+/// Runs a change to its end, whatever becomes of the request that asked for it.
+///
+/// The framework stops a handler at its next wait once its client has gone. A change runs as a
+/// task of its own, with the line it leaves in the log, and the handler waits for the task: a
+/// client that hangs up takes the wait away and nothing else. So a change is made and logged,
+/// or not made at all.
+pub(crate) async fn to_the_end<T, F>(change: F) -> laravel::Result<T>
+where
+    F: Future<Output = laravel::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    match laravel::task::spawn(change).await {
+        Ok(done) => done,
+        Err(stopped) => Err(laravel::Error::msg(format!(
+            "a change to content stopped before its end: {stopped}"
+        ))),
+    }
+}

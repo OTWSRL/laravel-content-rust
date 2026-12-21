@@ -1,0 +1,100 @@
+//! The capabilities this package brings: WordPress's own, by WordPress's names, and the roles
+//! that start with each.
+//!
+//! Each is a Spatie permission that `admin:install` creates. After that, the Roles screen and
+//! Spatie decide who holds what, and every check here asks them.
+
+use otwdesign_admin::Admin;
+use otwdesign_admin::capability::{AUTHOR, CONTRIBUTOR, EDITOR};
+
+use crate::entry::Kind;
+
+/// The seven capabilities of one kind of content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Write entries of one's own, and see the list.
+    pub edit: &'static str,
+    /// Write other people's entries.
+    pub edit_others: &'static str,
+    /// Publish, and choose the date.
+    pub publish: &'static str,
+    /// Change entries that are published.
+    pub edit_published: &'static str,
+    /// Move one's own entries to the Trash, restore them and delete them.
+    pub delete: &'static str,
+    /// The same for other people's entries.
+    pub delete_others: &'static str,
+    /// The same for entries that are published.
+    pub delete_published: &'static str,
+}
+
+/// WordPress's capabilities for posts.
+pub const POSTS: Capabilities = Capabilities {
+    edit: "edit_posts",
+    edit_others: "edit_others_posts",
+    publish: "publish_posts",
+    edit_published: "edit_published_posts",
+    delete: "delete_posts",
+    delete_others: "delete_others_posts",
+    delete_published: "delete_published_posts",
+};
+
+/// WordPress's capabilities for pages.
+pub const PAGES: Capabilities = Capabilities {
+    edit: "edit_pages",
+    edit_others: "edit_others_pages",
+    publish: "publish_pages",
+    edit_published: "edit_published_pages",
+    delete: "delete_pages",
+    delete_others: "delete_others_pages",
+    delete_published: "delete_published_pages",
+};
+
+impl Kind {
+    /// The capabilities that guard this kind of content.
+    #[must_use]
+    pub const fn capabilities(self) -> &'static Capabilities {
+        match self {
+            Self::Post => &POSTS,
+            Self::Page => &PAGES,
+        }
+    }
+}
+
+/// Registers the fourteen capabilities with the admin, each with the roles WordPress gives it
+/// to. The Administrator role gets every one, as it gets every capability registered with the
+/// admin. A subscriber gets none.
+pub(crate) fn register(admin: &mut Admin) {
+    let everyone_who_writes = [EDITOR, AUTHOR, CONTRIBUTOR];
+    let who_publishes = [EDITOR, AUTHOR];
+    let editors = [EDITOR];
+
+    admin.capability(POSTS.edit, "Edit posts").roles(everyone_who_writes);
+    admin.capability(POSTS.edit_others, "Edit others' posts").roles(editors);
+    admin.capability(POSTS.publish, "Publish posts").roles(who_publishes);
+    admin
+        .capability(POSTS.edit_published, "Edit published posts")
+        .roles(who_publishes);
+    admin
+        .capability(POSTS.delete, "Delete posts")
+        .roles(everyone_who_writes);
+    admin
+        .capability(POSTS.delete_others, "Delete others' posts")
+        .roles(editors);
+    admin
+        .capability(POSTS.delete_published, "Delete published posts")
+        .roles(who_publishes);
+
+    // Pages are an editor's: an author and a contributor write posts.
+    for (name, label) in [
+        (PAGES.edit, "Edit pages"),
+        (PAGES.edit_others, "Edit others' pages"),
+        (PAGES.publish, "Publish pages"),
+        (PAGES.edit_published, "Edit published pages"),
+        (PAGES.delete, "Delete pages"),
+        (PAGES.delete_others, "Delete others' pages"),
+        (PAGES.delete_published, "Delete published pages"),
+    ] {
+        admin.capability(name, label).roles(editors);
+    }
+}
