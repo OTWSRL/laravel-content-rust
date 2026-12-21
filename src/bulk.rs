@@ -107,6 +107,17 @@ async fn set_status(
 
 /// Runs `act` on the entries `ids`, inside a transaction.
 async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Vec<i64>) -> laravel::Result<Done> {
+    // Deleting pages changes their children too. A save that moves a page holds every page, in
+    // the order of the keys, so this takes the same rows in the same order first: the two then
+    // wait for each other, and never each for a row the other has.
+    if kind == Kind::Page && act == Act::Delete {
+        let _held: Vec<i64> = db::table(TABLE)
+            .filter(of_kind(kind))
+            .order_by(Entry::id.asc())
+            .lock_for_update()
+            .pluck("id")
+            .await?;
+    }
     // Held in the order of their keys, so that two bulk actions on the same entries wait for
     // each other and never for each other's second row.
     let held: Vec<Held> = db::table(TABLE)

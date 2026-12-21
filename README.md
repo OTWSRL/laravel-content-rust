@@ -247,7 +247,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Saving a post | 8, or 9 when its slug is made again, and one more when the form says what it showed |
 | Adding a page under another | 7 (8 on MySQL) |
 | Moving a page under another | 11 |
-| A bulk action on any number of entries | 9 at most; 7 for "Delete Permanently" (8 on pages) |
+| A bulk action on any number of entries | 9 at most; 7 for "Delete Permanently" (9 on pages) |
 
 The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
 number. A save's count includes what the admin itself reads of the form before it hands the save on, and the
@@ -257,8 +257,8 @@ Three costs do grow, each inside one query:
 
 - The counts above a list are one grouped query over the entries of the kind that the person is shown.
 - A page's form reads the id, title and parent of every page, to offer the parents and to keep a page from being put
-  under itself. A save that moves a page holds those rows until it is done, so that two such saves come one after
-  the other.
+  under itself. A save that moves a page, and a bulk action that deletes pages for good, hold those rows until they
+  are done, so that two of them come one after the other. Other saves of pages wait that long, and no longer.
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.

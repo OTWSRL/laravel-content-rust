@@ -8,14 +8,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use laravel::db;
+use laravel::db::{self, Condition};
 use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, shown};
 
 use crate::actor::{self, Actor, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE, of_kind};
+use crate::entry::{Entry, Kind, Status, TABLE, of_kind, status_known};
 use crate::rules::{Editing, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -44,11 +44,18 @@ pub(crate) fn entry_id(id: &str) -> Option<i64> {
     (key > 0 && key.to_string() == id).then_some(key)
 }
 
+/// The entry `id`, when it is one of `kind` in a status there is. A page's id names nothing on
+/// the Posts screen, and a row that something else wrote under a status of its own is nobody's
+/// to open.
+fn one_entry(kind: Kind, id: i64) -> Condition {
+    Entry::id.eq(id) & of_kind(kind) & status_known()
+}
+
 /// The entry `id` of `kind`, read once for a request however many parts of a form ask. It is
 /// what the form is drawn from. A save reads the entry again, behind its lock.
 #[laravel::once]
 async fn loaded(kind: Kind, id: i64) -> laravel::Result<Option<Arc<Entry>>> {
-    let entry = Entry::query().filter(Entry::id.eq(id) & of_kind(kind)).first().await?;
+    let entry = Entry::query().filter(one_entry(kind, id)).first().await?;
 
     Ok(entry.map(Arc::new))
 }
@@ -536,7 +543,7 @@ async fn save<U: AdminUser>(
         None
     };
     let entry = Entry::query()
-        .filter(Entry::id.eq(id) & of_kind(kind))
+        .filter(one_entry(kind, id))
         .lock_for_update()
         .first()
         .await?;

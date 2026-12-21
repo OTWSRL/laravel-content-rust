@@ -329,6 +329,62 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
     Ok(())
 }
 
+/// An entry under a status this package doesn't know, written by something else, is nobody's
+/// to act on: no view shows it, it has no edit screen, and a bulk action that names it is refused.
+#[laravel::test(app = create)]
+async fn an_entry_in_a_status_nobody_knows_is_left_alone(app: Application) -> laravel::Result<()> {
+    let ada = account_as("Ada", "administrator").await?;
+    let adas = enter(&app, "Ada").await;
+    let known = plant(Kind::Post, &ada, "Known", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
+    let at = moment("2026-12-01T00:00:00Z");
+    let odd = laravel::db::table(TABLE)
+        .insert_get_id(
+            laravel::db::values! {
+                "type": "post", title: "Archived elsewhere", slug: "archived-elsewhere", body: "", excerpt: "",
+                status: "archived", author_id: ada.id, menu_order: 0, published_at: at, month: 202_612,
+            },
+            "id",
+        )
+        .await?;
+
+    for view in ["", "?view=draft", "?view=publish", "?view=trash", "?s=Archived"] {
+        let list = page(&app, &adas, &format!("/admin/posts{view}")).await;
+        assert!(!titles(&list).contains(&"Archived elsewhere".to_owned()), "{view}");
+    }
+    assert_eq!(page(&app, &adas, "/admin/posts").await["shown"]["total"], 1);
+    visit(&app, &adas, &format!("/admin/posts/{odd}/edit"))
+        .await
+        .assert_not_found();
+    save(
+        &app,
+        &adas,
+        "posts",
+        odd,
+        &[("title", "Revived"), ("status", "publish")],
+    )
+    .await
+    .assert_not_found();
+    let direct = app
+        .put(format!("/admin/direct/posts/{odd}"))
+        .with_cookies_from(&adas)
+        .form(form(&[("title", "Revived"), ("status", "publish")]))
+        .await;
+    assert_eq!(direct.text(), "gone");
+    for action in ["trash", "restore", "delete"] {
+        bulk(&app, &adas, "posts", action, &[known.id, odd])
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(stored(known.id).await?.unwrap().status, Status::Draft);
+    let status: Option<String> = laravel::db::table(TABLE)
+        .filter(laravel::db::col("id").eq(odd))
+        .value("status")
+        .await?;
+    assert_eq!(status.as_deref(), Some("archived"));
+
+    Ok(())
+}
+
 /// A permission the application already has under a capability's name is not taken for this
 /// package's: the admin's installer stops and names it.
 #[laravel::test(app = create)]

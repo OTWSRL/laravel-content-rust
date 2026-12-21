@@ -325,7 +325,8 @@ fn changes() -> [(&'static str, usize); 12] {
         ("delete every post of the round", 7),
         // One status among the ticked: one statement.
         ("trash a page", 7),
-        // Its children are left as pages with no parent: one more than for a post.
-        ("delete a page that has a child", 8),
+        // Every page is held first, as a save that moves a page holds them, and the children
+        // of the deleted page are left as pages with no parent: two more than for a post.
+        ("delete a page that has a child", 9),
     ]
 }
