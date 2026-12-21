@@ -338,3 +338,46 @@ async fn a_slug_stored_otherwise_is_left_as_it_is_until_it_is_changed(app: Appli
 
     Ok(())
 }
+
+/// A slug-maker of the application's own, which hands back text no address should carry.
+#[derive(Debug)]
+struct Careless;
+
+impl spatie_sluggable::SlugGenerator for Careless {
+    fn generate(
+        &self,
+        input: spatie_sluggable::Generation,
+    ) -> std::pin::Pin<Box<dyn Future<Output = laravel::Result<String>> + Send + '_>> {
+        Box::pin(async move { Ok(format!("../{}/<b>UPPER case</b>?x=1#top%2e", input.source)) })
+    }
+}
+
+fn with_a_careless_generator() -> Application {
+    bare()
+        .with_config(|config, _| {
+            config.set(spatie_sluggable::Config {
+                generator: std::sync::Arc::new(Careless),
+                ..spatie_sluggable::Config::default()
+            });
+        })
+        .create()
+}
+
+/// Spatie's sluggable package lets an application replace what makes a slug. Whatever it puts
+/// there, what this package stores is lowercase letters, digits and hyphens.
+#[laravel::test(app = with_a_careless_generator)]
+async fn a_slug_is_plain_whatever_makes_it(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+
+    let entry = added(&app, &eves, "posts", "Any Title", "").await?;
+    assert_eq!(entry.slug, "any-title-b-upper-case-b-x-1-top-2e");
+    assert!(is_a_slug(&entry.slug));
+    let typed = added(&app, &eves, "posts", "Any Title", "Typed/Slug").await?;
+    assert_eq!(typed.slug, "typed-slug-b-upper-case-b-x-1-top-2e");
+    // And two entries still never share one.
+    let again = added(&app, &eves, "posts", "Any Title", "").await?;
+    assert_eq!(again.slug, "any-title-b-upper-case-b-x-1-top-2e-2");
+
+    Ok(())
+}

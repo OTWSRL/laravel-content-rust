@@ -72,10 +72,10 @@ impl Actor {
     }
 }
 
-/// The account a request was let in as: its key, and the password it had then.
+/// The account a request was let in as: who it is, what it held then, and the password it had.
 #[derive(Debug, Clone)]
 pub(crate) struct Entered {
-    id: i64,
+    actor: Actor,
     password: Option<String>,
 }
 
@@ -87,7 +87,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<
     };
 
     Ok(Entered {
-        id: Actor::of(request)?.id,
+        actor: Actor::of(request)?,
         password: user.auth_password().map(|hash| hash.as_str().to_owned()),
     })
 }
@@ -99,7 +99,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<
 /// role, or the account may have been taken back from whoever held its session by a new
 /// password. Such a change is refused.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Actor> {
-    let user = match key::<U>(entered.id) {
+    let user = match key::<U>(entered.actor.id) {
         Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
         None => None,
     };
@@ -111,7 +111,7 @@ pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Acto
     }
 
     Ok(Actor {
-        id: entered.id,
+        id: entered.actor.id,
         access: Access::for_user(&user).await?,
     })
 }

@@ -253,6 +253,14 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
                 "delete every post of the round",
                 app.post("/admin/posts/bulk").form(bulk_form("delete", &ids)),
             ),
+            (
+                "trash a page",
+                app.post("/admin/pages/bulk").form(bulk_form("trash", &[parent.id])),
+            ),
+            (
+                "delete a page that has a child",
+                app.post("/admin/pages/bulk").form(bulk_form("delete", &[parent.id])),
+            ),
         ];
         for (what, sent) in changes {
             queries.take();
@@ -299,7 +307,7 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 ///
 /// MySQL can't hand back the row it inserted, so the framework reads it: one more for an add.
 /// MariaDB can, as PostgreSQL and SQLite do.
-fn changes() -> [(&'static str, usize); 10] {
+fn changes() -> [(&'static str, usize); 12] {
     let read_back = usize::from(driver() == "mysql");
 
     [
@@ -315,5 +323,9 @@ fn changes() -> [(&'static str, usize); 10] {
         ("restore three posts", 9),
         ("trash every post of the round", 9),
         ("delete every post of the round", 7),
+        // One status among the ticked: one statement.
+        ("trash a page", 7),
+        // Its children are left as pages with no parent: one more than for a post.
+        ("delete a page that has a child", 8),
     ]
 }
