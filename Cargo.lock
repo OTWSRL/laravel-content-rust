@@ -604,6 +604,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "content-site"
+version = "0.0.0"
+dependencies = [
+ "laravel-rust",
+ "otwdesign-laravel-admin",
+ "otwdesign-laravel-content",
+ "serde",
+ "spatie-laravel-permission",
+]
+
+[[package]]
 name = "cookie"
 version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

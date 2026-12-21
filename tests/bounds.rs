@@ -39,7 +39,10 @@ async fn the_body_holds_half_a_million_characters_on_every_database(app: Applica
         (title.as_str(), excerpt.as_str())
     );
     // The list shows the row without reading the body, and the public read hands it out whole.
-    assert_eq!(titles(&page(&app, &eves, "/admin/posts").await), [title.clone()]);
+    assert_eq!(
+        titles(&page(&app, &eves, "/admin/posts").await),
+        std::slice::from_ref(&title)
+    );
     assert_eq!(
         find_published(Kind::Post, &entry.slug).await?.unwrap().body.len(),
         entry.body.len()

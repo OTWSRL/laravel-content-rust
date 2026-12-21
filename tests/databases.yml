@@ -1,0 +1,41 @@
+# The databases the tests run on besides SQLite: `./test-all.sh` starts them and stops them,
+# unless it is told of servers that are already running.
+# They hold nothing but test rows, take no password and listen on this machine only.
+#
+# Each health check asks over the network, on 127.0.0.1. While an image sets itself up it runs a
+# server that answers on its socket only, and a check through the socket would say "ready" then.
+name: content-tests
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports: ["127.0.0.1:${CONTENT_PG_PORT:-54349}:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 1s
+      retries: 60
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+    ports: ["127.0.0.1:${CONTENT_MYSQL_PORT:-33089}:3306"]
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysql", "-uroot", "-h127.0.0.1", "--protocol=tcp", "-e", "select 1"]
+      interval: 1s
+      retries: 90
+
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+    ports: ["127.0.0.1:${CONTENT_MARIADB_PORT:-33099}:3306"]
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mariadb", "-uroot", "-h127.0.0.1", "--protocol=tcp", "-e", "select 1"]
+      interval: 1s
+      retries: 90

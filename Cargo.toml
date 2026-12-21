@@ -41,3 +41,8 @@ spatie-laravel-permission = "=0.1.7"
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+
+# `site` is a small application that hosts the admin and this package: the one `e2e/serve.sh`
+# starts, for looking at the screens and for the check of two requests at once.
+[workspace]
+members = ["site"]

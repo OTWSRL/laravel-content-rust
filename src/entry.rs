@@ -206,7 +206,6 @@ pub(crate) fn of_kind(kind: Kind) -> Condition {
 ///
 /// A filter the application adds narrows it. The body of each entry is HTML: print it as HTML,
 /// and everything else as text.
-#[must_use]
 pub fn published(kind: Kind) -> Builder<Entry> {
     Entry::query()
         .filter(of_kind(kind) & public_at(laravel::now().timestamp()))
