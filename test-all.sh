@@ -6,6 +6,10 @@
 # once on the three servers. The servers come from tests/databases.yml, so Docker has to be
 # running: this starts them, and stops them again unless they were already up.
 #
+# Its own servers listen on 54771 (PostgreSQL), 33771 (MySQL) and 33772 (MariaDB), on this
+# machine only. Another port for one of them goes in CONTENT_PG_PORT, CONTENT_MYSQL_PORT or
+# CONTENT_MARIADB_PORT.
+#
 # Where three such servers already run for other work, name them and this starts and stops
 # none: it then only makes, and afterwards drops, its own databases on them.
 #
@@ -21,9 +25,9 @@ cd "$(dirname "$0")"
 step() { printf '\n== %s\n' "$1"; }
 
 PROJECT="${CONTENT_DB_PROJECT:-content-tests}"
-PG_PORT="${CONTENT_PG_PORT:-54349}"
-MYSQL_PORT="${CONTENT_MYSQL_PORT:-33089}"
-MARIADB_PORT="${CONTENT_MARIADB_PORT:-33099}"
+PG_PORT="${CONTENT_PG_PORT:-54771}"
+MYSQL_PORT="${CONTENT_MYSQL_PORT:-33771}"
+MARIADB_PORT="${CONTENT_MARIADB_PORT:-33772}"
 # A container's name and a port are put into commands below: they are held to what such a name
 # and a port can be.
 case "$PROJECT" in
