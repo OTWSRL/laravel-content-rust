@@ -1,0 +1,371 @@
+//! A form opened before someone else's change saves nothing, and a change asks again who is
+//! making it once it holds the entry.
+
+mod common;
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use common::*;
+use laravel::db;
+use laravel::testing::prelude::*;
+use otwdesign_content::{Entry, Kind, Status};
+use serde_json::json;
+use spatie_permission::{PermissionConfig, PermissionRegistrar};
+
+fn with_seen(pairs: &[(&str, &str)], seen: &str) -> Vec<(String, String)> {
+    let mut sent = form(pairs);
+    sent.push(("seen".to_owned(), seen.to_owned()));
+    sent
+}
+
+#[laravel::test(app = create)]
+async fn a_form_opened_before_someone_elses_change_saves_nothing(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    account_as("Ada", "administrator").await?;
+    let (eves, adas) = (enter(&app, "Eve").await, enter(&app, "Ada").await);
+    let entry = plant(
+        Kind::Post,
+        &eve,
+        "Minutes",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let edit = format!("/admin/posts/{}/edit", entry.id);
+    let seen_by = async |session: &laravel::testing::TestResponse| -> String {
+        page(&app, session, &edit).await["seen"]
+            .as_str()
+            .expect("an edit form says what it shows")
+            .to_owned()
+    };
+
+    // Both open the form. Ada saves first.
+    let (eves_form, adas_form) = (seen_by(&eves).await, seen_by(&adas).await);
+    assert_eq!(eves_form, adas_form);
+    app.put(&edit)
+        .with_cookies_from(&adas)
+        .form(with_seen(
+            &[("title", "Minutes, by Ada"), ("status", "pending")],
+            &adas_form,
+        ))
+        .await
+        .assert_redirect_to(&edit);
+    // Eve's form shows the entry as it was. Saved, it would undo Ada's change: it saves nothing.
+    let late = app
+        .put(&edit)
+        .with_cookies_from(&eves)
+        .form(with_seen(
+            &[("title", "Minutes, by Eve"), ("status", "draft")],
+            &eves_form,
+        ))
+        .await;
+    late.assert_redirect_to(&edit);
+    let said = notice(&app, &late, &edit).await;
+    assert_eq!(said["kind"], "error");
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("was changed after this form was opened, so nothing was saved"),
+        "{said}"
+    );
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!((now.title.as_str(), now.status), ("Minutes, by Ada", Status::Pending));
+
+    // The form she is sent back to shows the entry as it is, and saves.
+    let fresh = seen_by(&eves).await;
+    assert_ne!(fresh, eves_form);
+    // A fingerprint that is nearly the one issued is not it.
+    let mut altered: Vec<char> = fresh.chars().collect();
+    altered[8] = if altered[8] == '0' { '1' } else { '0' };
+    for wrong in [
+        altered.into_iter().collect::<String>(),
+        fresh.to_uppercase() + "x",
+        "0".repeat(16),
+    ] {
+        let refused = app
+            .put(&edit)
+            .with_cookies_from(&eves)
+            .form(with_seen(&[("title", "Minutes, by Eve"), ("status", "draft")], &wrong))
+            .await;
+        refused.assert_redirect_to(&edit);
+        assert_eq!(notice(&app, &refused, &edit).await["kind"], "error", "{wrong}");
+        assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, by Ada", "{wrong}");
+    }
+    let saved = app
+        .put(&edit)
+        .with_cookies_from(&eves)
+        .form(with_seen(
+            &[("title", "Minutes, by Eve"), ("status", "pending")],
+            &fresh,
+        ))
+        .await;
+    saved.assert_redirect_to(&edit);
+    assert_eq!(
+        notice(&app, &saved, &edit).await,
+        json!({ "kind": "success", "message": "Post updated." })
+    );
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, by Eve");
+
+    // Every value the form shows is part of what it showed: a new slug, status or date makes
+    // an open form an old one.
+    let open = seen_by(&eves).await;
+    for change in [
+        vec![
+            ("title", "Minutes, by Eve"),
+            ("slug", "another-slug"),
+            ("status", "pending"),
+        ],
+        vec![
+            ("title", "Minutes, by Eve"),
+            ("slug", "another-slug"),
+            ("status", "publish"),
+        ],
+        vec![
+            ("title", "Minutes, by Eve"),
+            ("slug", "another-slug"),
+            ("status", "publish"),
+            ("published_at", "2031-05-06T07:08"),
+        ],
+        vec![
+            ("title", "Minutes, by Eve"),
+            ("slug", "another-slug"),
+            ("status", "publish"),
+            ("published_at", "2031-05-06T07:08"),
+            ("excerpt", "Short."),
+        ],
+    ] {
+        save(&app, &adas, "posts", entry.id, &change)
+            .await
+            .assert_redirect_to(&edit);
+        let before = stored(entry.id).await?.unwrap();
+        let late = app
+            .put(&edit)
+            .with_cookies_from(&eves)
+            .form(with_seen(&[("title", "Late"), ("status", "draft")], &open))
+            .await;
+        assert_eq!(notice(&app, &late, &edit).await["kind"], "error", "{change:?}");
+        let after = stored(entry.id).await?.unwrap();
+        assert_eq!(
+            (after.title, after.status, after.slug, after.published_at, after.excerpt),
+            (
+                before.title,
+                before.status,
+                before.slug,
+                before.published_at,
+                before.excerpt
+            ),
+        );
+    }
+
+    // Moved to the Trash while her form was open: there is no entry to save to any more.
+    let open = seen_by(&eves).await;
+    bulk(&app, &adas, "posts", "trash", &[entry.id]).await;
+    app.put(&edit)
+        .with_cookies_from(&eves)
+        .form(with_seen(&[("title", "Late"), ("status", "draft")], &open))
+        .await
+        .assert_not_found();
+    assert_eq!(stored(entry.id).await?.unwrap().status, Status::Trash);
+
+    Ok(())
+}
+
+/// Whether the first account still passes every check through Spatie's `before` callback.
+static PASSES: AtomicBool = AtomicBool::new(true);
+/// How many times the accounts were read since the count was last set to nothing.
+static READS: AtomicUsize = AtomicUsize::new(0);
+/// The reading of the accounts at which the first account's standing goes. Zero is never.
+static GOES_AT: AtomicUsize = AtomicUsize::new(0);
+/// Whether the next check sets the first account a new password, as a manager's reset does.
+static RESET: AtomicBool = AtomicBool::new(false);
+static ROOT: Mutex<String> = Mutex::new(String::new());
+
+/// A host whose first account holds no role and no grant, and passes every check through
+/// Spatie's `before` callback, until [`PASSES`] says it no longer does.
+fn with_standing_that_goes() -> Application {
+    bare()
+        .with_services(|app| {
+            app.singleton(|app| async move {
+                let config = app.config().section::<PermissionConfig>().clone();
+
+                Ok(PermissionRegistrar::new(config)?.before(|subject| async move {
+                    let root = ROOT.lock().unwrap().clone();
+                    if subject.id == root && RESET.swap(false, Ordering::SeqCst) {
+                        db::table("accounts")
+                            .filter(db::col("id").eq(root.parse::<i64>().unwrap_or_default()))
+                            .update(db::values! { password: "a-new-hash-set-by-a-manager" })
+                            .await?;
+                    }
+
+                    Ok((subject.id == root && PASSES.load(Ordering::SeqCst)).then_some(true))
+                }))
+            });
+        })
+        .create()
+}
+
+/// Sends `sent` twice. The first time nothing changes under it, and it counts how often the
+/// request reads the accounts: the last of those readings is the change's own, behind its
+/// lock. The second time, made by `again`, the account's standing goes at exactly that reading.
+async fn late(
+    session: &laravel::testing::TestResponse,
+    sent: laravel::testing::TestRequest,
+    again: laravel::testing::TestRequest,
+    what: &str,
+) -> laravel::testing::TestResponse {
+    PASSES.store(true, Ordering::SeqCst);
+    GOES_AT.store(0, Ordering::SeqCst);
+    READS.store(0, Ordering::SeqCst);
+    let first = sent.with_cookies_from(session).await;
+    assert!(
+        first.status().is_success() || first.status().is_redirection(),
+        "{what}: {}",
+        first.status()
+    );
+    let readings = READS.swap(0, Ordering::SeqCst);
+    assert!(
+        readings >= 2,
+        "{what}: the change reads the account again ({readings} readings)"
+    );
+
+    GOES_AT.store(readings, Ordering::SeqCst);
+    let answered = again.with_cookies_from(session).await;
+    GOES_AT.store(0, Ordering::SeqCst);
+    let went = !PASSES.swap(true, Ordering::SeqCst);
+    assert!(went, "{what}: the standing went while the request was under way");
+
+    answered
+}
+
+/// What a person holds is read when their request arrives. A change reads it again once it
+/// holds the entry, and is refused when the standing went in between.
+#[laravel::test(app = with_standing_that_goes)]
+async fn a_change_asks_again_who_is_making_it_once_it_holds_the_entry(app: Application) -> laravel::Result<()> {
+    PASSES.store(true, Ordering::SeqCst);
+    let root = account_as("Root", "").await?;
+    *ROOT.lock().unwrap() = root.id.to_string();
+    let session = enter(&app, "Root").await;
+    db::listen(|query| {
+        let sql = query.sql.to_lowercase();
+        if sql.starts_with("select") && sql.contains("accounts") {
+            let reading = READS.fetch_add(1, Ordering::SeqCst) + 1;
+            if reading == GOES_AT.load(Ordering::SeqCst) {
+                PASSES.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+    let own = plant(
+        Kind::Post,
+        &root,
+        "Root's draft",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let edit = format!("/admin/posts/{}/edit", own.id);
+    let direct = format!("/admin/direct/posts/{}", own.id);
+    let put = |path: &str, title: &str| app.put(path).form(form(&[("title", title), ("status", "draft")]));
+
+    // Adding.
+    let added = |title: &str| {
+        app.post("/admin/posts")
+            .form(form(&[("title", title), ("status", "publish")]))
+    };
+    late(&session, added("Added in time"), added("Added late"), "add")
+        .await
+        .assert_forbidden();
+    assert_eq!(titled("Added in time").await?.status, Status::Publish);
+    assert_eq!(Entry::query().filter(Entry::title.eq("Added late")).count().await?, 0);
+
+    // Saving, through the admin and straight at the resource.
+    late(&session, put(&edit, "Saved in time"), put(&edit, "Saved late"), "save")
+        .await
+        .assert_forbidden();
+    assert_eq!(stored(own.id).await?.unwrap().title, "Saved in time");
+    late(
+        &session,
+        put(&direct, "Direct in time"),
+        put(&direct, "Direct late"),
+        "direct save",
+    )
+    .await
+    .assert_forbidden();
+    assert_eq!(stored(own.id).await?.unwrap().title, "Direct in time");
+
+    // The bulk actions.
+    let trash = |id: i64| {
+        app.post("/admin/posts/bulk")
+            .form([("action", "trash".to_owned()), ("ids[]", id.to_string())])
+    };
+    let other = plant(
+        Kind::Post,
+        &root,
+        "Another",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    late(&session, trash(other.id), trash(own.id), "bulk")
+        .await
+        .assert_forbidden();
+    assert_eq!(stored(other.id).await?.unwrap().status, Status::Trash);
+    assert_eq!(stored(own.id).await?.unwrap().status, Status::Draft);
+
+    a_change_let_in_before_a_password_reset_is_refused(&app, &root).await
+}
+
+/// A new password is how an account is taken back from whoever holds a session of it. A change
+/// that was let in before the reset, and reads the account after it, comes from such a session
+/// and is refused. (It follows the test above in one function: the two share the host's
+/// super-user, and so can't run at the same moment.)
+async fn a_change_let_in_before_a_password_reset_is_refused(app: &Application, root: &Account) -> laravel::Result<()> {
+    PASSES.store(true, Ordering::SeqCst);
+    let own = plant(
+        Kind::Post,
+        root,
+        "Reset under",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let before = Entry::query().count().await?;
+
+    for (number, sent) in [
+        app.post("/admin/posts")
+            .form(form(&[("title", "Added late"), ("status", "publish")])),
+        app.put(format!("/admin/posts/{}/edit", own.id))
+            .form(form(&[("title", "Saved late"), ("status", "draft")])),
+        app.put(format!("/admin/direct/posts/{}", own.id))
+            .form(form(&[("title", "Saved late"), ("status", "draft")])),
+        app.post("/admin/posts/bulk")
+            .form([("action", "trash".to_owned()), ("ids[]", own.id.to_string())]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A fresh sign-in each time: the reset before ended the session before it.
+        let mut account = Account::find(root.id).await?.unwrap();
+        laravel::model::update!(account { password: PASSWORD }).await?;
+        let session = enter(app, "Root").await;
+        // The password is set anew by the first check of the request: after the request was let
+        // in as the account, and before the change reads the account again.
+        RESET.store(true, Ordering::SeqCst);
+        let answered = sent.with_cookies_from(&session).await;
+        assert!(
+            !RESET.load(Ordering::SeqCst),
+            "request {number}: the password was reset under it"
+        );
+        answered.assert_forbidden();
+        let now = stored(own.id).await?.unwrap();
+        assert_eq!(
+            (now.title.as_str(), now.status),
+            ("Reset under", Status::Draft),
+            "request {number}"
+        );
+        assert_eq!(Entry::query().count().await?, before, "request {number}");
+    }
+
+    Ok(())
+}
