@@ -138,6 +138,14 @@ impl Tree {
     }
 }
 
+/// The tree of pages as it stands, read once for a request however many parts of a form ask:
+/// the parent picker, and the check of a new page's parent. A save that moves a page reads the
+/// tree again, and holds it.
+#[laravel::once]
+async fn tree_as_it_stands(kind: Kind) -> laravel::Result<Arc<Tree>> {
+    Ok(Arc::new(Tree::read(kind, false).await?))
+}
+
 /// The parent picker's choices, by title.
 fn parent_options(tree: &Tree, editing: &Editing, now: Timestamp, moved: Option<i64>) -> Vec<(String, String)> {
     let mut parents = tree.parents(editing, now, moved);
@@ -231,7 +239,7 @@ pub(crate) async fn fields<U: AdminUser>(
         None => None,
     };
     let parents = if kind == Kind::Page {
-        let tree = Tree::read(kind, false).await?;
+        let tree = tree_as_it_stands(kind).await?;
         parent_options(
             &tree,
             &editing,
@@ -446,10 +454,10 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
     let date = date_after_save(now, None, chosen, false, asked == Status::Publish);
     // A new page is nobody's parent yet, so the tree is read and not held.
     let tree = match (kind, asked_parent(values)) {
-        (Kind::Page, Ok(Some(_))) => Some(Tree::read(kind, false).await?),
+        (Kind::Page, Ok(Some(_))) => Some(tree_as_it_stands(kind).await?),
         _ => None,
     };
-    let (parent_id, menu_order) = match place(kind, &editing, None, tree.as_ref(), values, now) {
+    let (parent_id, menu_order) = match place(kind, &editing, None, tree.as_deref(), values, now) {
         Ok(place) => place,
         Err(invalid) => return Ok(Err(invalid)),
     };
