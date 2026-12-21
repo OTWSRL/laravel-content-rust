@@ -1,45 +1,55 @@
 #!/bin/sh
 # Starts the host application, with a fresh database and one test account for each role.
 #
-# It empties the database it runs on. So it runs on one of two and no other: its own SQLite file,
-# or a database named content_e2e on the server that E2E_DATABASE_URL names, such as
-# mysql://root@127.0.0.1:33069/content_e2e.
+# It empties the database it runs on. So where it runs is not something it can be told: it runs
+# on its own SQLite file, or, with E2E_DATABASE set to postgres, mysql or mariadb, on the
+# database named content_e2e on this machine's server of that kind, at the address written
+# below. No address is taken from the shell: the admin's script took one and checked it, and
+# four versions of that check were talked past. The one thing read is the server's port, as
+# tests/databases.yml reads it, and it is digits or it is refused.
 #
-# Nothing else decides where the tables are dropped. The application reads its settings from the
-# shell and from a .env file in the folder it is started in, so it is started in a folder of this
-# script's own (e2e/.run) with a .env this script writes, and with none of the shell's variables.
-# site/.env, which a developer may have pointed anywhere, is never read.
+# Nothing else decides where the tables are dropped either. The application reads its settings
+# from the shell and from a .env file in the folder it is started in, so it is started in a
+# folder of this script's own (e2e/.run), with a .env made of the lines below, and with none of
+# the shell's variables. site/.env, which a developer may have pointed anywhere, is never read.
 set -eu
+# A shell that sets these would send `cd` and the build somewhere else.
+unset CDPATH CARGO_BUILD_TARGET
 cd "$(dirname "$0")"
 here=$(pwd)
 run="$here/.run"
 
-if [ -n "${E2E_DATABASE_URL:-}" ]; then
-    # scheme://who@where/content_e2e and nothing after it: a name check that a query string or a
-    # second path could talk its way past is no check.
-    rest="${E2E_DATABASE_URL#*://}"
-    # Nor a space, a line break or any other character that isn't printed: the address is written
-    # into a settings file, where a line break would start a setting of its own.
-    case "$E2E_DATABASE_URL" in
-        *"?"* | *"#"* | *[![:graph:]]*) rest= ;;
+# A port as tests/databases.yml takes it: the variable when it is set, or the default.
+port() {
+    case "$1" in
+        *[!0-9]* | "") echo "A database port is digits only." >&2; exit 1 ;;
+        *) printf '%s' "$1" ;;
     esac
-    case "$rest" in
-        */*/* | "") name= ;;
-        */content_e2e) name=content_e2e ;;
-        *) name= ;;
-    esac
-    if [ "$name" != content_e2e ] || [ "$rest" = "$E2E_DATABASE_URL" ]; then
-        echo "E2E_DATABASE_URL must be scheme://user@host:port/content_e2e, with nothing after the name." >&2
-        echo "This script empties its database, so it only runs on one named content_e2e." >&2
+}
+
+case "${E2E_DATABASE:-sqlite}" in
+    sqlite)
+        connection=sqlite
+        url="sqlite://storage/app/e2e.sqlite?mode=rwc"
+        ;;
+    postgres)
+        connection=postgres
+        url="postgres://postgres@127.0.0.1:$(port "${CONTENT_PG_PORT:-54771}")/content_e2e"
+        ;;
+    mysql)
+        connection=mysql
+        url="mysql://root@127.0.0.1:$(port "${CONTENT_MYSQL_PORT:-33771}")/content_e2e"
+        ;;
+    mariadb)
+        connection=mariadb
+        url="mariadb://root@127.0.0.1:$(port "${CONTENT_MARIADB_PORT:-33772}")/content_e2e"
+        ;;
+    *)
+        echo "E2E_DATABASE is one of sqlite, postgres, mysql or mariadb: the servers of tests/databases.yml." >&2
+        echo "This script empties its database, so it takes no address of anyone's choosing." >&2
         exit 1
-    fi
-    url="$E2E_DATABASE_URL"
-    # The URL's scheme is the connection's name.
-    connection="${E2E_DATABASE_URL%%://*}"
-else
-    url="sqlite://storage/app/e2e.sqlite?mode=rwc"
-    connection=sqlite
-fi
+        ;;
+esac
 
 (cd ../site && cargo build --locked -p content-site)
 # Where cargo put it: the repository's own target folder, unless the shell names another.

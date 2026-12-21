@@ -330,9 +330,9 @@ E2E_PASSWORD='<a password you choose>' ./e2e/serve.sh
 
 Then open http://127.0.0.1:8771/admin and sign in as `admin@example.test`, `editor@example.test`,
 `author@example.test`, `contributor@example.test` or `subscriber@example.test` with that password. The script
-empties the database it runs on. So it runs on its own SQLite file, or on a database named `content_e2e` that
-`E2E_DATABASE_URL` names (`scheme://user@host:port/content_e2e`, with nothing after the name), and on nothing
-else.
+empties the database it runs on. So it runs on its own SQLite file, or, with `E2E_DATABASE` set to `postgres`,
+`mysql` or `mariadb`, on the database named `content_e2e` on this machine's server of that kind, and on nothing
+else: it takes no address, only the port `tests/databases.yml` takes, which is digits or is refused.
 
 There are no browser tests in this version: the screens are the admin's own pages, which its browser tests cover.
 

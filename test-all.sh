@@ -158,7 +158,8 @@ while IFS='|' read -r name url sql <&3; do
     # out of e2e/.run, which the site's start empties.
     mkdir -p target
     log="$PWD/target/e2e-serve.log"
-    E2E_DATABASE_URL="$url/content_e2e" E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
+    E2E_DATABASE="$name" CONTENT_PG_PORT="$PG_PORT" CONTENT_MYSQL_PORT="$MYSQL_PORT" CONTENT_MARIADB_PORT="$MARIADB_PORT" \
+        E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
     site=$!
     tries=0
     until curl -s -o /dev/null "http://127.0.0.1:$PORT/admin/login"; do
