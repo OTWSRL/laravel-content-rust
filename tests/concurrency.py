@@ -340,6 +340,38 @@ def a_client_that_hangs_up(number):
     return made
 
 
+def a_client_that_hangs_up_inside_the_commit(number):
+    """The one moment a cut could part a change from its line: the change is written, its commit is on its
+    way, and the client leaves. The commit is made slow for this round, by a trigger that only this
+    database has, so that the cut lands inside it. On PostgreSQL only, which has such triggers."""
+    scenario = "a save whose client hangs up while it commits"
+    if not POSTGRES or LOG is None:
+        return 0
+    eves = login("editor@example.test")
+    entry = add(eves, f"{RUN} slow {number}")
+    sql("create or replace function content_e2e_slow() returns trigger language plpgsql as "
+        "$$ begin perform pg_sleep(0.5); return null; end $$")
+    sql(f"create constraint trigger content_e2e_slow_commit after update on {TABLE} "
+        "deferrable initially deferred for each row execute function content_e2e_slow()")
+    made = 0
+    try:
+        for cut in range(3):
+            title = f"{RUN} slow {number} take {cut}"
+            before = lines_for(entry)
+            hang_up(eves, "PUT", f"/admin/posts/{entry}/edit", fields(title), after=0.2 + 0.08 * cut)
+            time.sleep(1.5)
+            changed = row(entry)[0] == title
+            made += changed
+            expect(scenario, f"lines logged for a save cut {200 + 80 * cut} ms in that "
+                             f"{'was' if changed else 'was not'} made", lines_for(entry) - before, int(changed))
+    finally:
+        sql(f"drop trigger if exists content_e2e_slow_commit on {TABLE}")
+        sql("drop function if exists content_e2e_slow()")
+    if made == 0:
+        wrong.append(f"{scenario}: no cut save was made, so the round shows nothing")
+    return made
+
+
 moved = 0
 cut_and_made = 0
 for number in range(ROUNDS):
@@ -349,13 +381,14 @@ for number in range(ROUNDS):
     many_adds_of_one_title(number)
     moved += two_pages_each_under_the_other(number)
     cut_and_made += a_client_that_hangs_up(number)
+    a_client_that_hangs_up_inside_the_commit(number)
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
 
 if moved == 0:
     wrong.append("two pages each moved under the other: no move was ever made, so the round shows nothing")
-print(f"{ROUNDS} rounds of 6 scenarios; {moved} rounds in which a page moved; "
+print(f"{ROUNDS} rounds of {7 if POSTGRES and LOG else 6} scenarios; {moved} rounds in which a page moved; "
       f"{cut_and_made} of {ROUNDS * 12} cut saves were made"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
