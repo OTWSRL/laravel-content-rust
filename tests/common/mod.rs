@@ -7,6 +7,7 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::db::{Builder, Condition, Order};
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
+use laravel::http::middleware::LimitBody;
 use laravel::model::{self, create, model, update};
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
@@ -218,6 +219,16 @@ async fn direct_update(Params((slug, id)): Params<(String, String)>, request: Re
 
 /// A host with a database, its users, the admin and this package.
 pub fn bare() -> ApplicationBuilder {
+    host(None)
+}
+
+/// The same host, whose admin reads requests of up to eight megabytes where the framework
+/// reads two: room for a body of half a million characters in any script.
+pub fn roomy() -> Application {
+    host(Some(8)).create()
+}
+
+fn host(megabytes: Option<usize>) -> ApplicationBuilder {
     let (connection, url) = database();
 
     Application::configure()
@@ -229,8 +240,12 @@ pub fn bare() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<Account>>();
         })
-        .with_providers(|providers| {
-            providers.add(otwdesign_admin::service_provider::<Account>());
+        .with_providers(move |providers| {
+            let admin = otwdesign_admin::service_provider::<Account>();
+            match megabytes {
+                Some(megabytes) => providers.add(admin.middleware(LimitBody::megabytes(megabytes))),
+                None => providers.add(admin),
+            };
             providers.add(otwdesign_content::service_provider::<Account>());
         })
         .with_services(|app| {
