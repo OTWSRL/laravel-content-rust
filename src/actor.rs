@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::{Access, AdminUser};
 
@@ -129,6 +130,14 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
         .into_iter()
         .filter_map(|user| Some((user.auth_id().to_string().parse().ok()?, user.admin_name())))
         .collect())
+}
+
+/// Runs a change in a transaction of its own.
+pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
+where
+    F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
+{
+    db::transaction(change).await
 }
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.

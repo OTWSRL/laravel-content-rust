@@ -25,6 +25,8 @@ serde_json = "1"
 # anywhere else in the application. Which slugs are taken is asked here, in one query.
 spatie-laravel-sluggable = "0.1.2"
 tracing = "0.1"
+# Says which characters are letters, digits, punctuation and symbols: a title has to hold one.
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 
 [dev-dependencies]
 # Every driver, so that the same tests run on each database: `CONTENT_TEST_DATABASE_URL` picks one.

@@ -3,8 +3,9 @@
 mod common;
 
 use common::*;
+use laravel::db::{self, values};
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status};
+use otwdesign_content::{Entry, Kind, Status, TABLE};
 use serde_json::{Value, json};
 
 fn options(props: &Value, key: &str) -> Vec<String> {
@@ -223,7 +224,7 @@ async fn a_page_is_never_put_under_itself_or_under_what_is_under_it(app: Applica
     assert_eq!(put_under(top, Some(bottom)).await, "saved");
     assert_eq!(parents().await?, [Some(bottom.id), Some(top.id), None, None]);
 
-    // Deleted for good, a page leaves its children as pages with no parent.
+    // Deleted for good, a page gives its children to its own parent, as in WordPress.
     bulk(&app, &eves, "pages", "trash", &[top.id]).await;
     assert_eq!(
         stored(middle.id).await?.unwrap().parent_id,
@@ -232,7 +233,311 @@ async fn a_page_is_never_put_under_itself_or_under_what_is_under_it(app: Applica
     );
     bulk(&app, &eves, "pages", "delete", &[top.id]).await;
     assert!(stored(top.id).await?.is_none());
-    assert_eq!(stored(middle.id).await?.unwrap().parent_id, None);
+    assert_eq!(stored(middle.id).await?.unwrap().parent_id, Some(bottom.id));
+
+    Ok(())
+}
+
+async fn set_parent(page: i64, parent: Option<i64>) -> laravel::Result<()> {
+    db::table(TABLE)
+        .filter(db::col("id").eq(page))
+        .update(values! { parent_id: parent })
+        .await?;
+
+    Ok(())
+}
+
+async fn parent_of(page: i64) -> laravel::Result<Option<i64>> {
+    Ok(stored(page).await?.expect("the page is there").parent_id)
+}
+
+/// What the reviewer showed: someone who may delete their own pages deleted a draft of theirs
+/// that stood above an editor's page, and the editor's page lost its place in the tree. The
+/// children of a deleted page go to its own parent, and to the nearest page above that stays
+/// when several levels are deleted together.
+#[laravel::test(app = create)]
+async fn a_deleted_pages_children_go_to_its_own_parent(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    role_with("page_keeper", &["access_admin", "edit_pages", "delete_pages"]).await?;
+    let kit = account_as("Kit", "page_keeper").await?;
+    let (eves, kits) = (enter(&app, "Eve").await, enter(&app, "Kit").await);
+    let at = moment("2026-12-01T00:00:00Z");
+    let mut ids = Vec::new();
+    for (title, author, status) in [
+        ("Company", &eve, Status::Publish),
+        ("Kit's draft", &kit, Status::Draft),
+        ("Team", &eve, Status::Publish),
+        ("History", &eve, Status::Publish),
+        ("Kit's other", &kit, Status::Draft),
+        ("Deep", &eve, Status::Publish),
+        ("A post", &eve, Status::Publish),
+    ] {
+        let kind = if title == "A post" { Kind::Post } else { Kind::Page };
+        ids.push(plant(kind, author, title, status, at).await?.id);
+    }
+    let (company, kits_draft, team, history, kits_other, deep, post) =
+        (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]);
+    // Company ─ Kit's draft ─ Team and History; Kit's other, on top, ─ Deep.
+    set_parent(kits_draft, Some(company)).await?;
+    set_parent(team, Some(kits_draft)).await?;
+    set_parent(history, Some(kits_draft)).await?;
+    set_parent(deep, Some(kits_other)).await?;
+    // A post that says it is under the page, which only something else could have written,
+    // is no page's child and is left as it is.
+    set_parent(post, Some(kits_draft)).await?;
+
+    // The editor's published pages are not Kit's to touch.
+    bulk(&app, &kits, "pages", "trash", &[team]).await.assert_forbidden();
+    // Kit's own drafts are, and deleting them leaves the editor's pages in the tree.
+    bulk(&app, &kits, "pages", "trash", &[kits_draft, kits_other]).await;
+    let answered = bulk(&app, &kits, "pages", "delete", &[kits_draft, kits_other]).await;
+    assert_eq!(
+        notice(&app, &answered, "/admin/pages").await["message"],
+        "2 pages permanently deleted."
+    );
+    assert_eq!(parent_of(team).await?, Some(company));
+    assert_eq!(parent_of(history).await?, Some(company));
+    assert_eq!(parent_of(deep).await?, None, "its parent was a top page");
+    assert_eq!(parent_of(post).await?, Some(kits_draft));
+
+    // Several levels deleted together: Company and Team go, and what was under Team goes to
+    // the top, where Company was.
+    set_parent(deep, Some(team)).await?;
+    bulk(&app, &eves, "pages", "trash", &[company, team]).await;
+    bulk(&app, &eves, "pages", "delete", &[company, team]).await;
+    assert_eq!(parent_of(deep).await?, None);
+    assert_eq!(parent_of(history).await?, None);
+    assert_eq!(Entry::query().filter(Entry::kind.eq(Kind::Page)).count().await?, 2);
+
+    Ok(())
+}
+
+/// Pages go ten levels deep. A save or a move that would make an eleventh is refused with a
+/// sentence that says so, at the admin's door and at the resource's own.
+#[laravel::test(app = create)]
+async fn pages_go_ten_levels_deep_and_no_deeper(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let too_deep = "Pages go 10 levels deep at most, and under that parent this page would go deeper. Choose a parent \
+                    nearer the top.";
+    // Ten pages, each added under the one before, through the admin.
+    let mut line: Vec<i64> = Vec::new();
+    for level in 1..=10 {
+        let parent = line.last().map(i64::to_string).unwrap_or_default();
+        add(
+            &app,
+            &eves,
+            "pages",
+            &[
+                ("title", &format!("Level {level:02}")),
+                ("status", "draft"),
+                ("parent", &parent),
+            ],
+        )
+        .await
+        .assert_redirect_to("/admin/pages");
+        line.push(titled(&format!("Level {level:02}")).await?.id);
+    }
+    assert_eq!(parent_of(line[9]).await?, Some(line[8]));
+
+    // An eleventh level is not offered, and is refused by name when it is sent.
+    let new = page(&app, &eves, "/admin/pages/new").await;
+    let offered = options(&new, "parent");
+    assert_eq!(offered.len(), 9);
+    assert!(!offered.contains(&"Level 10".to_owned()));
+    let direct = app
+        .post("/admin/direct/pages")
+        .with_cookies_from(&eves)
+        .form(common::form(&[
+            ("title", "Level 11"),
+            ("status", "draft"),
+            ("parent", &line[9].to_string()),
+        ]))
+        .await;
+    assert!(
+        direct.text().starts_with("refused") && direct.text().contains(too_deep),
+        "{}",
+        direct.text()
+    );
+    assert_eq!(Entry::query().filter(Entry::title.eq("Level 11")).count().await?, 0);
+
+    // A page with a page under it takes two levels: it fits under the eighth and not the ninth.
+    let pair = plant(Kind::Page, &eve, "Pair", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
+    let under = plant(
+        Kind::Page,
+        &eve,
+        "Under pair",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    set_parent(under.id, Some(pair.id)).await?;
+    let edit = format!("/admin/pages/{}/edit", pair.id);
+    let form = page(&app, &eves, &edit).await;
+    let offered = options(&form, "parent");
+    assert!(offered.contains(&"Level 08".to_owned()) && !offered.contains(&"Level 09".to_owned()));
+    let put_under = async |parent: i64| {
+        app.put(format!("/admin/direct/pages/{}", pair.id))
+            .with_cookies_from(&eves)
+            .form(common::form(&[
+                ("title", "Pair"),
+                ("status", "draft"),
+                ("parent", &parent.to_string()),
+            ]))
+            .await
+            .text()
+    };
+    let answer = put_under(line[8]).await;
+    assert!(answer.starts_with("refused") && answer.contains(too_deep), "{answer}");
+    assert_eq!(parent_of(pair.id).await?, None);
+    assert_eq!(put_under(line[7]).await, "saved");
+    assert_eq!(parent_of(pair.id).await?, Some(line[7]));
+    // Through the admin's own form the sentence stands beside the field.
+    let refused = save(
+        &app,
+        &eves,
+        "pages",
+        pair.id,
+        &[("title", "Pair"), ("status", "draft"), ("parent", &line[8].to_string())],
+    )
+    .await;
+    refused.assert_redirect_to(&edit);
+    assert!(errors(&app, &refused, &edit).await["parent"].is_string());
+    // A page whose own save changes nothing about its place is saved wherever it is.
+    let last = format!("/admin/pages/{}/edit", line[9]);
+    save(
+        &app,
+        &eves,
+        "pages",
+        line[9],
+        &[
+            ("title", "Level 10, renamed"),
+            ("status", "draft"),
+            ("parent", &line[8].to_string()),
+        ],
+    )
+    .await
+    .assert_redirect_to(&last);
+    assert_eq!(stored(line[9]).await?.unwrap().title, "Level 10, renamed");
+
+    Ok(())
+}
+
+/// Rows in a shape the admin never makes: a loop among the parents, a chain far deeper than
+/// the limit with its keys running against the tree, a parent that isn't there and a parent
+/// that is a post. Two moves at the same moment, or something else, can leave them. Every
+/// screen still opens, and each such page can be moved again.
+#[laravel::test(app = create)]
+async fn a_tree_in_any_shape_opens_and_can_be_mended(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let made = async |title: &str, kind: Kind| -> laravel::Result<i64> {
+        Ok(plant(kind, &eve, title, Status::Draft, at).await?.id)
+    };
+    let (one, two, three) = (
+        made("Loop one", Kind::Page).await?,
+        made("Loop two", Kind::Page).await?,
+        made("Loop three", Kind::Page).await?,
+    );
+    let (orphan, under_post, free) = (
+        made("Orphan", Kind::Page).await?,
+        made("Under a post", Kind::Page).await?,
+        made("Free", Kind::Page).await?,
+    );
+    let post = made("A post", Kind::Post).await?;
+    let mut chain = Vec::new();
+    for number in 0..40 {
+        chain.push(made(&format!("Chain {number:02}"), Kind::Page).await?);
+    }
+    set_parent(one, Some(two)).await?;
+    set_parent(two, Some(three)).await?;
+    set_parent(three, Some(one)).await?;
+    set_parent(orphan, Some(999_999)).await?;
+    set_parent(under_post, Some(post)).await?;
+    // Each page of the chain under the page with the next key: the last one is on top.
+    for pair in chain.windows(2) {
+        set_parent(pair[0], Some(pair[1])).await?;
+    }
+
+    // Every screen opens.
+    visit(&app, &eves, "/admin/pages").await.assert_ok();
+    let new = page(&app, &eves, "/admin/pages/new").await;
+    let offered = options(&new, "parent");
+    for title in ["Loop one", "Loop two", "Loop three", "Orphan", "Under a post", "Free"] {
+        assert!(
+            offered.contains(&title.to_owned()),
+            "{title} is offered as any top page is"
+        );
+    }
+    // Of the chain, the nine pages with room under them are offered.
+    assert_eq!(offered.iter().filter(|title| title.starts_with("Chain")).count(), 9);
+    for id in [one, two, three, orphan, under_post, chain[0], chain[39], chain[20]] {
+        let form = page(&app, &eves, &format!("/admin/pages/{id}/edit")).await;
+        assert!(form["values"]["title"].is_string());
+    }
+    // A parent that isn't there, or isn't a page, reads as no parent.
+    for id in [orphan, under_post] {
+        let form = page(&app, &eves, &format!("/admin/pages/{id}/edit")).await;
+        assert_eq!(form["values"]["parent"], "");
+    }
+    // Saved from its form as the form shows it, such a page is a top page in the table too.
+    let edit = format!("/admin/pages/{orphan}/edit");
+    let seen = page(&app, &eves, &edit).await["seen"].as_str().unwrap().to_owned();
+    let mut sent = common::form(&[
+        ("title", "Orphan"),
+        ("slug", "orphan"),
+        ("status", "draft"),
+        ("parent", ""),
+    ]);
+    sent.push(("seen".to_owned(), seen));
+    app.put(&edit)
+        .with_cookies_from(&eves)
+        .form(sent)
+        .await
+        .assert_redirect_to(&edit);
+    assert_eq!(parent_of(orphan).await?, None);
+    // Pages go under it, and under the one whose parent is a post.
+    let put_under = async |page: i64, title: &str, parent: Option<i64>| {
+        let parent = parent.map(|parent| parent.to_string()).unwrap_or_default();
+        app.put(format!("/admin/direct/pages/{page}"))
+            .with_cookies_from(&eves)
+            .form(common::form(&[
+                ("title", title),
+                ("status", "draft"),
+                ("parent", &parent),
+            ]))
+            .await
+            .text()
+    };
+    assert_eq!(put_under(free, "Free", Some(under_post)).await, "saved");
+
+    // A page of the loop takes a page under it, can't go under what is under it, and is moved
+    // out of the loop like any other page.
+    assert_eq!(put_under(free, "Free", Some(two)).await, "saved");
+    assert!(put_under(two, "Loop two", Some(free)).await.starts_with("refused"));
+    assert!(put_under(one, "Loop one", Some(three)).await.starts_with("refused"));
+    assert_eq!(put_under(three, "Loop three", None).await, "saved");
+    assert_eq!(parent_of(three).await?, None);
+    assert_eq!(put_under(one, "Loop one", Some(free)).await, "saved");
+
+    // The chain is far deeper than the limit. Nothing goes under its deep pages, the top of
+    // it can't go anywhere, and its pages can be moved up from the bottom.
+    assert!(put_under(free, "Free", Some(chain[0])).await.contains("levels deep"));
+    assert!(
+        put_under(chain[39], "Chain 39", Some(orphan))
+            .await
+            .contains("levels deep")
+    );
+    assert_eq!(put_under(chain[0], "Chain 00", Some(orphan)).await, "saved");
+    assert_eq!(put_under(chain[5], "Chain 05", None).await, "saved");
+    assert_eq!(parent_of(chain[5]).await?, None);
+    // Deleting pages from the middle of it hands their children up, loop or no loop.
+    bulk(&app, &eves, "pages", "trash", &[chain[20], chain[21], one, two]).await;
+    bulk(&app, &eves, "pages", "delete", &[chain[20], chain[21], one, two])
+        .await
+        .assert_redirect_to("/admin/pages");
+    assert_eq!(parent_of(chain[19]).await?, Some(chain[22]));
 
     Ok(())
 }

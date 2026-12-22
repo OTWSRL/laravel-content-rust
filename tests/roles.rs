@@ -339,7 +339,8 @@ async fn each_role_trashes_restores_and_deletes_what_wordpress_lets_it(app: Appl
 
                 match (answer, action) {
                     (Does, "trash") => assert_eq!(after, Some((Status::Trash, Some(status))), "{case}"),
-                    (Does, "restore") => assert_eq!(after, Some((status, None)), "{case}"),
+                    // Restored, an entry is a draft, whatever it was.
+                    (Does, "restore") => assert_eq!(after, Some((Status::Draft, None)), "{case}"),
                     (Does, _) => assert_eq!(after, None, "{case}"),
                     (Refuses, _) => {
                         answered.assert_forbidden();

@@ -329,58 +329,269 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
     Ok(())
 }
 
-/// An entry under a status this package doesn't know, written by something else, is nobody's
-/// to act on: no view shows it, it has no edit screen, and a bulk action that names it is refused.
-#[laravel::test(app = create)]
-async fn an_entry_in_a_status_nobody_knows_is_left_alone(app: Application) -> laravel::Result<()> {
-    let ada = account_as("Ada", "administrator").await?;
-    let adas = enter(&app, "Ada").await;
-    let known = plant(Kind::Post, &ada, "Known", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
+/// One row written by something else, straight into the table.
+async fn odd_row(
+    author: &Account,
+    title: &str,
+    kind: &str,
+    status: &str,
+    remembered: Option<&str>,
+) -> laravel::Result<i64> {
     let at = moment("2026-12-01T00:00:00Z");
-    let odd = laravel::db::table(TABLE)
+    let slug = title.to_lowercase().replace(' ', "-");
+
+    laravel::db::table(TABLE)
         .insert_get_id(
             laravel::db::values! {
-                "type": "post", title: "Archived elsewhere", slug: "archived-elsewhere", body: "", excerpt: "",
-                status: "archived", author_id: ada.id, menu_order: 0, published_at: at, month: 202_612,
+                "type": kind, title: title, slug: slug.as_str(), public_slug: slug.as_str(), body: "<p>Odd</p>",
+                excerpt: "", status: status, trashed_status: remembered, author_id: author.id, menu_order: 0,
+                published_at: at, month: 202_612, created_at: at, updated_at: at,
             },
             "id",
         )
-        .await?;
-
-    for view in ["", "?view=draft", "?view=publish", "?view=trash", "?s=Archived"] {
-        let list = page(&app, &adas, &format!("/admin/posts{view}")).await;
-        assert!(!titles(&list).contains(&"Archived elsewhere".to_owned()), "{view}");
-    }
-    assert_eq!(page(&app, &adas, "/admin/posts").await["shown"]["total"], 1);
-    visit(&app, &adas, &format!("/admin/posts/{odd}/edit"))
         .await
-        .assert_not_found();
+}
+
+async fn as_stored(id: i64) -> laravel::Result<(Option<String>, Option<String>)> {
+    let table = || laravel::db::table(TABLE).filter(laravel::db::col("id").eq(id));
+
+    Ok((table().value("status").await?, table().value("trashed_status").await?))
+}
+
+/// A row under a status, or with a remembered status, that this version doesn't know: written
+/// by something else, or by a later version. It is never an error. It is not public, and the
+/// admin reads it as a draft that only someone who may edit other people's entries is shown,
+/// its own author included among those who aren't.
+#[laravel::test(app = create)]
+async fn a_row_this_version_does_not_know_is_a_draft_for_whoever_edits_other_peoples(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let people = people().await?;
+    let art = &people.author;
+    let known = plant(Kind::Post, art, "Known", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
+    let odd = [
+        odd_row(art, "Archived elsewhere", "post", "archived", None).await?,
+        odd_row(art, "Capital status", "post", "Publish", None).await?,
+        odd_row(art, "Published and odd", "post", "publish", Some("weird")).await?,
+        odd_row(art, "Binned and odd", "post", "trash", Some("Publish")).await?,
+        odd_row(art, "No status", "post", "", None).await?,
+    ];
+    let titles_of_odd = [
+        "Archived elsewhere",
+        "Binned and odd",
+        "Capital status",
+        "No status",
+        "Published and odd",
+    ];
+
+    // Not public, by either reading, and reading them is no error.
+    assert!(otwdesign_content::published(Kind::Post).get().await?.is_empty());
+    assert_eq!(otwdesign_content::published(Kind::Post).count().await?, 0);
+    for slug in [
+        "archived-elsewhere",
+        "capital-status",
+        "published-and-odd",
+        "binned-and-odd",
+    ] {
+        assert!(
+            otwdesign_content::find_published(Kind::Post, slug).await?.is_none(),
+            "{slug}"
+        );
+    }
+    // The model reads such a row, and says it doesn't know the status.
+    let read = stored(odd[0]).await?.expect("the row is read");
+    assert_eq!((read.status, read.is_public()), (Status::Unknown, false));
+    let read = stored(odd[2]).await?.expect("the row is read");
+    assert_eq!(
+        (read.status, read.trashed_status, read.is_public()),
+        (Status::Publish, Some(Status::Unknown), false)
+    );
+
+    // The author, and a contributor, are not shown them, at any door: each answers as an entry
+    // that isn't there answers.
+    for name in ["Art", "Cy"] {
+        let session = enter(&app, name).await;
+        for view in [
+            "",
+            "?view=draft",
+            "?view=publish",
+            "?view=trash",
+            "?s=odd",
+            "?s=Archived",
+        ] {
+            let list = page(&app, &session, &format!("/admin/posts{view}")).await;
+            for title in titles_of_odd {
+                assert!(!titles(&list).contains(&title.to_owned()), "{name} {view} {title}");
+            }
+        }
+        let list = page(&app, &session, "/admin/posts").await;
+        let own = u64::from(name == "Art");
+        assert_eq!(list["shown"]["total"], own, "{name}");
+        assert_eq!(counts(&list)["draft"], own, "{name}");
+        assert_eq!(counts(&list)["publish"], 0, "{name}");
+        for id in odd.iter().copied().chain([999_999]) {
+            visit(&app, &session, &format!("/admin/posts/{id}/edit"))
+                .await
+                .assert_not_found();
+            save(
+                &app,
+                &session,
+                "posts",
+                id,
+                &[("title", "Revived"), ("status", "draft")],
+            )
+            .await
+            .assert_not_found();
+            let direct = app
+                .put(format!("/admin/direct/posts/{id}"))
+                .with_cookies_from(&session)
+                .form(form(&[("title", "Revived"), ("status", "draft")]))
+                .await;
+            assert_eq!(direct.text(), "gone", "{name} {id}");
+            for action in ["trash", "restore", "delete"] {
+                let answered = bulk(&app, &session, "posts", action, &[id]).await;
+                answered.assert_redirect_to("/admin/posts");
+                let said = notice(&app, &answered, "/admin/posts").await;
+                assert!(
+                    said["message"]
+                        .as_str()
+                        .is_some_and(|said| said.starts_with("No posts were")),
+                    "{name} {action} {id}: {said}"
+                );
+            }
+        }
+    }
+    for (id, (status, remembered)) in odd.iter().zip([
+        ("archived", None),
+        ("Publish", None),
+        ("publish", Some("weird")),
+        ("trash", Some("Publish")),
+        ("", None),
+    ]) {
+        assert_eq!(
+            as_stored(*id).await?,
+            (Some(status.to_owned()), remembered.map(str::to_owned)),
+            "untouched"
+        );
+    }
+
+    // An editor is shown them as drafts: in "All" and among the drafts, counted, open.
+    let eves = enter(&app, "Eve").await;
+    for view in ["", "?view=draft"] {
+        let list = page(&app, &eves, &format!("/admin/posts{view}")).await;
+        let mut shown = titles(&list);
+        shown.sort();
+        let mut expected: Vec<&str> = titles_of_odd.to_vec();
+        expected.push("Known");
+        expected.sort_unstable();
+        assert_eq!(shown, expected, "{view}");
+        assert_eq!(list["shown"]["total"], 6, "{view}");
+        assert_eq!(counts(&list)["draft"], 6);
+        assert!(locked(&list).is_empty(), "{view}");
+        for row in list["rows"].as_array().unwrap() {
+            let date = row["cells"]["date"].as_str().unwrap();
+            assert!(date.starts_with("Draft. Last Modified"), "{date}");
+        }
+    }
+    for view in ["?view=publish", "?view=future", "?view=pending", "?view=trash"] {
+        let list = page(&app, &eves, &format!("/admin/posts{view}")).await;
+        assert!(titles(&list).is_empty(), "{view}");
+    }
+    assert_eq!(counts(&page(&app, &eves, "/admin/posts").await)["publish"], 0);
+    assert_eq!(counts(&page(&app, &eves, "/admin/posts").await)["trash"], 0);
+    // Its edit screen shows a draft, and saving it makes it a row this version knows.
+    let edit = format!("/admin/posts/{}/edit", odd[2]);
+    let opened = page(&app, &eves, &edit).await;
+    assert_eq!(opened["values"]["status"], "draft");
+    assert_eq!(opened["values"]["title"], "Published and odd");
     save(
         &app,
-        &adas,
+        &eves,
         "posts",
-        odd,
-        &[("title", "Revived"), ("status", "publish")],
+        odd[2],
+        &[
+            ("title", "Published and mended"),
+            ("slug", "published-and-odd"),
+            ("status", "publish"),
+        ],
     )
     .await
-    .assert_not_found();
-    let direct = app
-        .put(format!("/admin/direct/posts/{odd}"))
-        .with_cookies_from(&adas)
-        .form(form(&[("title", "Revived"), ("status", "publish")]))
-        .await;
-    assert_eq!(direct.text(), "gone");
-    for action in ["trash", "restore", "delete"] {
-        bulk(&app, &adas, "posts", action, &[known.id, odd])
-            .await
-            .assert_forbidden();
+    .assert_redirect_to(&edit);
+    assert_eq!(as_stored(odd[2]).await?, (Some("publish".to_owned()), None));
+    assert!(
+        otwdesign_content::find_published(Kind::Post, "published-and-odd")
+            .await?
+            .is_some()
+    );
+    // A bulk action takes it as the draft it is read as, the one from another's Trash included.
+    let answered = bulk(&app, &eves, "posts", "trash", &[odd[0], odd[3], known.id]).await;
+    assert_eq!(
+        notice(&app, &answered, "/admin/posts").await["message"],
+        "3 posts moved to the Trash."
+    );
+    for id in [odd[0], odd[3]] {
+        assert_eq!(
+            as_stored(id).await?,
+            (Some("trash".to_owned()), Some("draft".to_owned()))
+        );
     }
-    assert_eq!(stored(known.id).await?.unwrap().status, Status::Draft);
-    let status: Option<String> = laravel::db::table(TABLE)
-        .filter(laravel::db::col("id").eq(odd))
-        .value("status")
-        .await?;
-    assert_eq!(status.as_deref(), Some("archived"));
+
+    Ok(())
+}
+
+/// A row of a type this version doesn't know is in neither screen and in nothing that is handed
+/// out, and no door answers it with an error.
+#[laravel::test(app = create)]
+async fn a_row_of_another_type_is_in_neither_screen(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let other = [
+        odd_row(&eve, "An attachment", "attachment", "publish", None).await?,
+        odd_row(&eve, "A capital Post", "Post", "publish", None).await?,
+        odd_row(&eve, "A capital Page", "PAGE", "draft", None).await?,
+    ];
+
+    for screen in ["posts", "pages"] {
+        for view in ["", "?view=draft", "?view=publish", "?s=capital"] {
+            let list = page(&app, &eves, &format!("/admin/{screen}{view}")).await;
+            assert!(titles(&list).is_empty(), "{screen}{view}");
+            assert_eq!(list["shown"]["total"], 0, "{screen}{view}");
+        }
+        visit(&app, &eves, &format!("/admin/{screen}/new")).await.assert_ok();
+        for id in other {
+            visit(&app, &eves, &format!("/admin/{screen}/{id}/edit"))
+                .await
+                .assert_not_found();
+            save(&app, &eves, screen, id, &[("title", "Taken"), ("status", "draft")])
+                .await
+                .assert_not_found();
+            for action in ["trash", "restore", "delete"] {
+                bulk(&app, &eves, screen, action, &[id])
+                    .await
+                    .assert_redirect_to(format!("/admin/{screen}"));
+            }
+            // No page takes it for a parent.
+            let direct = app
+                .post("/admin/direct/pages")
+                .with_cookies_from(&eves)
+                .form(form(&[
+                    ("title", "Under it"),
+                    ("status", "draft"),
+                    ("parent", &id.to_string()),
+                ]))
+                .await;
+            assert!(direct.text().starts_with("refused"), "{}", direct.text());
+        }
+    }
+    for kind in [Kind::Post, Kind::Page] {
+        assert!(otwdesign_content::published(kind).get().await?.is_empty());
+        assert_eq!(otwdesign_content::published(kind).count().await?, 0);
+    }
+    assert_eq!(Entry::query().filter(Entry::title.eq("Under it")).count().await?, 0);
+    let left: Vec<String> = laravel::db::table(TABLE).order_by("id").pluck("type").await?;
+    assert_eq!(left, ["attachment", "Post", "PAGE"]);
 
     Ok(())
 }

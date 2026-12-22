@@ -3,6 +3,9 @@
 //! The ids come from the browser, and the list they were ticked in may be an old one. So each
 //! entry is read again inside the transaction, held, and asked the same rule the edit screen
 //! asks, by its status and its author as they are then.
+//!
+//! Each statement that then writes names the entries by their keys alone. They are held, so
+//! they are what they were read as.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,19 +65,17 @@ struct Held {
     trashed_status: Option<String>,
     author_id: i64,
     published_at: Timestamp,
+    parent_id: Option<i64>,
 }
 
 impl Held {
-    fn standing(&self) -> Option<Standing> {
-        Some(Standing {
-            author_id: self.author_id,
-            status: Status::named(&self.status)?,
-            trashed_status: match &self.trashed_status {
-                Some(status) => Some(Status::named(status)?),
-                None => None,
-            },
-            published_at: self.published_at,
-        })
+    fn standing(&self) -> Standing {
+        Standing::read(
+            self.author_id,
+            &self.status,
+            self.trashed_status.as_deref(),
+            self.published_at,
+        )
     }
 }
 
@@ -86,44 +87,83 @@ struct Done {
     changed: Vec<i64>,
     /// How many of the ticked entries were not in the state the action is for.
     left: usize,
+    /// How many child pages each deleted page had, which now have its parent.
+    children: BTreeMap<i64, usize>,
 }
 
-/// Sets `status` on the entries `ids` that are `from` now, and returns how many that was.
-async fn set_status(
-    kind: Kind,
-    ids: Vec<i64>,
-    from: Status,
-    status: Status,
-    trashed: Option<Status>,
-) -> laravel::Result<u64> {
-    let entries = Entry::query().filter(of_kind(kind) & Entry::id.is_in(ids) & Entry::status.eq(from));
+/// A child page of a page that is being deleted.
+#[derive(db::FromRow)]
+struct Child {
+    id: i64,
+    parent_id: i64,
+}
 
-    update!(entries {
-        status: status,
-        trashed_status: trashed,
-    })
-    .await
+/// The page that takes the children of the deleted page `page`: its own parent, as in
+/// WordPress, or that page's parent when it is deleted in the same action, and so on up.
+/// `parents` holds the parent of each page that is being deleted. A loop among them, which only
+/// something else or two moves at the same moment could have left, ends at no parent.
+fn heir(page: i64, parents: &BTreeMap<i64, Option<i64>>) -> Option<i64> {
+    let mut passed = BTreeSet::from([page]);
+    let mut above = parents.get(&page).copied().flatten();
+    while let Some(parent) = above {
+        if !parents.contains_key(&parent) {
+            return Some(parent);
+        }
+        if !passed.insert(parent) {
+            return None;
+        }
+        above = parents.get(&parent).copied().flatten();
+    }
+
+    None
+}
+
+/// Gives the children of the pages that are being deleted to those pages' own parents, and
+/// returns how many children each page had. `parents` holds the parent of each such page.
+///
+/// It writes once for each page that takes children, which for pages deleted from one place in
+/// the tree is once. A page put under one of these in the same moment keeps a parent that is
+/// gone, and is read from then on as a top page.
+async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> laravel::Result<BTreeMap<i64, usize>> {
+    let deleted: Vec<i64> = parents.keys().copied().collect();
+    let children: Vec<Child> = db::table(TABLE)
+        .filter(of_kind(kind) & Entry::parent_id.is_in(deleted))
+        .select(["id", "parent_id"])
+        .get()
+        .await?;
+    let mut had: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut taken_by: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
+    // A child that is itself being deleted goes nowhere.
+    for child in children.iter().filter(|child| !parents.contains_key(&child.id)) {
+        *had.entry(child.parent_id).or_default() += 1;
+        taken_by
+            .entry(heir(child.parent_id, parents))
+            .or_default()
+            .push(child.id);
+    }
+    for (parent, children) in taken_by {
+        let children = Entry::query().filter(Entry::id.is_in(children));
+        update!(children { parent_id: parent }).await?;
+    }
+
+    Ok(had)
 }
 
 /// Runs `act` on the entries `ids`, inside a transaction.
+///
+/// The ticked entries' own rows are the rows it holds. A page's children are written when it is
+/// deleted, and held by nothing before that.
 async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Vec<i64>) -> laravel::Result<Done> {
-    // Deleting pages changes their children too. A save that moves a page holds every page, in
-    // the order of the keys, so this takes the same rows in the same order first: the two then
-    // wait for each other, and never each for a row the other has.
-    if kind == Kind::Page && act == Act::Delete {
-        let _held: Vec<i64> = db::table(TABLE)
-            .filter(of_kind(kind))
-            .order_by(Entry::id.asc())
-            .lock_for_update()
-            .pluck("id")
-            .await?;
-    }
-    // Held in the order of their keys, so that two bulk actions on the same entries wait for
-    // each other and never for each other's second row.
     let held: Vec<Held> = db::table(TABLE)
         .filter(of_kind(kind) & Entry::id.is_in(ids))
-        .select(["id", "status", "trashed_status", "author_id", "published_at"])
-        .order_by(Entry::id.asc())
+        .select([
+            "id",
+            "status",
+            "trashed_status",
+            "author_id",
+            "published_at",
+            "parent_id",
+        ])
         .lock_for_update()
         .get()
         .await?;
@@ -135,13 +175,11 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
         actor: actor.id,
         ..Done::default()
     };
-    // The entries the action is for, by the status that decides what each becomes.
+    // The entries the action is for, by the status each has: what the Trash remembers of it.
     let mut theirs: BTreeMap<Status, Vec<i64>> = BTreeMap::new();
+    let mut parents: BTreeMap<i64, Option<i64>> = BTreeMap::new();
     for entry in held {
-        // An entry in a status nobody knows is nobody's to act on.
-        let Some(standing) = entry.standing() else {
-            laravel::abort!(403);
-        };
+        let standing = entry.standing();
         // What the person isn't shown is, to them, not there.
         if !deleting.sees(&standing, now) {
             continue;
@@ -154,49 +192,44 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
             done.left += 1;
             continue;
         }
-        let decides = match act {
-            Act::Trash => standing.status,
-            Act::Restore | Act::Delete => standing.counts_as(),
-        };
-        theirs.entry(decides).or_default().push(entry.id);
+        theirs.entry(standing.status).or_default().push(entry.id);
+        parents.insert(entry.id, entry.parent_id);
     }
-    let all: Vec<i64> = theirs.values().flatten().copied().collect();
+    let all: Vec<i64> = parents.keys().copied().collect();
     if all.is_empty() {
         return Ok(done);
     }
-    let mut changed = 0;
     match act {
-        // Each entry remembers the status it had, which restoring gives back: one statement
-        // for each status there is, however many entries are ticked.
+        // Each entry remembers the status it had: one statement for each status there is,
+        // however many entries are ticked. An entry in the Trash is not public, so it gives up
+        // the slug the public found it by, and another entry may be published under it.
         Act::Trash => {
             for (was, ids) in theirs {
-                changed += set_status(kind, ids, was, Status::Trash, Some(was)).await?;
+                let entries = Entry::query().filter(Entry::id.is_in(ids));
+                update!(entries {
+                    status: Status::Trash,
+                    trashed_status: was,
+                    public_slug: None::<String>,
+                })
+                .await?;
             }
         }
+        // Restoring gives a draft, whatever the entry was, as WordPress does: so restoring is
+        // never a way to publish.
         Act::Restore => {
-            for (back_to, ids) in theirs {
-                changed += set_status(kind, ids, Status::Trash, back_to, None).await?;
-            }
+            let entries = Entry::query().filter(Entry::id.is_in(all.clone()));
+            update!(entries {
+                status: Status::Draft,
+                trashed_status: None::<Status>,
+            })
+            .await?;
         }
         Act::Delete => {
-            changed = Entry::query()
-                .filter(of_kind(kind) & Entry::id.is_in(all.clone()) & Entry::status.eq(Status::Trash))
-                .delete()
-                .await?;
-            // A deleted page's children stay, as pages with no parent.
             if kind == Kind::Page {
-                let children = Entry::query().filter(of_kind(kind) & Entry::parent_id.is_in(all.clone()));
-                update!(children { parent_id: None::<i64> }).await?;
+                done.children = hand_up_children(kind, &parents).await?;
             }
+            Entry::query().filter(Entry::id.is_in(all.clone())).delete().await?;
         }
-    }
-    // The entries were held, so each statement changed every one of them. If it didn't, the
-    // answer would say what wasn't done: the whole action is taken back instead.
-    if usize::try_from(changed).ok() != Some(all.len()) {
-        return Err(laravel::Error::msg(format!(
-            "a bulk action on content changed {changed} entries where it held {}",
-            all.len()
-        )));
     }
     done.changed = all;
 
@@ -246,14 +279,17 @@ pub(crate) async fn run<U: AdminUser>(
 
     let done = actor::to_the_end(async move {
         let ids: Vec<i64> = ids.into_iter().collect();
-        let done = db::transaction(async |_| run_held::<U>(kind, act, &entered, ids).await).await?;
-        // Said once the change is kept, and by the task that made it.
+        let done = actor::change(async |_| run_held::<U>(kind, act, &entered, ids.clone()).await).await?;
+        // Said once the change is kept, and by the task that made it. A deleted page's line
+        // says how many child pages went to its parent.
         for entry in &done.changed {
+            let children = done.children.get(entry).copied().unwrap_or_default();
             tracing::info!(
                 actor = %done.actor,
                 entry = %entry,
                 kind = kind.name(),
                 action = ?act,
+                children = %children,
                 "Content: an entry was moved to the Trash, restored or deleted"
             );
         }
@@ -274,6 +310,7 @@ mod tests {
             actor: 1,
             changed: (1..=changed).map(|id| i64::try_from(id).unwrap()).collect(),
             left,
+            children: BTreeMap::new(),
         }
     }
 
@@ -293,12 +330,7 @@ mod tests {
 
     #[test]
     fn restoring_and_deleting_are_for_what_is_in_the_trash() {
-        let entry = |status| Standing {
-            author_id: 1,
-            status,
-            trashed_status: None,
-            published_at: Timestamp::from_second(1).unwrap(),
-        };
+        let entry = |status| Standing::of(1, status, None, Timestamp::from_second(1).unwrap());
 
         for outside in [Status::Draft, Status::Pending, Status::Publish] {
             assert!(Act::Trash.takes(&entry(outside)), "{outside:?}");
@@ -308,6 +340,22 @@ mod tests {
         assert!(!Act::Trash.takes(&entry(Status::Trash)));
         assert!(Act::Restore.takes(&entry(Status::Trash)));
         assert!(Act::Delete.takes(&entry(Status::Trash)));
+    }
+
+    #[test]
+    fn a_deleted_pages_children_go_to_the_nearest_page_above_that_stays() {
+        // 1 ─ 2 ─ 3, and 9 on top by itself.
+        let parents = |deleted: &[(i64, Option<i64>)]| deleted.iter().copied().collect::<BTreeMap<_, _>>();
+
+        assert_eq!(heir(2, &parents(&[(2, Some(1))])), Some(1));
+        assert_eq!(heir(9, &parents(&[(9, None)])), None);
+        // 2 and 3 deleted together: what was under 3 goes to 1.
+        assert_eq!(heir(3, &parents(&[(2, Some(1)), (3, Some(2))])), Some(1));
+        // The whole line deleted: to the top.
+        assert_eq!(heir(3, &parents(&[(1, None), (2, Some(1)), (3, Some(2))])), None);
+        // A loop among the deleted pages ends the walk.
+        assert_eq!(heir(2, &parents(&[(2, Some(3)), (3, Some(2))])), None);
+        assert_eq!(heir(2, &parents(&[(2, Some(2))])), None);
     }
 
     #[test]

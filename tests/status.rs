@@ -385,7 +385,7 @@ async fn a_date_follows_the_saves_until_the_entry_is_published(app: Application)
 /// The Trash remembers what an entry was, and gives it back. In the Trash an entry has no edit
 /// screen and is not public; outside it, nothing is deleted for good.
 #[laravel::test(app = create)]
-async fn the_trash_remembers_the_status_to_restore_to(app: Application) -> laravel::Result<()> {
+async fn the_trash_remembers_what_an_entry_was_and_restores_a_draft(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
@@ -475,14 +475,14 @@ async fn the_trash_remembers_the_status_to_restore_to(app: Application) -> larav
         "No posts were moved to the Trash. 2 already in the Trash."
     );
 
-    // Restored, each is what it was.
+    // Restored, each is a draft, whatever it was, with the date and the words it had.
     let answered = bulk(&app, &eves, "posts", "restore", &ids).await;
     assert_eq!(said(&answered).await, "4 posts restored from the Trash.");
     for entry in &entries {
         let now = stored(entry.id).await?.unwrap();
         assert_eq!(
             (now.status, now.trashed_status),
-            (entry.status, None),
+            (Status::Draft, None),
             "{}",
             entry.title
         );
@@ -490,8 +490,10 @@ async fn the_trash_remembers_the_status_to_restore_to(app: Application) -> larav
             (now.published_at, now.title.as_str()),
             (entry.published_at, entry.title.as_str())
         );
+        assert!(!now.is_public() && !now.is_scheduled(), "{}", entry.title);
     }
-    assert_eq!(otwdesign_content::published(Kind::Post).get().await?.len(), 1);
+    assert!(otwdesign_content::published(Kind::Post).get().await?.is_empty());
+    assert_eq!(counts(&page(&app, &eves, "/admin/posts").await)["draft"], 4);
 
     // Deleted for good from the Trash only: one in it, one outside it, ticked together.
     bulk(&app, &eves, "posts", "trash", &ids[..1]).await;
@@ -501,12 +503,75 @@ async fn the_trash_remembers_the_status_to_restore_to(app: Application) -> larav
         "1 post permanently deleted. 1 not in the Trash, and left as they are."
     );
     assert!(stored(ids[0]).await?.is_none());
-    assert_eq!(stored(ids[1]).await?.unwrap().status, Status::Pending);
+    assert_eq!(stored(ids[1]).await?.unwrap().status, Status::Draft);
     // An action the screen doesn't have is refused, whoever asks.
     for action in ["publish", "destroy", "Trash"] {
         bulk(&app, &eves, "posts", action, &ids[1..]).await.assert_forbidden();
     }
     assert_eq!(Entry::query().count().await?, 3);
+
+    Ok(())
+}
+
+/// What the reviewer showed: someone who may delete published posts and may not publish sent
+/// their published post to the Trash and restored it, and it was published again by their
+/// hand. Restoring gives a draft, so nothing becomes public that way.
+#[laravel::test(app = create)]
+async fn restoring_publishes_nothing_for_someone_who_may_not_publish(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    role_with(
+        "tidier",
+        &["access_admin", "edit_posts", "delete_posts", "delete_published_posts"],
+    )
+    .await?;
+    let tia = account_as("Tia", "tidier").await?;
+    let tias = enter(&app, "Tia").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let entry = plant(Kind::Post, &tia, "Once published", Status::Publish, at).await?;
+    let later = plant(
+        Kind::Post,
+        &tia,
+        "For later",
+        Status::Publish,
+        moment("2027-02-01T00:00:00Z"),
+    )
+    .await?;
+    let public = async || otwdesign_content::find_published(Kind::Post, "once-published").await;
+    assert!(public().await?.is_some());
+    // The form is shut to them: they may not edit what is published, nor publish.
+    save(
+        &app,
+        &tias,
+        "posts",
+        entry.id,
+        &[("title", "Once published"), ("status", "publish")],
+    )
+    .await
+    .assert_forbidden();
+
+    bulk(&app, &tias, "posts", "trash", &[entry.id, later.id])
+        .await
+        .assert_redirect_to("/admin/posts");
+    assert!(public().await?.is_none());
+    bulk(&app, &tias, "posts", "restore", &[entry.id, later.id])
+        .await
+        .assert_redirect_to("/admin/posts");
+    for id in [entry.id, later.id] {
+        let now = stored(id).await?.unwrap();
+        assert_eq!(
+            (now.status, now.trashed_status, now.public_slug),
+            (Status::Draft, None, None)
+        );
+    }
+    assert!(public().await?.is_none());
+    assert!(otwdesign_content::published(Kind::Post).get().await?.is_empty());
+    // And the draft's form offers them no way to publish it.
+    let direct = app
+        .put(format!("/admin/direct/posts/{}", entry.id))
+        .with_cookies_from(&tias)
+        .form(form(&[("title", "Once published"), ("status", "publish")]))
+        .await;
+    direct.assert_forbidden();
 
     Ok(())
 }

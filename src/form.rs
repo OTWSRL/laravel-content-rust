@@ -5,7 +5,7 @@
 //! still what the form showed. What the request carried when it arrived, and what the admin
 //! checked before calling in here, decide nothing by themselves.
 
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use laravel::db::{self, Condition};
@@ -13,9 +13,10 @@ use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, shown};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE, of_kind, status_known};
+use crate::entry::{Entry, Kind, Status, TABLE, of_kind, shown_to};
 use crate::rules::{Editing, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -33,6 +34,9 @@ const AUTHOR: &str = "author";
 /// The longest body, in characters of HTML. The column holds as much on every database.
 const MAX_BODY: usize = 500_000;
 
+/// How many levels deep pages go: a top page, and nine under it.
+pub(crate) const MAX_DEPTH: usize = 10;
+
 /// What stands in the Author field for an author who is gone, or isn't the admin's to show.
 const NO_AUTHOR: &str = "—";
 
@@ -44,20 +48,25 @@ pub(crate) fn entry_id(id: &str) -> Option<i64> {
     (key > 0 && key.to_string() == id).then_some(key)
 }
 
-/// The entry `id`, when it is one of `kind` in a status there is. A page's id names nothing on
-/// the Posts screen, and a row that something else wrote under a status of its own is nobody's
-/// to open.
+/// The entry `id`, when it is one of `kind`. A page's id names nothing on the Posts screen.
 fn one_entry(kind: Kind, id: i64) -> Condition {
-    Entry::id.eq(id) & of_kind(kind) & status_known()
+    Entry::id.eq(id) & of_kind(kind)
 }
 
-/// The entry `id` of `kind`, read once for a request however many parts of a form ask. It is
-/// what the form is drawn from. A save reads the entry again, behind its lock.
+/// The entry `id` of `kind`, for the person `me`, read once for a request however many parts of
+/// a form ask. It is what the form is drawn from. A save reads the entry again, behind its lock.
+///
+/// An entry the person isn't shown is not read at all: the database is asked for it with the
+/// rule that hides it, so a hidden entry costs the time a missing one costs, however long its
+/// body is. [`find`] asks the rule again of the entry in hand.
 #[laravel::once]
-async fn loaded(kind: Kind, id: i64) -> laravel::Result<Option<Arc<Entry>>> {
-    let entry = Entry::query().filter(one_entry(kind, id)).first().await?;
+async fn loaded(kind: Kind, id: i64, me: i64, others: bool) -> laravel::Result<Option<Arc<Entry>>> {
+    let mut entry = Entry::query().filter(one_entry(kind, id));
+    if let Some(theirs) = shown_to(me, others, laravel::now().timestamp()) {
+        entry = entry.filter(theirs);
+    }
 
-    Ok(entry.map(Arc::new))
+    Ok(entry.first().await?.map(Arc::new))
 }
 
 /// One page of the tree of pages: what the parent picker and its check need of each, and
@@ -74,27 +83,54 @@ struct Node {
 }
 
 impl Node {
-    fn standing(&self) -> Option<Standing> {
-        Some(Standing {
-            author_id: self.author_id,
-            status: Status::named(&self.status)?,
-            trashed_status: match &self.trashed_status {
-                Some(status) => Some(Status::named(status)?),
-                None => None,
-            },
-            published_at: self.published_at,
-        })
+    fn standing(&self) -> Standing {
+        Standing::read(
+            self.author_id,
+            &self.status,
+            self.trashed_status.as_deref(),
+            self.published_at,
+        )
     }
 }
 
+/// Why a page can't go under another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Misfit {
+    /// The parent is the page itself, or is under it.
+    Itself,
+    /// The page, with what is under it, would reach below the tenth level.
+    TooDeep,
+}
+
 /// Every entry of one kind with its parent: the tree a parent is chosen from.
-struct Tree(Vec<Node>);
+///
+/// Nothing holds the tree while it is read or changed, so two moves at the same moment can
+/// leave a loop among the parents, or a chain deeper than [`MAX_DEPTH`], and so can whatever
+/// else writes the table. Every walk here is therefore bounded whatever the rows say: it visits
+/// a page once, and goes no further than the depth limit.
+struct Tree {
+    nodes: Vec<Node>,
+    /// Where each page is in `nodes`, by its key.
+    place: HashMap<i64, usize>,
+    /// The pages directly under each page.
+    children: HashMap<i64, Vec<i64>>,
+}
 
 impl Tree {
-    /// Reads the tree. With `hold`, every row of it is held until the transaction ends, in the
-    /// order of the keys: two saves that each move a page under the other then come one after
-    /// the other, and the second sees what the first did.
-    async fn read(kind: Kind, hold: bool) -> laravel::Result<Self> {
+    fn of(nodes: Vec<Node>) -> Self {
+        let place = nodes.iter().enumerate().map(|(place, node)| (node.id, place)).collect();
+        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+        for node in &nodes {
+            if let Some(parent) = node.parent_id {
+                children.entry(parent).or_default().push(node.id);
+            }
+        }
+
+        Self { nodes, place, children }
+    }
+
+    /// Reads the tree, and holds none of it.
+    async fn read(kind: Kind) -> laravel::Result<Self> {
         let nodes = db::table(TABLE)
             .filter(of_kind(kind))
             .select([
@@ -106,51 +142,136 @@ impl Tree {
                 "author_id",
                 "published_at",
             ])
-            .order_by(Entry::id.asc());
-        let nodes = if hold { nodes.lock_for_update() } else { nodes };
+            .order_by(Entry::id.asc())
+            .get()
+            .await?;
 
-        Ok(Self(nodes.get().await?))
+        Ok(Self::of(nodes))
     }
 
-    /// `id` and everything under it. A loop among the parents, which only something outside
-    /// this package could have written, ends the walk where it closes.
-    fn with_descendants(&self, id: i64) -> BTreeSet<i64> {
-        let mut found = BTreeSet::from([id]);
-        let mut grew = true;
-        while grew {
-            grew = false;
-            for node in &self.0 {
-                if node.parent_id.is_some_and(|parent| found.contains(&parent)) && found.insert(node.id) {
-                    grew = true;
+    /// `parent` when it is a page that is there. A parent that isn't there, or isn't a page, is
+    /// no parent: its page is a top page.
+    fn existing(&self, parent: Option<i64>) -> Option<i64> {
+        parent.filter(|parent| self.place.contains_key(parent))
+    }
+
+    /// The page above `id`, when there is one.
+    fn parent(&self, id: i64) -> Option<i64> {
+        let node = self.nodes.get(*self.place.get(&id)?)?;
+
+        self.existing(node.parent_id)
+    }
+
+    /// `id` and the pages above it, nearest first. The walk ends at a top page, at a page it
+    /// has already passed, and after [`MAX_DEPTH`] steps: a line longer than `MAX_DEPTH` is one
+    /// that is already too deep.
+    fn line(&self, id: i64) -> Vec<i64> {
+        let mut line = vec![id];
+        let mut at = id;
+        while line.len() <= MAX_DEPTH {
+            match self.parent(at) {
+                Some(parent) if !line.contains(&parent) => {
+                    line.push(parent);
+                    at = parent;
                 }
+                _ => break,
             }
         }
 
-        found
+        line
+    }
+
+    /// How many levels `id` and the pages under it take: 1 for a page with none under it. The
+    /// walk passes each page once and stops one level past [`MAX_DEPTH`], which is already more
+    /// than any parent has room for.
+    fn levels(&self, id: i64) -> usize {
+        let mut passed = HashSet::from([id]);
+        let mut level = vec![id];
+        let mut levels = 1;
+        while levels <= MAX_DEPTH {
+            let below: Vec<i64> = level
+                .iter()
+                .filter_map(|page| self.children.get(page))
+                .flatten()
+                .copied()
+                .filter(|child| passed.insert(*child))
+                .collect();
+            if below.is_empty() {
+                break;
+            }
+            level = below;
+            levels += 1;
+        }
+
+        levels
+    }
+
+    /// Whether a page that takes `levels` levels, the page `moved` or a new one, can go under
+    /// `parent`. The check walks up from the new parent: it meets the page itself when the
+    /// parent is under it, and counts the levels above.
+    fn fits(&self, parent: i64, moved: Option<i64>, levels: usize) -> Result<(), Misfit> {
+        let line = self.line(parent);
+        if moved.is_some_and(|moved| line.contains(&moved)) {
+            return Err(Misfit::Itself);
+        }
+        if line.len() + levels > MAX_DEPTH {
+            return Err(Misfit::TooDeep);
+        }
+
+        Ok(())
     }
 
     /// The pages `editing` may put the entry `moved` under (`None` for a new one): pages they
-    /// are shown, that aren't in the Trash, and that aren't the entry itself or under it.
+    /// are shown, that aren't in the Trash, that aren't the entry itself or under it, and that
+    /// have room under them for it.
     fn parents(&self, editing: &Editing, now: Timestamp, moved: Option<i64>) -> Vec<&Node> {
-        let below = moved.map(|id| self.with_descendants(id)).unwrap_or_default();
+        let levels = moved.map_or(1, |moved| self.levels(moved));
 
-        self.0
+        self.nodes
             .iter()
-            .filter(|node| !below.contains(&node.id))
-            .filter(|node| {
-                node.standing()
-                    .is_some_and(|standing| !standing.in_trash() && editing.sees(&standing, now))
-            })
+            .filter(|node| self.offered(node, editing, now) && self.fits(node.id, moved, levels).is_ok())
             .collect()
     }
+
+    /// Whether `node` is a page `editing` could choose as a parent at all.
+    fn offered(&self, node: &Node, editing: &Editing, now: Timestamp) -> bool {
+        let standing = node.standing();
+
+        !standing.in_trash() && editing.sees(&standing, now)
+    }
+
+    /// Whether `editing` may put the entry `moved` (`None` for a new one) under the page
+    /// `parent`, as a save asks it.
+    fn takes(&self, editing: &Editing, now: Timestamp, moved: Option<i64>, parent: i64) -> Result<(), Invalid> {
+        let offered = self
+            .place
+            .get(&parent)
+            .and_then(|place| self.nodes.get(*place))
+            .is_some_and(|node| self.offered(node, editing, now));
+        let levels = moved.map_or(1, |moved| self.levels(moved));
+        match self.fits(parent, moved, levels) {
+            Ok(()) if offered => Ok(()),
+            Err(Misfit::TooDeep) if offered => Err(Invalid::field(
+                PARENT,
+                format!(
+                    "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
+                ),
+            )),
+            _ => Err(no_such_parent()),
+        }
+    }
+}
+
+fn no_such_parent() -> Invalid {
+    Invalid::field(PARENT, "Choose one of the options for Parent.")
 }
 
 /// The tree of pages as it stands, read once for a request however many parts of a form ask:
 /// the parent picker, and the check of a new page's parent. A save that moves a page reads the
-/// tree again, and holds it.
+/// tree again, once it holds the page.
 #[laravel::once]
 async fn tree_as_it_stands(kind: Kind) -> laravel::Result<Arc<Tree>> {
-    Ok(Arc::new(Tree::read(kind, false).await?))
+    Ok(Arc::new(Tree::read(kind).await?))
 }
 
 /// The parent picker's choices, by title.
@@ -162,6 +283,15 @@ fn parent_options(tree: &Tree, editing: &Editing, now: Timestamp, moved: Option<
         .into_iter()
         .map(|node| (node.id.to_string(), node.title.clone()))
         .collect()
+}
+
+/// The parent a page's form shows: the page's parent, when that is a page that is there.
+async fn shown_parent(entry: &Entry) -> laravel::Result<Option<i64>> {
+    if entry.kind != Kind::Page {
+        return Ok(None);
+    }
+
+    Ok(tree_as_it_stands(entry.kind).await?.existing(entry.parent_id))
 }
 
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
@@ -187,7 +317,8 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
         Field::text(TITLE, "Title").required(),
         Field::text(SLUG, "Slug").max(slug::MAX).help(
             "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
-             from the title.",
+             from the title. When the entry is published and another published entry has the slug, it is given \
+             a number.",
         ),
         Field::rich_text(BODY, "Body").max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
@@ -210,19 +341,20 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
     fields
 }
 
-/// What the form shows of an entry.
-fn values_of(entry: &Entry, author: Option<&str>, zone: &Zone) -> Values {
+/// What the form shows of an entry. `parent` is the parent it shows for a page.
+fn values_of(entry: &Entry, author: Option<&str>, zone: &Zone, parent: Option<i64>) -> Values {
     let mut values = Values::from([
         (TITLE.to_owned(), entry.title.clone()),
         (SLUG.to_owned(), entry.slug.clone()),
         (BODY.to_owned(), entry.body.clone()),
         (EXCERPT.to_owned(), entry.excerpt.clone()),
-        (STATUS.to_owned(), entry.status.name().to_owned()),
+        // As the rules read it: a status this version doesn't know is shown as a draft.
+        (STATUS.to_owned(), entry.standing().status.name().to_owned()),
         (DATE.to_owned(), zone.typed(entry.published_at)),
         (AUTHOR.to_owned(), author.unwrap_or(NO_AUTHOR).to_owned()),
     ]);
     if entry.kind == Kind::Page {
-        let parent = entry.parent_id.map(|id| id.to_string()).unwrap_or_default();
+        let parent = parent.map(|id| id.to_string()).unwrap_or_default();
         values.insert(PARENT.to_owned(), parent);
         values.insert(ORDER.to_owned(), entry.menu_order.to_string());
     }
@@ -242,7 +374,7 @@ pub(crate) async fn fields<U: AdminUser>(
 ) -> laravel::Result<Vec<Field>> {
     let editing = Actor::of(request)?.editing(kind).await?;
     let entry = match id.and_then(entry_id) {
-        Some(id) => loaded(kind, id).await?,
+        Some(id) => loaded(kind, id, editing.me, editing.others).await?,
         None => None,
     };
     let parents = if kind == Kind::Page {
@@ -256,7 +388,8 @@ pub(crate) async fn fields<U: AdminUser>(
     } else {
         Vec::new()
     };
-    let mut fields = form_fields(kind, &editing, entry.as_ref().map(|entry| entry.status), parents);
+    let current = entry.as_ref().map(|entry| entry.standing().status);
+    let mut fields = form_fields(kind, &editing, current, parents);
     // The add screen says who the author will be: whoever is adding.
     if id.is_none() {
         let me: Option<U> = request.user().await?;
@@ -285,7 +418,7 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let Some(id) = entry_id(id) else {
         return Ok(None);
     };
-    let Some(entry) = loaded(kind, id).await? else {
+    let Some(entry) = loaded(kind, id, editing.me, editing.others).await? else {
         return Ok(None);
     };
     let standing = entry.standing();
@@ -299,12 +432,51 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
         return Ok(None);
     }
     let author = author_of::<U>(&entry).await?;
+    let parent = shown_parent(&entry).await?;
 
-    Ok(Some(values_of(&entry, author.as_deref(), &Zone::of_application())))
+    Ok(Some(values_of(
+        &entry,
+        author.as_deref(),
+        &Zone::of_application(),
+        parent,
+    )))
 }
 
 fn value<'a>(values: &'a Values, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
+}
+
+/// Letters and signs that take room and show nothing: the Hangul fillers and the empty Braille
+/// pattern. Unicode files them with what is read, so they are named here.
+const BLANKS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}'];
+
+/// Whether `character` is one a person sees: a letter, a digit, a punctuation mark or a symbol.
+/// A space, a control character, and a character that takes no room (a zero-width space or
+/// joiner, a mark that changes the direction of text, a soft hyphen) are not.
+fn shows(character: char) -> bool {
+    let read = matches!(
+        character.general_category_group(),
+        GeneralCategoryGroup::Letter
+            | GeneralCategoryGroup::Number
+            | GeneralCategoryGroup::Punctuation
+            | GeneralCategoryGroup::Symbol
+    );
+
+    read && !BLANKS.contains(&character)
+}
+
+/// The title a form sends, when it has something to show in a list. The admin asks for a title
+/// that isn't empty; one made only of characters that show nothing would be a row nobody can
+/// find or tell from another.
+fn titled(values: &Values) -> Result<(), Invalid> {
+    if value(values, TITLE).chars().any(shows) {
+        return Ok(());
+    }
+
+    Err(Invalid::field(
+        TITLE,
+        "A title needs at least one character that shows: a letter, a digit or a sign.",
+    ))
 }
 
 /// The status a form asks for. A form of the admin's sends one of the options it was given,
@@ -349,41 +521,77 @@ fn last_resort(now: Timestamp) -> String {
     text.into_iter().rev().collect()
 }
 
-/// The slug the entry is saved under: the one it has when the form left it alone, and
-/// otherwise one made from what was typed, or from the title, that no other entry of the kind
-/// has. One query says which of the candidates are taken, however many entries share a title.
+/// The slug the entry is saved under, which is the slug the public finds it by when `public`:
+/// the entry is to be published or scheduled.
+///
+/// Only what is public needs an address of its own. A draft, an entry waiting for review and
+/// one in the Trash keep the slug their author asked for, whoever else has it, and nothing is
+/// asked of the database for them. An entry that is to be public is given the first of its
+/// slug's candidates that no other public entry of the kind has: one query says which are
+/// taken, however many entries share a title.
 ///
 /// Two saves at once may still choose the same slug. The table's unique index refuses the
 /// second, and [`slug_taken`] says so to the person.
-async fn free_slug(kind: Kind, current: Option<&Entry>, values: &Values, now: Timestamp) -> laravel::Result<String> {
+async fn slug_for(
+    kind: Kind,
+    current: Option<&Entry>,
+    values: &Values,
+    public: bool,
+    now: Timestamp,
+) -> laravel::Result<Result<String, Invalid>> {
     let typed = value(values, SLUG);
-    if let Some(entry) = current
-        && typed == entry.slug
+    let kept = current.filter(|entry| typed == entry.slug);
+    // Left as it is, by an entry that stays as public or as private as it was.
+    if let Some(entry) = kept
+        && (!public || entry.public_slug.as_deref() == Some(entry.slug.as_str()))
     {
-        return Ok(entry.slug.clone());
+        return Ok(Ok(entry.slug.clone()));
     }
-    let text = if typed.is_empty() { value(values, TITLE) } else { typed };
     // Asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose
     // kind is spelled in capitals, and a slug that only such a row has is taken all the same.
     let mut others = db::table(TABLE).filter(Entry::kind.eq(kind));
     if let Some(entry) = current {
         others = others.filter(Entry::id.ne(entry.id));
     }
-    let base = slug::made_from(text, kind.name(), others.clone()).await?;
+    let base = match kept {
+        Some(entry) => entry.slug.clone(),
+        None if typed.is_empty() => {
+            slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?)
+        }
+        None => {
+            let made = slug::made_from(typed, kind.name(), others.clone()).await?;
+            // What a person typed is taken whole or not at all.
+            if made.len() > slug::MAX {
+                return Ok(Err(Invalid::field(
+                    SLUG,
+                    format!("A slug can be at most {} characters. Type a shorter one.", slug::MAX),
+                )));
+            }
+            made
+        }
+    };
+    if !public {
+        return Ok(Ok(base));
+    }
     let taken: Vec<String> = others
-        .filter(Entry::slug.is_in(slug::candidates(&base)))
-        .pluck("slug")
+        .filter(Entry::public_slug.is_in(slug::candidates(&base)))
+        .pluck("public_slug")
         .await?;
-    // MySQL and MariaDB hand back a slug that something else stored in capitals as a match.
-    let taken: Vec<String> = taken.into_iter().map(|slug| slug.to_ascii_lowercase()).collect();
+    let free = slug::first_free(&base, &taken, &last_resort(now));
+    if free.len() > slug::MAX {
+        return Ok(Err(Invalid::field(
+            SLUG,
+            "Another published entry has that slug, and it is too long to be given a number. Type a shorter one.",
+        )));
+    }
 
-    Ok(slug::first_free(&base, &taken, &last_resort(now)))
+    Ok(Ok(free))
 }
 
 /// A page's parent and its place among its siblings, as the form asks for them.
 ///
-/// `tree` is the tree of pages, read when the parent is to change. Without it, the parent
-/// stays what `current` has.
+/// `tree` is the tree of pages, read when the page is to go under another page than it is
+/// under. Without it, the parent stays what `current` has, or becomes none.
 fn place(
     kind: Kind,
     editing: &Editing,
@@ -406,18 +614,13 @@ fn place(
     if asked == Ok(stored) {
         return Ok((stored, order));
     }
-    let refused = || Invalid::field(PARENT, "Choose one of the options for Parent.");
-    let parent = match (asked.map_err(|()| refused())?, tree) {
+    let parent = match (asked.map_err(|()| no_such_parent())?, tree) {
         (None, _) => None,
         (Some(parent), Some(tree)) => {
-            let moved = current.map(|entry| entry.id);
-            let offered = tree.parents(editing, now, moved).iter().any(|node| node.id == parent);
-            if !offered {
-                return Err(refused());
-            }
+            tree.takes(editing, now, current.map(|entry| entry.id), parent)?;
             Some(parent)
         }
-        (Some(_), None) => return Err(refused()),
+        (Some(_), None) => return Err(no_such_parent()),
     };
 
     Ok((parent, order))
@@ -431,12 +634,18 @@ fn asked_parent(values: &Values) -> Result<Option<i64>, ()> {
     }
 }
 
+/// Whether a form asks to put a page under another page than `stored`: the one case the tree
+/// of pages is read for.
+fn goes_under_another(kind: Kind, values: &Values, stored: Option<i64>) -> bool {
+    kind == Kind::Page && matches!(asked_parent(values), Ok(Some(asked)) if Some(asked) != stored)
+}
+
 /// A failed write, as a message beside the slug when another save took it in the same moment.
 fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result<Result<T, Invalid>> {
     match result {
         Err(error) if db::is_unique_violation(&error) => Ok(Err(Invalid::field(
             SLUG,
-            "Another entry took that slug at the same moment. Save again, or type another.",
+            "Another published entry has that slug. Save again to be given the next one that is free, or type another.",
         ))),
         other => other,
     }
@@ -453,22 +662,29 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
     if !editing.may_set(None, asked) {
         laravel::abort!(403);
     }
+    if let Err(invalid) = titled(values) {
+        return Ok(Err(invalid));
+    }
     let (zone, now) = (Zone::of_application(), laravel::now().timestamp());
     let chosen = match chosen_date(&editing, &zone, values, None) {
         Ok(chosen) => chosen,
         Err(invalid) => return Ok(Err(invalid)),
     };
     let date = date_after_save(now, None, chosen, false, asked == Status::Publish);
-    // A new page is nobody's parent yet, so the tree is read and not held.
-    let tree = match (kind, asked_parent(values)) {
-        (Kind::Page, Ok(Some(_))) => Some(tree_as_it_stands(kind).await?),
-        _ => None,
+    let tree = if goes_under_another(kind, values, None) {
+        Some(tree_as_it_stands(kind).await?)
+    } else {
+        None
     };
     let (parent_id, menu_order) = match place(kind, &editing, None, tree.as_deref(), values, now) {
         Ok(place) => place,
         Err(invalid) => return Ok(Err(invalid)),
     };
-    let slug = free_slug(kind, None, values, now).await?;
+    let slug = match slug_for(kind, None, values, asked == Status::Publish, now).await? {
+        Ok(slug) => slug,
+        Err(invalid) => return Ok(Err(invalid)),
+    };
+    // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
     let entry = create!(Entry {
         kind: kind,
         title: value(values, TITLE),
@@ -498,7 +714,7 @@ pub(crate) async fn create<U: AdminUser>(
     let values = values.clone();
 
     actor::to_the_end(async move {
-        let added = slug_taken(db::transaction(async |_| add::<U>(kind, &entered, &values).await).await)?;
+        let added = slug_taken(actor::change(async |_| add::<U>(kind, &entered, &values).await).await)?;
         // Said once the entry is kept, and by the task that added it.
         if let Ok(entry) = &added {
             tracing::info!(
@@ -523,6 +739,9 @@ enum Saved {
 }
 
 /// Saves an entry, inside a transaction.
+///
+/// The entry's own row is the one row a save holds, a save that moves a page included: the tree
+/// of pages is read after that, and held by nothing.
 async fn save<U: AdminUser>(
     kind: Kind,
     id: i64,
@@ -530,18 +749,6 @@ async fn save<U: AdminUser>(
     values: &Values,
     drawn: Option<&str>,
 ) -> laravel::Result<Saved> {
-    // A save that moves a page holds the whole tree of pages first, so that two such saves
-    // can't each put a page under the other. Whether this one moves a page is read before any
-    // lock is taken; if that reading turns out old, the save is refused as any old form is.
-    let moves = match (kind, asked_parent(values)) {
-        (Kind::Page, Ok(asked)) => loaded(kind, id).await?.is_some_and(|entry| entry.parent_id != asked),
-        _ => false,
-    };
-    let tree = if moves {
-        Some(Tree::read(kind, true).await?)
-    } else {
-        None
-    };
     let entry = Entry::query()
         .filter(one_entry(kind, id))
         .lock_for_update()
@@ -568,20 +775,24 @@ async fn save<U: AdminUser>(
     // someone else has since changed.
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
-        let fields = form_fields(kind, &editing, Some(entry.status), Vec::new());
-        if drawn != fingerprint(&shown(&fields, &values_of(&entry, author.as_deref(), &zone))) {
+        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new());
+        let parent = shown_parent(&entry).await?;
+        if drawn != fingerprint(&shown(&fields, &values_of(&entry, author.as_deref(), &zone, parent))) {
             return Ok(Saved::Refused(Invalid::stale()));
         }
     }
     let asked = asked_status(values)?;
-    if !editing.may_set(Some(entry.status), asked) {
+    if !editing.may_set(Some(standing.status), asked) {
         laravel::abort!(403);
+    }
+    if let Err(invalid) = titled(values) {
+        return Ok(Saved::Refused(invalid));
     }
     let chosen = match chosen_date(&editing, &zone, values, Some(entry.published_at)) {
         Ok(chosen) => chosen,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    let was_published = entry.status == Status::Publish;
+    let was_published = standing.status == Status::Publish;
     let date = date_after_save(
         now,
         Some(entry.published_at),
@@ -589,21 +800,29 @@ async fn save<U: AdminUser>(
         was_published,
         asked == Status::Publish,
     );
-    // The page is to move, and the tree isn't held: the reading that said it stays was old.
-    if tree.is_none() && matches!(asked_parent(values), Ok(asked) if kind == Kind::Page && asked != entry.parent_id) {
-        return Ok(Saved::Refused(Invalid::stale()));
-    }
+    let tree = if goes_under_another(kind, values, entry.parent_id) {
+        Some(Tree::read(kind).await?)
+    } else {
+        None
+    };
     let (parent_id, menu_order) = match place(kind, &editing, Some(&entry), tree.as_ref(), values, now) {
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    let slug = free_slug(kind, Some(&entry), values, now).await?;
+    let slug = match slug_for(kind, Some(&entry), values, asked == Status::Publish, now).await? {
+        Ok(slug) => slug,
+        Err(invalid) => return Ok(Saved::Refused(invalid)),
+    };
+    // The entry's public slug and its month follow as it is written: see `Hooks for Entry`.
     update!(entry {
         title: value(values, TITLE),
         slug: slug,
         body: value(values, BODY),
         excerpt: value(values, EXCERPT),
         status: asked,
+        // An entry outside the Trash remembers no status, and one that something else wrote
+        // with a remembered status of its own is from here on a row this version knows.
+        trashed_status: None::<Status>,
         parent_id: parent_id,
         menu_order: menu_order,
         published_at: date,
@@ -631,7 +850,7 @@ pub(crate) async fn update<U: AdminUser>(
     let (values, drawn) = (values.clone(), seen(request).map(str::to_owned));
 
     let saved = actor::to_the_end(async move {
-        let saved = db::transaction(async |_| {
+        let saved = actor::change(async |_| {
             Ok(match save::<U>(kind, id, &entered, &values, drawn.as_deref()).await? {
                 Saved::Refused(invalid) => Err(invalid),
                 saved => Ok(saved),
@@ -717,6 +936,16 @@ mod tests {
         }
     }
 
+    /// A tree of drafts by one author, from `(page, parent)` pairs.
+    fn tree_of(pages: &[(i64, Option<i64>)]) -> Tree {
+        Tree::of(
+            pages
+                .iter()
+                .map(|(id, parent)| node(*id, *parent, "draft", 1))
+                .collect(),
+        )
+    }
+
     fn editor() -> Editing {
         Editing {
             me: 1,
@@ -727,65 +956,167 @@ mod tests {
         }
     }
 
+    fn now() -> Timestamp {
+        Timestamp::from_second(200).unwrap()
+    }
+
     fn ids(nodes: Vec<&Node>) -> Vec<i64> {
         nodes.into_iter().map(|node| node.id).collect()
+    }
+
+    /// The parents offered to the page `moved`, by their keys.
+    fn offered(tree: &Tree, moved: Option<i64>) -> Vec<i64> {
+        ids(tree.parents(&editor(), now(), moved))
     }
 
     #[test]
     fn a_page_goes_under_any_page_but_itself_and_what_is_under_it() {
         // 1 ─ 2 ─ 3, and 4 beside them.
-        let tree = Tree(vec![
-            node(1, None, "publish", 1),
-            node(2, Some(1), "draft", 1),
-            node(3, Some(2), "draft", 1),
-            node(4, None, "draft", 1),
-        ]);
-        let now = Timestamp::from_second(200).unwrap();
+        let tree = tree_of(&[(1, None), (2, Some(1)), (3, Some(2)), (4, None)]);
 
-        assert_eq!(ids(tree.parents(&editor(), now, None)), [1, 2, 3, 4]);
-        assert_eq!(ids(tree.parents(&editor(), now, Some(1))), [4]);
-        assert_eq!(ids(tree.parents(&editor(), now, Some(2))), [1, 4]);
-        assert_eq!(ids(tree.parents(&editor(), now, Some(4))), [1, 2, 3]);
-        assert_eq!(tree.with_descendants(1), BTreeSet::from([1, 2, 3]));
-        assert_eq!(tree.with_descendants(9), BTreeSet::from([9]));
+        assert_eq!(offered(&tree, None), [1, 2, 3, 4]);
+        assert_eq!(offered(&tree, Some(1)), [4]);
+        assert_eq!(offered(&tree, Some(2)), [1, 4]);
+        assert_eq!(offered(&tree, Some(4)), [1, 2, 3]);
+        assert_eq!(tree.line(3), [3, 2, 1]);
+        assert_eq!(tree.line(4), [4]);
+        assert_eq!((tree.levels(1), tree.levels(2), tree.levels(4)), (3, 2, 1));
+        assert_eq!(tree.fits(3, Some(1), 3), Err(Misfit::Itself));
+        assert_eq!(tree.fits(1, Some(1), 3), Err(Misfit::Itself));
+        assert_eq!(tree.fits(4, Some(1), 3), Ok(()));
     }
 
     #[test]
-    fn a_loop_among_the_parents_ends_the_walk() {
-        // Written by something else: 1 under 2 and 2 under 1.
-        let tree = Tree(vec![
-            node(1, Some(2), "draft", 1),
-            node(2, Some(1), "draft", 1),
-            node(3, None, "draft", 1),
-        ]);
+    fn a_parent_that_is_not_there_is_no_parent() {
+        // 2 is under a page that is gone, and 3 under 2.
+        let tree = tree_of(&[(2, Some(99)), (3, Some(2)), (4, None)]);
 
-        assert_eq!(tree.with_descendants(1), BTreeSet::from([1, 2]));
-        assert_eq!(
-            ids(tree.parents(&editor(), Timestamp::from_second(200).unwrap(), Some(1))),
-            [3]
+        assert_eq!(tree.parent(2), None);
+        assert_eq!(tree.line(3), [3, 2]);
+        assert_eq!(tree.existing(Some(99)), None);
+        assert_eq!(tree.existing(Some(2)), Some(2));
+        assert_eq!(tree.existing(None), None);
+        // It is offered as any top page is, and takes pages under it.
+        assert_eq!(offered(&tree, Some(4)), [2, 3]);
+        assert!(tree.takes(&editor(), now(), Some(4), 2).is_ok());
+        // A parent that is no page of the tree is refused.
+        assert!(tree.takes(&editor(), now(), Some(4), 99).is_err());
+    }
+
+    #[test]
+    fn a_loop_among_the_parents_ends_every_walk() {
+        // Left by two moves at the same moment, or written by something else: 1 under 2, 2
+        // under 3 and 3 under 1, with 4 under 3 and 5 beside them.
+        let tree = tree_of(&[(1, Some(2)), (2, Some(3)), (3, Some(1)), (4, Some(3)), (5, None)]);
+
+        assert_eq!(tree.line(1), [1, 2, 3]);
+        assert_eq!(tree.line(4), [4, 3, 1, 2]);
+        assert_eq!(tree.levels(1), 3);
+        assert_eq!(tree.levels(5), 1);
+        // The pages of the loop are offered as parents, and can each be moved out of it.
+        assert_eq!(offered(&tree, Some(5)), [1, 2, 3, 4]);
+        assert_eq!(offered(&tree, Some(1)), [5]);
+        assert!(tree.takes(&editor(), now(), Some(1), 5).is_ok());
+        assert!(tree.takes(&editor(), now(), Some(1), 3).is_err());
+        // A page under itself, which only something else could have written.
+        let alone = tree_of(&[(1, Some(1)), (2, None)]);
+        assert_eq!((alone.line(1), alone.levels(1)), (vec![1], 1));
+        assert_eq!(offered(&alone, Some(2)), [1]);
+    }
+
+    /// A chain of `length` pages, the first on top: 1 ─ 2 ─ 3 …
+    fn chain(length: i64) -> Vec<(i64, Option<i64>)> {
+        (1..=length).map(|id| (id, (id > 1).then_some(id - 1))).collect()
+    }
+
+    #[test]
+    fn pages_go_ten_levels_deep_and_no_deeper() {
+        let depth = i64::try_from(MAX_DEPTH).unwrap();
+        // Ten pages one under the other, and two beside them: 100, and 200 with 201 under it.
+        let mut pages = chain(depth);
+        pages.extend([(100, None), (200, None), (201, Some(200))]);
+        let tree = tree_of(&pages);
+
+        assert_eq!(tree.line(depth).len(), MAX_DEPTH);
+        assert_eq!(tree.levels(1), MAX_DEPTH);
+        // A page with nothing under it goes under the ninth level and not under the tenth.
+        assert_eq!(tree.fits(depth - 1, Some(100), 1), Ok(()));
+        assert_eq!(tree.fits(depth, Some(100), 1), Err(Misfit::TooDeep));
+        assert_eq!(tree.fits(depth, None, 1), Err(Misfit::TooDeep));
+        // A page with one under it needs two levels.
+        assert_eq!(tree.fits(depth - 2, Some(200), tree.levels(200)), Ok(()));
+        assert_eq!(tree.fits(depth - 1, Some(200), tree.levels(200)), Err(Misfit::TooDeep));
+        // The picker offers what the save takes.
+        assert_eq!(offered(&tree, Some(100)).last(), Some(&201));
+        assert!(!offered(&tree, Some(100)).contains(&depth));
+        assert!(offered(&tree, Some(100)).contains(&(depth - 1)));
+        assert!(!offered(&tree, Some(200)).contains(&(depth - 1)));
+        let refused = tree.takes(&editor(), now(), Some(100), depth).unwrap_err();
+        assert!(format!("{refused:?}").contains("levels deep"), "{refused:?}");
+        // The whole chain can't go under anything, and its last page can go anywhere above.
+        assert_eq!(tree.fits(100, Some(1), tree.levels(1)), Err(Misfit::TooDeep));
+        assert_eq!(tree.fits(100, Some(depth), tree.levels(depth)), Ok(()));
+    }
+
+    #[test]
+    fn a_chain_deeper_than_the_limit_is_walked_no_further_than_the_limit() {
+        // Thirty levels, which only something else, or moves at the same moment, could leave.
+        let tree = tree_of(&chain(30));
+
+        assert_eq!(tree.line(30).len(), MAX_DEPTH + 1);
+        assert_eq!(tree.levels(1), MAX_DEPTH + 1);
+        // Nothing goes under a page that is already too deep.
+        assert_eq!(tree.fits(30, None, 1), Err(Misfit::TooDeep));
+        // A page near the bottom has few levels, and goes to a place that has room for them.
+        assert_eq!(tree.levels(28), 3);
+        assert_eq!(tree.fits(5, Some(28), 3), Ok(()));
+    }
+
+    /// The walks are in step with the number of pages, whatever shape the rows are in: the
+    /// longest chain there can be, read against the order of its keys, was once walked a
+    /// hundred million times for twenty thousand pages.
+    #[test]
+    fn a_walk_costs_no_more_for_the_worst_shape_of_tree() {
+        let pages: Vec<(i64, Option<i64>)> = (1..=50_000_i64)
+            .map(|id| (id, (id < 50_000).then_some(id + 1)))
+            .collect();
+        let tree = tree_of(&pages);
+        let started = std::time::Instant::now();
+
+        assert_eq!(tree.levels(50_000), MAX_DEPTH + 1);
+        assert_eq!(tree.line(1).len(), MAX_DEPTH + 1);
+        // The top page of the chain: every page is under it, and none is offered.
+        assert!(offered(&tree, Some(50_000)).is_empty());
+        // A page near the bottom is offered what has room for it.
+        assert_eq!(offered(&tree, Some(1)).len(), MAX_DEPTH - 1);
+        // Seconds would be a walk for each page; this is a fraction of one.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
         );
     }
 
     #[test]
     fn the_parents_offered_are_pages_the_person_is_shown_and_none_from_the_trash() {
-        let tree = Tree(vec![
+        let tree = Tree::of(vec![
             node(1, None, "publish", 2),
             node(2, None, "draft", 2),
             node(3, None, "trash", 1),
             node(4, None, "draft", 1),
             node(5, None, "archived", 1),
         ]);
-        let now = Timestamp::from_second(200).unwrap();
         let own_only = Editing {
             others: false,
             ..editor()
         };
 
-        // An editor is shown every page; the Trash and a status nobody knows are left out.
-        assert_eq!(ids(tree.parents(&editor(), now, None)), [1, 2, 4]);
+        // An editor is shown every page, one under a status nobody knows included, as a draft.
+        // The Trash is left out.
+        assert_eq!(ids(tree.parents(&editor(), now(), None)), [1, 2, 4, 5]);
         // Someone who writes only their own is shown those and what is public.
-        assert_eq!(ids(tree.parents(&own_only, now, None)), [1, 4]);
-        let options = parent_options(&tree, &own_only, now, None);
+        assert_eq!(ids(tree.parents(&own_only, now(), None)), [1, 4]);
+        let options = parent_options(&tree, &own_only, now(), None);
         assert_eq!(
             options,
             [
@@ -793,5 +1124,34 @@ mod tests {
                 ("4".to_owned(), "Page 4".to_owned())
             ]
         );
+        assert!(tree.takes(&own_only, now(), None, 2).is_err());
+        assert!(tree.takes(&own_only, now(), None, 3).is_err());
+        assert!(tree.takes(&own_only, now(), None, 4).is_ok());
+    }
+
+    #[test]
+    fn a_title_holds_a_character_that_shows() {
+        let titled = |title: &str| titled(&Values::from([(TITLE.to_owned(), title.to_owned())]));
+
+        for title in ["A", "é", "٧", "!!!", "🎉", " a ", "\u{200B}x", "日本"] {
+            assert!(titled(title).is_ok(), "{title:?}");
+        }
+        for nothing in [
+            "",
+            " ",
+            "\t\n",
+            "\u{A0}",
+            "\u{200B}",
+            "\u{200B}\u{200D}\u{FEFF}",
+            "\u{AD}",
+            "\u{202E}",
+            "\u{2060}",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{0}",
+            "\u{301}",
+        ] {
+            assert!(titled(nothing).is_err(), "{nothing:?}");
+        }
     }
 }

@@ -24,7 +24,7 @@ const ROOM: usize = 14;
 const TRIED: u64 = 20;
 
 /// `text` held to a slug's characters: lowercase letters, digits, and single hyphens between
-/// them. Anything else is a break between words.
+/// them. Anything else is a break between words. Nothing is cut: see [`cut`].
 pub(crate) fn plain(text: &str) -> String {
     let mut slug = String::with_capacity(text.len());
     for character in text.chars() {
@@ -34,12 +34,18 @@ pub(crate) fn plain(text: &str) -> String {
         } else if !slug.is_empty() && !slug.ends_with('-') {
             slug.push('-');
         }
-        if slug.len() >= MAX - ROOM {
-            break;
-        }
     }
 
     slug.trim_end_matches('-').to_owned()
+}
+
+/// A slug made from a title, cut to leave room for the number that may have to make it unique.
+/// A slug that a person typed is never cut: one that is too long is refused.
+pub(crate) fn cut(slug: &str) -> String {
+    // A slug is ASCII, so a character is a byte.
+    let end = slug.len().min(MAX - ROOM);
+
+    slug[..end].trim_end_matches('-').to_owned()
 }
 
 /// Whether `slug` is one this package stores: lowercase letters, digits and hyphens, of a slug's
@@ -52,8 +58,13 @@ pub(crate) fn is_plain(slug: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// The slug `text` makes: Spatie's reading of it, held to a slug's characters. Text that
-/// leaves nothing, such as a title of symbols alone, gives `fallback`.
+/// The most of a text that is read to make a slug from. A slug of 200 characters is never made
+/// of more: the scripts Spatie writes out in Latin letters make a slug longer than its text,
+/// never shorter than a tenth of it.
+const READ: usize = 10 * MAX;
+
+/// The slug `text` makes: Spatie's reading of it, held to a slug's characters and not cut. Text
+/// that leaves nothing, such as a title of symbols alone, gives `fallback`.
 ///
 /// `others` is the query Spatie's generator is handed: the entries a slug must differ from. Its
 /// own check is switched off; an application that replaced the generator may still read it.
@@ -62,7 +73,7 @@ pub(crate) async fn made_from(text: &str, fallback: &str, others: Builder) -> la
     let generator = &config.section::<spatie_sluggable::Config>().generator;
     let made = generator
         .generate(Generation {
-            source: text.chars().take(MAX).collect(),
+            source: text.chars().take(READ).collect(),
             custom_slug: None,
             query: others,
             column: "slug".to_owned(),
@@ -87,10 +98,13 @@ pub(crate) fn candidates(base: &str) -> Vec<String> {
 
 /// The first of `base`'s candidates that isn't `taken`. When every one is, `last_resort` is
 /// added to the slug instead: something no other entry has.
+///
+/// Capitals are not told apart: MySQL and MariaDB hold a slug that something else stored as
+/// `Hello` against `hello`, and their unique index would refuse the second.
 pub(crate) fn first_free(base: &str, taken: &[String], last_resort: &str) -> String {
     candidates(base)
         .into_iter()
-        .find(|candidate| !taken.contains(candidate))
+        .find(|candidate| !taken.iter().any(|slug| slug.eq_ignore_ascii_case(candidate)))
         .unwrap_or_else(|| format!("{base}-{last_resort}"))
 }
 
@@ -122,15 +136,18 @@ mod tests {
     }
 
     #[test]
-    fn a_slug_leaves_room_for_the_number_that_makes_it_unique() {
-        let long = plain(&"a".repeat(500));
+    fn a_slug_made_from_a_title_leaves_room_for_the_number_that_makes_it_unique() {
+        // Held to a slug's characters, a text keeps its length.
+        assert_eq!(plain(&"a".repeat(500)).len(), 500);
+        let long = cut(&plain(&"a".repeat(500)));
 
         assert_eq!(long.len(), MAX - ROOM);
         assert!(candidates(&long).iter().all(|candidate| candidate.len() <= MAX));
-        assert!(first_free(&long, &candidates(&long), "zzzzzzzzzzz").len() <= MAX);
+        assert!(first_free(&long, &candidates(&long), "zzzzzzzzzzzzz").len() <= MAX);
         // Cut at a break between words, it doesn't end in a hyphen.
-        let cut = plain(&format!("{} b", "a".repeat(MAX - ROOM - 1)));
-        assert_eq!(cut, "a".repeat(MAX - ROOM - 1));
+        let at_a_break = cut(&plain(&format!("{} b", "a".repeat(MAX - ROOM - 1))));
+        assert_eq!(at_a_break, "a".repeat(MAX - ROOM - 1));
+        assert_eq!(cut("short"), "short");
     }
 
     #[test]
@@ -168,6 +185,8 @@ mod tests {
         // A gap is filled, and another entry's slug that only starts the same is no obstacle.
         assert_eq!(first_free("hello", &taken(&["hello", "hello-3"]), "x"), "hello-2");
         assert_eq!(first_free("hello", &taken(&["hello-world", "hello-2"]), "x"), "hello");
+        // A slug that a database holds in capitals is taken all the same.
+        assert_eq!(first_free("hello", &taken(&["Hello", "HELLO-2"]), "x"), "hello-3");
         // With every numbered slug taken, the last resort is used: no further query is made.
         assert_eq!(first_free("hello", &candidates("hello"), "k3x9"), "hello-k3x9");
         assert_eq!(candidates("hello").len(), 21);

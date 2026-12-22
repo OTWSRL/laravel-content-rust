@@ -14,14 +14,42 @@ use crate::entry::Status;
 pub(crate) struct Standing {
     pub(crate) author_id: i64,
     pub(crate) status: Status,
-    /// The status an entry in the Trash goes back to.
+    /// The status an entry in the Trash had before, which decides who may restore and delete it.
     pub(crate) trashed_status: Option<Status>,
     pub(crate) published_at: Timestamp,
+    /// Whether the row holds a status, or a remembered status, this version doesn't know.
+    odd: bool,
 }
 
 impl Standing {
+    /// What the rules make of a row whose status is `status` and whose remembered status is
+    /// `remembered`.
+    ///
+    /// A row that something else wrote under a status of its own, or with a remembered status of
+    /// its own, is read as a draft, whatever else it says: it is not public, and it is shown
+    /// only to someone who may edit other people's entries, who can open it and save it as
+    /// something this version knows.
+    pub(crate) fn of(author_id: i64, status: Status, remembered: Option<Status>, published_at: Timestamp) -> Self {
+        let odd = status == Status::Unknown || remembered == Some(Status::Unknown);
+
+        Self {
+            author_id,
+            status: if odd { Status::Draft } else { status },
+            trashed_status: if odd { None } else { remembered },
+            published_at,
+            odd,
+        }
+    }
+
+    /// The same, from the texts a row holds.
+    pub(crate) fn read(author_id: i64, status: &str, remembered: Option<&str>, published_at: Timestamp) -> Self {
+        let named = |name: &str| Status::named(name).unwrap_or(Status::Unknown);
+
+        Self::of(author_id, named(status), remembered.map(named), published_at)
+    }
+
     /// The status that decides who may touch the entry. An entry in the Trash is judged by the
-    /// status it goes back to: whoever may not delete a published post may not restore one
+    /// status it had before: whoever may not delete a published post may not restore one
     /// either, or delete it for good.
     pub(crate) fn counts_as(&self) -> Status {
         match self.status {
@@ -43,6 +71,14 @@ impl Standing {
 
     pub(crate) fn in_trash(&self) -> bool {
         self.status == Status::Trash
+    }
+
+    /// Whether the entry is shown to the person `me`, who is or isn't shown other people's
+    /// entries: their own, what the public can read anyway, and for someone who may edit other
+    /// people's, everything. The one rule for every door: the list, the edit screen, the save
+    /// and the bulk actions.
+    fn shown_to(&self, me: i64, others: bool, now: Timestamp) -> bool {
+        others || (!self.odd && (self.author_id == me || self.is_public(now)))
     }
 }
 
@@ -67,7 +103,7 @@ impl Editing {
     /// read, so the list, its counts, its search and the parent picker leave it out, and every
     /// other door answers as if it weren't there.
     pub(crate) fn sees(&self, entry: &Standing, now: Timestamp) -> bool {
-        entry.author_id == self.me || self.others || entry.is_public(now)
+        entry.shown_to(self.me, self.others, now)
     }
 
     /// Whether the person may open and save the entry.
@@ -117,7 +153,7 @@ pub(crate) struct Deleting {
 impl Deleting {
     /// Whether the person is shown the entry: the same answer as [`Editing::sees`].
     pub(crate) fn sees(&self, entry: &Standing, now: Timestamp) -> bool {
-        entry.author_id == self.me || self.sees_others || entry.is_public(now)
+        entry.shown_to(self.me, self.sees_others, now)
     }
 
     /// Whether the person may move the entry to the Trash, restore it, or delete it for good.
@@ -159,19 +195,11 @@ mod tests {
     }
 
     fn entry(author_id: i64, status: Status) -> Standing {
-        Standing {
-            author_id,
-            status,
-            trashed_status: None,
-            published_at: at(1_000),
-        }
+        Standing::of(author_id, status, None, at(1_000))
     }
 
     fn trashed(author_id: i64, was: Status) -> Standing {
-        Standing {
-            trashed_status: Some(was),
-            ..entry(author_id, Status::Trash)
-        }
+        Standing::of(author_id, Status::Trash, Some(was), at(1_000))
     }
 
     /// WordPress's roles, as they hold the four writing capabilities.
@@ -340,10 +368,7 @@ mod tests {
     fn a_person_is_shown_their_own_what_they_may_edit_and_what_is_public() {
         let now = at(2_000);
         let contributor = editing("contributor");
-        let later = Standing {
-            published_at: at(3_000),
-            ..entry(OTHER, Status::Publish)
-        };
+        let later = Standing::of(OTHER, Status::Publish, None, at(3_000));
 
         assert!(contributor.sees(&entry(ME, Status::Draft), now));
         assert!(contributor.sees(&trashed(ME, Status::Draft), now));
@@ -362,6 +387,49 @@ mod tests {
         }
         assert!(deleting("contributor").sees(&entry(ME, Status::Draft), now));
         assert!(deleting("contributor").sees(&entry(OTHER, Status::Publish), now));
+    }
+
+    #[test]
+    fn a_row_under_a_status_nobody_knows_is_a_draft_for_whoever_edits_other_peoples() {
+        let now = at(2_000);
+        let odd = [
+            Standing::read(ME, "archived", None, at(1_000)),
+            Standing::read(ME, "Publish", None, at(1_000)),
+            Standing::read(ME, "publish", Some("weird"), at(1_000)),
+            Standing::read(ME, "trash", Some("Publish"), at(1_000)),
+            Standing::of(ME, Status::Unknown, None, at(1_000)),
+            Standing::of(ME, Status::Publish, Some(Status::Unknown), at(1_000)),
+        ];
+        for entry in odd {
+            assert_eq!(
+                (entry.status, entry.trashed_status, entry.counts_as()),
+                (Status::Draft, None, Status::Draft),
+                "{entry:?}"
+            );
+            assert!(
+                !entry.is_public(now) && !entry.in_trash() && !entry.published_like(),
+                "{entry:?}"
+            );
+            // Its own author is not shown it, unless they may edit other people's.
+            assert!(!editing("contributor").sees(&entry, now), "{entry:?}");
+            assert!(!editing("author").sees(&entry, now), "{entry:?}");
+            assert!(!deleting("author").sees(&entry, now), "{entry:?}");
+            assert!(
+                editing("editor").sees(&entry, now) && editing("editor").may_edit(&entry),
+                "{entry:?}"
+            );
+            assert!(
+                deleting("editor").sees(&entry, now) && deleting("editor").may_delete(&entry),
+                "{entry:?}"
+            );
+        }
+        // What this version knows is read as it is written.
+        let known = Standing::read(ME, "trash", Some("publish"), at(1_000));
+        assert_eq!(
+            (known.status, known.trashed_status),
+            (Status::Trash, Some(Status::Publish))
+        );
+        assert!(editing("contributor").sees(&known, now));
     }
 
     #[test]

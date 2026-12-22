@@ -160,7 +160,10 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
     let mut measured: Vec<(String, usize)> = Vec::new();
     for round in 0..2 {
         let mut ids = Vec::new();
-        for number in 0..(3 + round * 40) {
+        // Six at least: three that the saves below change, and three more in the three statuses
+        // to trash and restore. Restored, those are drafts, so each round's entries are again
+        // in every status when all of them are trashed.
+        for number in 0..(6 + round * 40) {
             // Every status there is, so that a bulk action runs as many statements as it ever does.
             let status = [Status::Draft, Status::Pending, Status::Publish][number % 3];
             ids.push(
@@ -191,11 +194,13 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
             at,
         )
         .await?;
+        let alone = plant(Kind::Page, &people.editor, &format!("Alone {round}"), Status::Draft, at).await?;
         let edit = format!("/admin/posts/{}/edit", ids[0]);
         // Another entry's form, so that what it showed is still what the entry is.
         let other = format!("/admin/posts/{}/edit", ids[1]);
         let seen = page(&app, &eves, &other).await["seen"].as_str().unwrap().to_owned();
         let title = format!("Added in round {round}");
+        let published = format!("Published in round {round}");
         let mut with_seen = form(&[("title", "Saved"), ("status", "pending")]);
         with_seen.push(("seen".to_owned(), seen));
         let changes: Vec<(&str, laravel::testing::TestRequest)> = vec![
@@ -203,6 +208,11 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
                 "add a post",
                 app.post("/admin/posts")
                     .form(form(&[("title", &title), ("status", "draft")])),
+            ),
+            (
+                "publish a new post",
+                app.post("/admin/posts")
+                    .form(form(&[("title", &published), ("status", "publish")])),
             ),
             (
                 "save a post, its slug kept",
@@ -222,6 +232,11 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
                 app.put(&other).form(with_seen),
             ),
             (
+                "publish a post that was a draft",
+                app.put(&edit)
+                    .form(form(&[("title", "Saved again"), ("status", "publish")])),
+            ),
+            (
                 "add a page under another",
                 app.post("/admin/pages").form(form(&[
                     ("title", &title),
@@ -239,11 +254,11 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
             ),
             (
                 "trash three posts",
-                app.post("/admin/posts/bulk").form(bulk_form("trash", &ids[..3])),
+                app.post("/admin/posts/bulk").form(bulk_form("trash", &ids[3..6])),
             ),
             (
                 "restore three posts",
-                app.post("/admin/posts/bulk").form(bulk_form("restore", &ids[..3])),
+                app.post("/admin/posts/bulk").form(bulk_form("restore", &ids[3..6])),
             ),
             (
                 "trash every post of the round",
@@ -260,6 +275,14 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
             (
                 "delete a page that has a child",
                 app.post("/admin/pages/bulk").form(bulk_form("delete", &[parent.id])),
+            ),
+            (
+                "trash a page that has no child",
+                app.post("/admin/pages/bulk").form(bulk_form("trash", &[alone.id])),
+            ),
+            (
+                "delete a page that has no child",
+                app.post("/admin/pages/bulk").form(bulk_form("delete", &[alone.id])),
             ),
         ];
         for (what, sent) in changes {
@@ -286,6 +309,7 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
     let budget: Vec<(&str, usize)> = measured.iter().map(|(what, ran)| (what.as_str(), *ran)).collect();
     assert_eq!(budget, changes(), "what each change runs");
     assert_eq!(Entry::query().filter(Entry::title.like("Round %")).count().await?, 0);
+    assert_eq!(Entry::query().filter(Entry::title.like("Alone %")).count().await?, 0);
 
     Ok(())
 }
@@ -302,31 +326,41 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 /// as `find` and `fields` give it: the entry and its author's name, and for a page the tree of
 /// pages. The change then reads, inside its transaction: the entry, held (a bulk action: the
 /// ticked entries, held); the account and what it holds now, two; the slugs that are taken,
-/// when the slug is to be made; and writes. A bulk action writes once for each status among the
-/// ticked entries, three at most, and is followed by the counts the list is sent back with.
+/// when the entry is to be public under a slug it doesn't have yet; and writes. A bulk action
+/// writes once for each status among the entries it sends to the Trash, three at most, and
+/// once to restore or to delete, and is followed by the counts the list is sent back with.
 ///
 /// MySQL can't hand back the row it inserted, so the framework reads it: one more for an add.
 /// MariaDB can, as PostgreSQL and SQLite do.
-fn changes() -> [(&'static str, usize); 12] {
+fn changes() -> [(&'static str, usize); 16] {
     let read_back = usize::from(driver() == "mysql");
 
     [
-        ("add a post", 6 + read_back),
+        // A draft has no address yet, and asks nothing about slugs.
+        ("add a post", 5 + read_back),
+        ("publish a new post", 6 + read_back),
         ("save a post, its slug kept", 8),
-        ("save a post, its slug made again", 9),
+        ("save a post, its slug made again", 8),
         // The author's name again, for what the form showed.
-        ("save a post from a form that says what it showed", 10),
-        ("add a page under another", 7 + read_back),
-        // The tree of pages, held, and the slug made again as the test's form leaves it empty.
+        ("save a post from a form that says what it showed", 9),
+        // The slugs that are taken among what is published.
+        ("publish a post that was a draft", 9),
+        // The tree of pages is in what the admin read of the form.
+        ("add a page under another", 6 + read_back),
+        // The tree of pages, read again once the page is held, and held by nothing.
         ("move a page", 11),
         ("trash three posts", 9),
-        ("restore three posts", 9),
+        // Restored, every entry is a draft: one statement.
+        ("restore three posts", 7),
         ("trash every post of the round", 9),
         ("delete every post of the round", 7),
         // One status among the ticked: one statement.
         ("trash a page", 7),
-        // Every page is held first, as a save that moves a page holds them, and the children
-        // of the deleted page are left as pages with no parent: two more than for a post.
+        // The children of the deleted page are read, and given to its parent: two more than
+        // for a post.
         ("delete a page that has a child", 9),
+        ("trash a page that has no child", 7),
+        // The children are asked for, and there are none to write.
+        ("delete a page that has no child", 8),
     ]
 }

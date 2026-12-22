@@ -1,5 +1,5 @@
 //! Slugs: made from the title, held to lowercase letters, digits and hyphens, and never shared
-//! by two entries of one kind.
+//! by two published entries of one kind. What isn't public takes no slug from anyone.
 
 mod common;
 
@@ -11,6 +11,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status, TABLE};
 
+/// Adds an entry as a draft and returns it.
 async fn added(
     app: &Application,
     session: &TestResponse,
@@ -18,12 +19,34 @@ async fn added(
     title: &str,
     slug: &str,
 ) -> laravel::Result<Entry> {
+    added_as(app, session, screen, title, slug, "draft").await
+}
+
+/// Adds a published entry and returns it.
+async fn published(
+    app: &Application,
+    session: &TestResponse,
+    screen: &str,
+    title: &str,
+    slug: &str,
+) -> laravel::Result<Entry> {
+    added_as(app, session, screen, title, slug, "publish").await
+}
+
+async fn added_as(
+    app: &Application,
+    session: &TestResponse,
+    screen: &str,
+    title: &str,
+    slug: &str,
+    status: &str,
+) -> laravel::Result<Entry> {
     let before: Vec<i64> = Entry::query().pluck(Entry::id).await?;
     add(
         app,
         session,
         screen,
-        &[("title", title), ("slug", slug), ("status", "draft")],
+        &[("title", title), ("slug", slug), ("status", status)],
     )
     .await
     .assert_redirect_to(format!("/admin/{screen}"));
@@ -69,8 +92,9 @@ async fn a_slug_is_made_from_the_title_and_is_plain(app: Application) -> laravel
         ("***", "post-2"),
         ("— – —", "post-3"),
     ] {
-        let entry = added(&app, &eves, "posts", title, "").await?;
+        let entry = published(&app, &eves, "posts", title, "").await?;
         assert_eq!(entry.slug, slug, "{title:?}");
+        assert_eq!(entry.public_slug.as_deref(), Some(slug), "{title:?}");
         assert!(is_a_slug(&entry.slug), "{title:?} gave {:?}", entry.slug);
     }
     // A title in a script with no Latin letters still gets a slug of its own, in plain letters.
@@ -81,7 +105,7 @@ async fn a_slug_is_made_from_the_title_and_is_plain(app: Application) -> laravel
         "Γειά σου Κόσμε",
         "שלום עולם",
     ] {
-        let entry = added(&app, &eves, "posts", title, "").await?;
+        let entry = published(&app, &eves, "posts", title, "").await?;
         assert!(is_a_slug(&entry.slug), "{title:?} gave {:?}", entry.slug);
         assert_eq!(entry.title, title);
     }
@@ -152,7 +176,7 @@ async fn a_typed_slug_is_held_to_the_same_rule_and_stays_through_a_new_title(app
     .await
     .assert_redirect_to(&edit);
     assert_eq!(stored(entry.id).await?.unwrap().slug, "renamed");
-    // Changed to one that another entry has, it gets the next free number.
+    // Changed to one that another draft has, it takes it: a draft has no address yet.
     save(
         &app,
         &eves,
@@ -162,20 +186,137 @@ async fn a_typed_slug_is_held_to_the_same_rule_and_stays_through_a_new_title(app
     )
     .await
     .assert_redirect_to(&edit);
-    assert_eq!(stored(entry.id).await?.unwrap().slug, "upper-2");
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!((now.slug.as_str(), now.public_slug), ("upper", None));
+
+    Ok(())
+}
+
+/// A slug that a person typed is taken whole or refused: it is never cut without a word.
+#[laravel::test(app = create)]
+async fn a_typed_slug_longer_than_the_column_is_refused_not_cut(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let direct = async |slug: &str, status: &str| {
+        app.post("/admin/direct/posts")
+            .with_cookies_from(&eves)
+            .form(common::form(&[("title", "Long"), ("slug", slug), ("status", status)]))
+            .await
+            .text()
+    };
+
+    // Two hundred characters are a slug, and are stored as typed.
+    let longest = "a".repeat(200);
+    assert_eq!(added(&app, &eves, "posts", "Long", &longest).await?.slug, longest);
+    // One more is refused by the admin's form and by the resource itself, and nothing is added.
+    let too_long = "a".repeat(201);
+    let refused = add(
+        &app,
+        &eves,
+        "posts",
+        &[("title", "Long"), ("slug", &too_long), ("status", "draft")],
+    )
+    .await;
+    refused.assert_redirect_to("/admin/posts/new");
+    assert!(errors(&app, &refused, "/admin/posts/new").await["slug"].is_string());
+    let answer = direct(&too_long, "draft").await;
+    assert!(
+        answer.starts_with("refused") && answer.contains("at most 200 characters"),
+        "{answer}"
+    );
+    // Text that makes a slug longer than itself is judged by the slug it makes.
+    let answer = direct(&"щ".repeat(60), "draft").await;
+    assert!(
+        answer.starts_with("refused") && answer.contains("at most 200 characters"),
+        "{answer}"
+    );
+    assert_eq!(Entry::query().filter(Entry::title.eq("Long")).count().await?, 1);
+
+    // Published, the longest slug is its address. A second entry under it can't be given a
+    // number that fits, and is told so; a shorter slug gets its number.
+    assert!(direct(&longest, "publish").await.starts_with("added"));
+    let answer = direct(&longest, "publish").await;
+    assert!(
+        answer.starts_with("refused") && answer.contains("too long to be given a number"),
+        "{answer}"
+    );
+    let shorter = "b".repeat(198);
+    assert!(direct(&shorter, "publish").await.starts_with("added"));
+    assert!(direct(&shorter, "publish").await.starts_with("added"));
+    let slugs: Vec<String> = Entry::query()
+        .filter(Entry::status.eq(Status::Publish))
+        .order_by(Entry::id.asc())
+        .pluck(Entry::slug)
+        .await?;
+    assert_eq!(slugs, [longest, shorter.clone(), format!("{shorter}-2")]);
+    // A title of any length makes a slug with room for its number.
+    let made = published(&app, &eves, "posts", &"c".repeat(250), "").await?;
+    assert_eq!(made.slug.len(), 186);
+
+    Ok(())
+}
+
+/// What the reviewer showed: a contributor's drafts took a slug and its numbers, and the
+/// editor's published post came out under a slug nobody could read. And a draft asked for under
+/// a hidden entry's slug got a number that said how many there are.
+#[laravel::test(app = create)]
+async fn what_is_not_public_takes_no_slug_from_anyone_and_tells_nothing(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let people = people().await?;
+    let (eves, cys) = (enter(&app, "Eve").await, enter(&app, "Cy").await);
+
+    // A contributor's drafts, entries handed in for review, and entries in the Trash.
+    let mut theirs = Vec::new();
+    for _ in 0..25 {
+        theirs.push(added(&app, &cys, "posts", "Spring Sale", "").await?);
+    }
+    assert!(
+        theirs
+            .iter()
+            .all(|entry| entry.slug == "spring-sale" && entry.public_slug.is_none())
+    );
+    add(&app, &cys, "posts", &[("title", "Spring Sale"), ("status", "pending")])
+        .await
+        .assert_redirect();
+    bulk(&app, &cys, "posts", "trash", &[theirs[0].id, theirs[1].id]).await;
+    // The editor's post is published under the slug all the same.
+    let sale = published(&app, &eves, "posts", "Spring Sale", "").await?;
+    assert_eq!(sale.slug, "spring-sale");
+    assert_eq!(sale.public_slug.as_deref(), Some("spring-sale"));
+
+    // Entries the contributor isn't shown: the editor's drafts, and one scheduled for later.
+    for _ in 0..3 {
+        added(&app, &eves, "posts", "Secret plan", "").await?;
+    }
+    plant(
+        Kind::Post,
+        &people.editor,
+        "Launch",
+        Status::Publish,
+        moment("2027-03-01T00:00:00Z"),
+    )
+    .await?;
+    // A draft asked for under their slugs gets the slug as asked: nothing says they exist.
+    for (title, slug) in [("Secret plan", "secret-plan"), ("Launch", "launch")] {
+        let asked = added(&app, &cys, "posts", title, "").await?;
+        assert_eq!(asked.slug, slug);
+        let typed = added(&app, &cys, "posts", "Mine", slug).await?;
+        assert_eq!(typed.slug, slug);
+    }
 
     Ok(())
 }
 
 #[laravel::test(app = create)]
-async fn two_entries_of_one_kind_never_share_a_slug(app: Application) -> laravel::Result<()> {
-    let eve = account_as("Eve", "editor").await?;
+async fn two_published_entries_of_one_kind_never_share_a_slug(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
 
     let slugs = async |screen: &str, count: usize| -> laravel::Result<Vec<String>> {
         let mut slugs = Vec::new();
         for _ in 0..count {
-            slugs.push(added(&app, &eves, screen, "Same title", "").await?.slug);
+            slugs.push(published(&app, &eves, screen, "Same title", "").await?.slug);
         }
         Ok(slugs)
     };
@@ -185,55 +326,202 @@ async fn two_entries_of_one_kind_never_share_a_slug(app: Application) -> laravel
     );
     // A page and a post may share one: each kind has its own addresses.
     assert_eq!(slugs("pages", 2).await?, ["same-title", "same-title-2"]);
-
-    // A gap is filled, and a slug that only starts the same is no obstacle.
-    let second = Entry::query()
-        .filter(Entry::slug.eq("same-title-2") & Entry::kind.eq(Kind::Post))
+    // A scheduled entry is as good as published: it has its address already.
+    add(
+        &app,
+        &eves,
+        "posts",
+        &[
+            ("title", "Same title"),
+            ("status", "publish"),
+            ("published_at", "2027-01-01T09:00"),
+        ],
+    )
+    .await
+    .assert_redirect();
+    let scheduled = Entry::query()
+        .filter(Entry::published_at.gt(moment("2026-12-31T00:00:00Z")))
         .first()
         .await?
         .unwrap();
-    bulk(&app, &eves, "posts", "trash", &[second.id]).await;
-    // In the Trash an entry keeps its slug, so that restoring it never has to change it.
+    assert_eq!(scheduled.public_slug.as_deref(), Some("same-title-5"));
+
+    let second = Entry::query()
+        .filter(Entry::public_slug.eq("same-title-2") & Entry::kind.eq(Kind::Post))
+        .first()
+        .await?
+        .unwrap();
+    let edit = format!("/admin/posts/{}/edit", second.id);
+    // Saved again as it is, a published entry keeps its slug and gets no number.
+    save(
+        &app,
+        &eves,
+        "posts",
+        second.id,
+        &[("title", "Same title"), ("slug", "same-title-2"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(stored(second.id).await?.unwrap().slug, "same-title-2");
+    // Its slug changed to one another published entry has, it gets the next that is free.
+    save(
+        &app,
+        &eves,
+        "posts",
+        second.id,
+        &[("title", "Same title"), ("slug", "same-title-3"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    let now = stored(second.id).await?.unwrap();
     assert_eq!(
-        added(&app, &eves, "posts", "Same title", "").await?.slug,
-        "same-title-5"
+        (now.slug.as_str(), now.public_slug.as_deref()),
+        ("same-title-3-2", Some("same-title-3-2"))
     );
-    bulk(&app, &eves, "posts", "delete", &[second.id]).await;
+    // Taken back to a draft, it keeps the slug it asked for and gives up its address.
+    save(
+        &app,
+        &eves,
+        "posts",
+        second.id,
+        &[("title", "Same title"), ("slug", "same-title-2"), ("status", "draft")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    let now = stored(second.id).await?.unwrap();
+    assert_eq!((now.slug.as_str(), now.public_slug), ("same-title-2", None));
     assert_eq!(
-        added(&app, &eves, "posts", "Same title", "").await?.slug,
-        "same-title-2"
+        published(&app, &eves, "posts", "Same title", "").await?.slug,
+        "same-title-2",
+        "a gap is filled"
+    );
+    // Published again, the draft finds its slug taken, and is given the next.
+    save(
+        &app,
+        &eves,
+        "posts",
+        second.id,
+        &[("title", "Same title"), ("slug", "same-title-2"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    let now = stored(second.id).await?.unwrap();
+    assert_eq!(
+        (now.slug.as_str(), now.public_slug.as_deref()),
+        ("same-title-2-2", Some("same-title-2-2"))
+    );
+
+    // Moved to the Trash, a published entry frees its slug at once, as in WordPress.
+    let first = Entry::query()
+        .filter(Entry::public_slug.eq("same-title") & Entry::kind.eq(Kind::Post))
+        .first()
+        .await?
+        .unwrap();
+    bulk(&app, &eves, "posts", "trash", &[first.id]).await;
+    let binned = stored(first.id).await?.unwrap();
+    assert_eq!((binned.slug.as_str(), binned.public_slug), ("same-title", None));
+    assert_eq!(
+        published(&app, &eves, "posts", "Same title", "").await?.slug,
+        "same-title"
+    );
+    // Restored, it is a draft, and takes nothing back.
+    bulk(&app, &eves, "posts", "restore", &[first.id]).await;
+    let restored = stored(first.id).await?.unwrap();
+    assert_eq!(
+        (restored.status, restored.slug.as_str(), restored.public_slug),
+        (Status::Draft, "same-title", None)
     );
     assert_eq!(
-        added(&app, &eves, "posts", "Same title again", "").await?.slug,
-        "same-title-again"
+        published(&app, &eves, "posts", "Same title again", "").await?.slug,
+        "same-title-again",
+        "a slug that only starts the same is no obstacle"
     );
 
     // Two long titles that differ only past where a slug is cut still get slugs of their own.
     let long = "word ".repeat(50);
     let (one, two) = (
-        added(&app, &eves, "posts", long.trim(), "").await?,
-        added(&app, &eves, "posts", &format!("{long}x"), "").await?,
+        published(&app, &eves, "posts", long.trim(), "").await?,
+        published(&app, &eves, "posts", &format!("{long}x"), "").await?,
     );
     assert!(is_a_slug(&one.slug) && is_a_slug(&two.slug));
     assert_ne!(one.slug, two.slug);
     assert_eq!(two.slug, format!("{}-2", one.slug));
 
-    // The table itself refuses a second row with a slug that is taken, whoever writes it.
-    let duplicate = db::table(TABLE)
-        .insert(values! {
-            "type": "post",
-            title: "Planted",
-            slug: "same-title",
-            body: "",
-            excerpt: "",
-            status: "draft",
-            author_id: eve.id,
-            menu_order: 0,
-            published_at: moment("2026-12-01T00:00:00Z"),
-            month: 202_612,
-        })
-        .await;
-    assert!(duplicate.is_err_and(|error| db::is_unique_violation(&error)));
+    Ok(())
+}
+
+/// The table itself refuses a second published row under a slug, whoever writes it and on every
+/// database, and holds any number of rows that have no public slug.
+#[laravel::test(app = create)]
+async fn the_table_refuses_a_second_public_slug_and_any_number_of_private_ones(
+    app: Application,
+) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let at = moment("2026-12-01T00:00:00Z");
+    let row = async |kind: &str, slug: &str, public: Option<&str>| {
+        db::table(TABLE)
+            .insert(values! {
+                "type": kind,
+                title: "Planted",
+                slug: slug,
+                public_slug: public,
+                body: "",
+                excerpt: "",
+                status: if public.is_some() { "publish" } else { "draft" },
+                author_id: eve.id,
+                menu_order: 0,
+                published_at: at,
+                month: 202_612,
+            })
+            .await
+    };
+
+    row("post", "taken", Some("taken")).await?;
+    let second = row("post", "taken", Some("taken")).await;
+    assert!(second.is_err_and(|error| db::is_unique_violation(&error)));
+    row("page", "taken", Some("taken")).await?;
+    for _ in 0..3 {
+        row("post", "taken", None).await?;
+    }
+    assert_eq!(Entry::query().filter(Entry::slug.eq("taken")).count().await?, 5);
+    // A row written through the model gets its public slug with its status, and is refused
+    // the same way.
+    plant(Kind::Post, &eve, "By the model", Status::Publish, at).await?;
+    let again = plant(Kind::Post, &eve, "By the model", Status::Publish, at).await;
+    assert!(again.is_err_and(|error| db::is_unique_violation(&error)));
+    let draft = plant(Kind::Post, &eve, "By the model", Status::Draft, at).await?;
+    assert_eq!(draft.public_slug, None);
+    assert!(app.get("/").await.status().as_u16() < 500);
+
+    Ok(())
+}
+
+/// MySQL and MariaDB hold `Hello` against `hello`, so a slug that something else stored in
+/// capitals is taken there, and free on PostgreSQL and SQLite, which tell the two apart.
+#[laravel::test(app = create)]
+async fn a_slug_held_in_capitals_is_taken_where_the_database_says_so(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let imported = plant(
+        Kind::Post,
+        &eve,
+        "Imported",
+        Status::Publish,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(imported.id))
+        .update(values! { slug: "Hello", public_slug: "Hello" })
+        .await?;
+
+    let entry = published(&app, &eves, "posts", "Hello", "").await?;
+    let expected = if ["mysql", "mariadb"].contains(&driver().as_str()) {
+        "hello-2"
+    } else {
+        "hello"
+    };
+    assert_eq!(entry.public_slug.as_deref(), Some(expected));
 
     Ok(())
 }
@@ -253,7 +541,7 @@ async fn a_slug_costs_the_same_however_many_share_the_title(app: Application) ->
     });
     let cost = async || -> laravel::Result<(usize, String)> {
         ran.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        let entry = added(&app, &eves, "posts", "Popular", "").await?;
+        let entry = published(&app, &eves, "posts", "Popular", "").await?;
         let queries = ran.lock().unwrap_or_else(PoisonError::into_inner).len();
         Ok((queries, entry.slug))
     };
@@ -277,6 +565,10 @@ async fn a_slug_costs_the_same_however_many_share_the_title(app: Application) ->
     let distinct: std::collections::BTreeSet<&String> = slugs.iter().collect();
     assert_eq!(distinct.len(), 30);
     assert_eq!(Entry::query().filter(Entry::title.eq("Popular")).count().await?, 30);
+    // A draft asks nothing about slugs: one query fewer than an entry that is published.
+    ran.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    assert_eq!(added(&app, &eves, "posts", "Popular", "").await?.slug, "popular");
+    assert_eq!(ran.lock().unwrap_or_else(PoisonError::into_inner).len(), first - 1);
 
     Ok(())
 }
@@ -335,6 +627,26 @@ async fn a_slug_stored_otherwise_is_left_as_it_is_until_it_is_changed(app: Appli
     .await
     .assert_redirect_to(&edit);
     assert_eq!(stored(entry.id).await?.unwrap().slug, "old-styleslugs");
+    // Left alone and published, the stored slug becomes the entry's address as it is.
+    db::table(TABLE)
+        .filter(db::col("id").eq(entry.id))
+        .update(values! { slug: "Old_Style.Slug" })
+        .await?;
+    save(
+        &app,
+        &eves,
+        "posts",
+        entry.id,
+        &[
+            ("title", "Imported, mended"),
+            ("slug", "Old_Style.Slug"),
+            ("status", "publish"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!(now.public_slug.as_deref(), Some("Old_Style.Slug"));
 
     Ok(())
 }
@@ -370,13 +682,13 @@ async fn a_slug_is_plain_whatever_makes_it(app: Application) -> laravel::Result<
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
 
-    let entry = added(&app, &eves, "posts", "Any Title", "").await?;
+    let entry = published(&app, &eves, "posts", "Any Title", "").await?;
     assert_eq!(entry.slug, "any-title-b-upper-case-b-x-1-top-2e");
     assert!(is_a_slug(&entry.slug));
     let typed = added(&app, &eves, "posts", "Any Title", "Typed/Slug").await?;
     assert_eq!(typed.slug, "typed-slug-b-upper-case-b-x-1-top-2e");
-    // And two entries still never share one.
-    let again = added(&app, &eves, "posts", "Any Title", "").await?;
+    // And two published entries still never share one.
+    let again = published(&app, &eves, "posts", "Any Title", "").await?;
     assert_eq!(again.slug, "any-title-b-upper-case-b-x-1-top-2e-2");
 
     Ok(())
