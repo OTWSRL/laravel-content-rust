@@ -538,6 +538,21 @@ async fn a_tree_in_any_shape_opens_and_can_be_mended(app: Application) -> larave
         .await
         .assert_redirect_to("/admin/pages");
     assert_eq!(parent_of(chain[19]).await?, Some(chain[22]));
+    // Two pages that are each under the other, deleted together with a page under one of them
+    // left behind: the walk for the page that takes it ends, at no page.
+    let (left, right, under) = (
+        made("Loop left", Kind::Page).await?,
+        made("Loop right", Kind::Page).await?,
+        made("Under the loop", Kind::Page).await?,
+    );
+    set_parent(left, Some(right)).await?;
+    set_parent(right, Some(left)).await?;
+    set_parent(under, Some(left)).await?;
+    bulk(&app, &eves, "pages", "trash", &[left, right]).await;
+    bulk(&app, &eves, "pages", "delete", &[left, right])
+        .await
+        .assert_redirect_to("/admin/pages");
+    assert_eq!(parent_of(under).await?, None);
 
     Ok(())
 }

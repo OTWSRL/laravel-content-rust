@@ -689,6 +689,14 @@ async fn a_bulk_action_is_shown_by_one_capability_and_allowed_by_another(app: Ap
     Ok(())
 }
 
+/// Whether a statement that reads entries asks whose they are among its conditions: the author
+/// is named after its `where`, and not only in the list of what is read.
+fn asks_whose(sql: &str) -> bool {
+    sql.to_lowercase()
+        .split_once(" where ")
+        .is_some_and(|(_, conditions)| conditions.contains("author_id"))
+}
+
 /// An entry the person isn't shown is not read for its form: the statement that would read it
 /// asks for it as theirs or as public, so its body, however long, never leaves the database and
 /// costs the answer no time. What is sent for it is what is sent for an entry that isn't there.
@@ -728,7 +736,7 @@ async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Applicatio
         .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
         .collect();
     assert_eq!(reads.len(), 1, "{for_hidden:?}");
-    assert!(reads[0].contains("author_id"), "{}", reads[0]);
+    assert!(asks_whose(reads[0]), "{}", reads[0]);
     // The same through a save, which the admin answers from the same reading.
     ran.lock().unwrap().clear();
     save(
@@ -745,7 +753,7 @@ async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Applicatio
         for_a_save
             .iter()
             .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
-            .all(|sql| sql.contains("author_id")),
+            .all(|sql| asks_whose(sql)),
         "{for_a_save:?}"
     );
 
