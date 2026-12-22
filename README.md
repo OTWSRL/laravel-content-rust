@@ -210,7 +210,8 @@ it was. It is asked inside the queries that were there, of each row a count or a
 
 | | PostgreSQL | MySQL | SQLite |
 | --- | --- | --- | --- |
-| The site's home page, and one post | 2 ms and 2 ms, as before | 2 ms and 2 ms, as before | 1 ms and 1 ms, as before |
+| The site's home page | 1.8 ms, now 2.1 | 2.0 ms, now 2.3 | 1.2 ms, now 1.5 |
+| One post, by its slug | 1.7 ms, now 1.7 | 1.8 ms, now 2.0 | 1.0 ms, now 1.1 |
 | An editor's list | 21 ms, now 24 to 29 | 33 ms, now 39 | 63 ms, now 310 |
 | A contributor's list | 20 ms, now 35 | 31 ms, now 40 | 58 ms, now 280 |
 | A contributor's search | 50 ms, now 64 | 66 ms, now 86 | 108 ms, now 550 |
