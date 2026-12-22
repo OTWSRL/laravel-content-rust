@@ -528,7 +528,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 The admin is a path dependency, expected beside this folder as `laravel-admin-rust-next` (its branch
 `content-fields`) until that branch is merged; then the path in `Cargo.toml` becomes `../laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `dc60217` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
+against, `3c7cfb3` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
 branch is merged, and the job can't run until the commit is on GitHub and the secret it reads the admin with
 exists. The workflow has never run.
 
