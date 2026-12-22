@@ -12,8 +12,7 @@
 # dependency). So the job checks the admin out there, at the commit named below: the one this
 # package was last tested with. The admin's repository is private too, and the job reads it with
 # ADMIN_READ_TOKEN, a token that may read that one repository and nothing else. Until that
-# secret exists the job can't run. Move the commit on when the admin moves: it is on the admin's
-# branch `develop` until that branch is merged.
+# secret exists the job can't run. Move the commit on when the admin moves.
 name: CI
 
 on:

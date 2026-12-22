@@ -525,12 +525,10 @@ The crate asks Laravel for its backend-neutral `database` feature, which doesn't
 build picks a driver. An application always does. Here the tests and `site/` pick all of them, so build with
 `--all-targets` or `--workspace`.
 
-The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`, and check out
-its branch `develop` there until that branch is merged into `main`.
+The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `3c7cfb3` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
-branch is merged, and the job can't run until the commit is on GitHub and the secret it reads the admin with
-exists. The workflow has never run.
+against, `3c7cfb3` of its `main`. Left as it is: that pin is moved by hand when the admin moves, and the job
+can't run until the secret it reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
