@@ -100,8 +100,9 @@ fn holds_what_it_passes() -> bool {
 /// rows read the whole table: each held rows that weren't its own, in an order that changes with
 /// every move to the Trash, and bulk actions over the same posts ended each other. Measured on 22
 /// December 2026 with eight people each ticking a hundred of two hundred posts fifteen times, the
-/// rows asked for in key order and nothing else done: 48 transactions ended on MySQL and 137 on
-/// MariaDB, with 5 and 22 of 120 actions answered by an error.
+/// rows asked for in key order, the read told to go by the key and the writes left to choose: 48
+/// transactions ended on MySQL and 137 on MariaDB, with 5 and 22 of 120 actions answered by an
+/// error. (With neither told, five people ticking twenty of forty posts: 28 of 150 on MariaDB.)
 ///
 /// There every such statement is told to go by the key: the read here, and each write in the
 /// functions below. The rows named are then the rows held, in the order of their keys, and a

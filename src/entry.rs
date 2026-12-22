@@ -264,9 +264,10 @@ fn on_sqlite() -> bool {
 /// The spellings of a date that the framework writes on SQLite: `2026-12-22T14:30:00+00:00`,
 /// with no fraction of a second or one of three, six or nine digits.
 const WRITTEN: [&str; 4] = [
+    // The commonest first: a moment taken from the clock has microseconds, and one typed has none.
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00",
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]+00:00",
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]+00:00",
-    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00",
     "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+00:00",
 ];
 
@@ -385,8 +386,9 @@ pub(crate) fn public_at(now: Timestamp) -> Condition {
 
 /// Entries in the Trash that were public when they went there, or would be by `now`: what
 /// someone who may delete other people's entries could have moved there, and so may restore.
+/// Whether the row is one this version knows is asked beside it, in [`shown_to`].
 fn binned_from_public(now: Timestamp) -> Condition {
-    stands(Status::Trash) & spelled("trashed_status", Status::Publish) & Entry::published_at.le(now)
+    spelled("status", Status::Trash) & spelled("trashed_status", Status::Publish) & Entry::published_at.le(now)
 }
 
 /// What narrows a query to the entries a person is shown, when they aren't shown all: the same
@@ -397,13 +399,19 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
     if sight.others {
         return None;
     }
-    let shown = (Entry::author_id.eq(sight.me) & known()) | public_at(now);
-
-    Some(if sight.bin {
-        shown | binned_from_public(now)
+    // Their own, what is published and due, and what went to the Trash from there: each only
+    // when it is a row this version knows. What a row says of itself is asked first, and costs a
+    // comparison; whether it is a known row is asked once, of the rows that are left, and on
+    // SQLite costs a reading of its three dates.
+    let published = spelled("status", Status::Publish) & Entry::published_at.le(now);
+    let theirs = Entry::author_id.eq(sight.me) | published;
+    let theirs = if sight.bin {
+        theirs | binned_from_public(now)
     } else {
-        shown
-    })
+        theirs
+    };
+
+    Some(theirs & known())
 }
 
 /// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
@@ -479,11 +487,15 @@ impl Published {
 #[must_use]
 pub fn published(kind: Kind) -> Published {
     Published {
-        entries: Entry::query()
-            .filter(of_kind(kind) & public_at(laravel::now().timestamp()))
+        entries: public_now(kind)
             .order_by(Entry::published_at.desc())
             .order_by(Entry::id.desc()),
     }
+}
+
+/// The entries of `kind` that are public now, in no order.
+fn public_now(kind: Kind) -> Builder<Entry> {
+    Entry::query().filter(of_kind(kind) & public_at(laravel::now().timestamp()))
 }
 
 /// The published entry of `kind` whose slug is `slug`, or `None`: there is none, or it isn't
@@ -509,11 +521,11 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     if slug.contains('\0') {
         return Ok(None);
     }
-    let found = published(kind)
-        .filter(Entry::public_slug.eq(slug))
-        .limit(1)
-        .get()
-        .await?;
+    // Asked in no order and without a limit: one entry at most has the slug, by the unique
+    // index, and the database then goes straight to it by that index. Asked for "the newest,
+    // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
+    // twenty thousand posts).
+    let found = public_now(kind).filter(Entry::public_slug.eq(slug)).get().await?;
 
     Ok(found.into_iter().next())
 }

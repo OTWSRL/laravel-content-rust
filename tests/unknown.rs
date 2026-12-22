@@ -79,6 +79,8 @@ fn shapes() -> Vec<Shape> {
             "'not a date'",
             "'NULL'",
             "x'0001'",
+            // The bytes of a date as the framework spells it, kept as bytes and not as text.
+            "x'323032362D31322D30315430303A30303A30302B30303A3030'",
             "'2026'",
             "'2026-12-01'",
             "'2026-12-01 00:00:00'",

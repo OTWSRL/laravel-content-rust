@@ -201,10 +201,25 @@ saved. `Entry` reads a status it doesn't know as `Status::Unknown`.
 the two functions, every list as an editor, as the row's own author and as a contributor, the edit screen, a save
 and the bulk actions. On SQLite it also writes three thousand dates broken at random, up to a megabyte long.
 
-One spelling of a date is what makes SQLite's comparison of the texts the comparison of the moments. It costs
-SQLite a pattern match and one call of its own date function for each date of each row a list or a count passes,
-and nothing on the other three: no query was added for it anywhere. On SQLite, write dates through the model, or
-as the framework spells them.
+One spelling of a date is what makes SQLite's comparison of the texts the comparison of the moments. On SQLite,
+write dates through the model, or as the framework spells them.
+
+What the rule costs: no query was added for it on any page, and every page's count in "What a page costs" is what
+it was. It is asked inside the queries that were there, of each row a count or a list passes. Measured with
+20,000 posts, on debug builds, medians of fifteen requests, before the rule and with it:
+
+| | PostgreSQL | MySQL | SQLite |
+| --- | --- | --- | --- |
+| The site's home page, and one post | 2 ms and 2 ms, as before | 2 ms and 2 ms, as before | 1 ms and 1 ms, as before |
+| An editor's list | 21 ms, now 24 to 29 | 33 ms, now 39 | 63 ms, now 310 |
+| A contributor's list | 20 ms, now 35 | 31 ms, now 40 | 58 ms, now 280 |
+| A contributor's search | 50 ms, now 64 | 66 ms, now 86 | 108 ms, now 550 |
+
+On the three servers the rule is a few comparisons of each date. On SQLite it is a pattern match and one call of
+SQLite's own date function for each of a row's three dates, which is where the time goes: the same condition
+over 20,000 rows takes an optimised SQLite 50 to 60 ms for each pass (a debug build compiles SQLite itself
+unoptimised, and is four to five times slower). A list makes one or two passes. Nothing here was measured on a
+release build.
 
 The date:
 
@@ -467,7 +482,7 @@ person's to act on; and, when pages are deleted, the child pages that were under
   held row and of what the person holds now. Before, every ticked row was held first: a contributor ticking two
   hundred of an editor's hidden drafts, twenty requests at a time, changed nothing and kept the editor's actions
   waiting up to 5.1 s and a visitor's page 3.0 s on PostgreSQL (measured here, debug build, the reviewer's probe);
-  now 0.2 s and 0.07 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
+  now 0.06 s and 0.02 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
   the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
   it: the answers come back while it is still held.
 - **Rows are held in the order of their keys, on every database**, so two changes over the same entries never
@@ -475,10 +490,12 @@ person's to act on; and, when pages are deleted, the child pages that were under
   every row a statement passes on its way, a write's as well as a read's, and choose that way themselves: there the
   read that holds rows and every write of rows named by their keys is told to go by the key, and then passes the
   rows it names and no others. Without either, bulk actions over the same posts ended each other: with eight
-  people each ticking a hundred of two hundred posts, the server ended 78 transactions on PostgreSQL with the
-  order left out, and 48 on MySQL and 137 on MariaDB with the order asked for and the way left to them, and
-  answered 12, 5 and 22 of 120 actions with an error. With both, none on any of the three. That load is a round
-  of `tests/concurrency.py`, which reads the server's own count of deadlocks.
+  people each ticking a hundred of two hundred posts fifteen times (debug build), the server ended 78
+  transactions on PostgreSQL with the order left out, and 48 on MySQL and 137 on MariaDB with the order asked
+  for and the writes left to choose their way, and answered 12, 5 and 22 of 120 actions with an error. With
+  both, none on any of the three. That load is a round of `tests/concurrency.py`, which reads the server's own
+  count of deadlocks, and `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads the
+  order and the way from the statements sent, on each database.
 - **A change the database ends is run again**, up to three times, from the start, reading again everything that
   decides it. That is a second line, and no round above needs it. What is left for it is what a unique index does
   on MySQL and MariaDB when several changes publish under one slug in the same moment and one of them is taken

@@ -849,7 +849,13 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
             .filter(|sql| sql.contains("otw_content_entries"))
             .collect()
     };
-    let only_read = |sent: &[String]| sent.iter().all(|sql| sql.starts_with("select") && !holds(sql));
+    // Nothing written, and no read that holds rows: on a server that read says so, and on
+    // every database it is the one that names the order of the keys.
+    let only_read = |sent: &[String]| {
+        sent.iter().all(|sql| {
+            sql.starts_with("select") && !holds(sql) && !asked(sql).contains("order by otw_content_entries.id asc")
+        })
+    };
     let on_a_server = driver() != "sqlite";
 
     // Other people's hidden entries, and ids of nothing: read once, with nothing held, and
@@ -882,6 +888,26 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     .await
     .assert_not_found();
     assert!(only_read(&sent()), "a save of a hidden entry holds nothing");
+    // The admin never hands on a save of an entry it couldn't read. The resource says the same
+    // by itself, to whatever else calls it: asked past the admin, it looks before it holds.
+    let direct = app
+        .put(format!("/admin/direct/posts/{}", hidden[0]))
+        .with_cookies_from(&cys)
+        .form(form(&[("title", "Taken"), ("status", "draft")]))
+        .await;
+    assert_eq!(direct.text(), "gone");
+    let past_the_admin = sent();
+    assert!(
+        !past_the_admin.is_empty() && only_read(&past_the_admin),
+        "the resource's own save holds nothing"
+    );
+    let direct = app
+        .put(format!("/admin/direct/posts/{public}"))
+        .with_cookies_from(&cys)
+        .form(form(&[("title", "Taken"), ("status", "publish")]))
+        .await;
+    direct.assert_forbidden();
+    assert!(only_read(&sent()), "a save that is refused holds nothing");
     // One entry that is shown and not theirs to delete refuses the request before anything is
     // held, their own entries beside it included.
     sent();

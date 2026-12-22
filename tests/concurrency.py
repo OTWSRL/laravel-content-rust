@@ -5,7 +5,10 @@ the entry is. Nothing but real requests on a real server shows that working, so 
 most rounds a second database session holds the entry's row first, the request arrives and waits for
 it, the session changes something and lets go, and the request then has to find the change.
 
-    python3 tests/concurrency.py <site url> '<command that runs SQL>' [rounds]
+    python3 tests/concurrency.py <site url> '<command that runs SQL>' [rounds] [scenarios]
+
+`scenarios` names the ones to run, by their functions' names with commas between: every one when it is
+left out, which is how `./test-all.sh` runs it.
 
 It runs against the application `e2e/serve.sh` starts, with the test accounts' password in
 `E2E_PASSWORD`, and exits 1 if any round ends wrong. `./test-all.sh` runs it on PostgreSQL, MySQL
@@ -33,6 +36,7 @@ import uuid
 BASE = sys.argv[1]
 SQL = shlex.split(sys.argv[2])
 ROUNDS = int(sys.argv[3]) if len(sys.argv) > 3 else 4
+ONLY = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else None
 PASSWORD = os.environ.get("E2E_PASSWORD", "")
 if not PASSWORD:
     sys.exit("Set E2E_PASSWORD to the password e2e/serve.sh gave the test accounts.")
@@ -629,29 +633,44 @@ def a_client_that_hangs_up_inside_the_commit(number):
     return made
 
 
-looped = 0
-cut_and_made = 0
-cut_in_commit = 0
-slowest_bulk = 0.0
+SCENARIOS = [
+    bulk_actions_over_the_same_entries_at_once,
+    nobody_holds_a_row_by_ticking_it,
+    published_while_a_save_waits,
+    changed_while_a_form_was_open,
+    standing_lost_while_a_save_waits,
+    many_adds_of_one_title,
+    two_pages_each_under_the_other,
+    a_move_waits_for_no_other_page,
+    a_change_the_database_ends_is_tried_again,
+    a_client_that_hangs_up,
+    a_client_that_hangs_up_inside_the_commit,
+]
+if ONLY is not None:
+    unknown = ONLY - {scenario.__name__ for scenario in SCENARIOS}
+    if unknown:
+        sys.exit(f"No scenario is called {', '.join(sorted(unknown))}.")
+# What each scenario hands back, added up over the rounds: the slowest bulk action, the rounds that left a
+# loop, the cut changes that were made, and those cut inside a commit.
+told = {scenario.__name__: [] for scenario in SCENARIOS}
+ran = 0
 for number in range(ROUNDS):
-    slowest_bulk = max(slowest_bulk, bulk_actions_over_the_same_entries_at_once(number))
-    nobody_holds_a_row_by_ticking_it(number)
-    published_while_a_save_waits(number)
-    changed_while_a_form_was_open(number)
-    standing_lost_while_a_save_waits(number)
-    many_adds_of_one_title(number)
-    looped += two_pages_each_under_the_other(number)
-    a_move_waits_for_no_other_page(number)
-    a_change_the_database_ends_is_tried_again(number)
-    cut_and_made += a_client_that_hangs_up(number)
-    cut_in_commit += a_client_that_hangs_up_inside_the_commit(number)
+    for scenario in SCENARIOS:
+        if ONLY is None or scenario.__name__ in ONLY:
+            told[scenario.__name__].append(scenario(number) or 0)
+            ran += 1
+slowest_bulk = max(told["bulk_actions_over_the_same_entries_at_once"], default=0.0)
+looped = sum(told["two_pages_each_under_the_other"])
+cut_and_made = sum(told["a_client_that_hangs_up"])
+cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
 
-print(f"{ROUNDS} rounds of 11 scenarios; {ROUNDS * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
+bulk_rounds = len(told["bulk_actions_over_the_same_entries_at_once"])
+print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rounds * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
       f"entries, the slowest answered in {slowest_bulk:.2f}s; {looped} rounds in which two moves at once left "
-      f"a loop, which every screen then opened on; {cut_and_made} of {ROUNDS * 12} cut changes were made, and "
+      f"a loop, which every screen then opened on; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
       f"{cut_in_commit} of those cut inside a commit"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
