@@ -261,14 +261,12 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
             dated(later[5]).update(values! { published_at: day }).await?;
         }
         "postgres" => {
-            db::query!(
-                "UPDATE otw_content_entries SET published_at = 'Dec 22 2026 11:00:00' WHERE title LIKE 'Later %'"
-            )
-            .update()
-            .await?;
+            db::query!("UPDATE content_entries SET published_at = 'Dec 22 2026 11:00:00' WHERE title LIKE 'Later %'")
+                .update()
+                .await?;
         }
         _ => {
-            db::query!("UPDATE otw_content_entries SET published_at = '20261222110000' WHERE title LIKE 'Later %'")
+            db::query!("UPDATE content_entries SET published_at = '20261222110000' WHERE title LIKE 'Later %'")
                 .update()
                 .await?;
         }

@@ -40,15 +40,16 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates the table otw_content_entries, or brings it forward
+cargo run -- migrate              # creates the table content_entries
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
-There are two migrations. The first makes the table as the first version had it, and is never edited. The second
-adds `public_slug`, gives every published and scheduled row its own, and moves the unique index to it (see
-"Slugs"). A database made by the first alone, with rows in it, is brought forward by `migrate`:
-`tests/upgrade.rs` runs exactly that on all four databases, and a run that stopped half way on MySQL or MariaDB,
-which can't undo a change to a table.
+There is one migration, and it makes the one table, `content_entries`. Nothing was released before it, so it
+brings no earlier table forward. From the first release on the migration is never edited: a change to the table is
+a migration of its own, with a test that runs it on a database the earlier ones made, rows included.
+
+Neither the table, its indexes nor the migration's own name, which `migrate` writes into the application's
+database, says whose the package is: see "Under another name" in the admin's README.
 
 `admin:install` can run any number of times, as the admin's README says. If the application already has Spatie
 permissions under one of the names below, such as `edit_posts`, it stops and names them: see "Installing" there.
@@ -527,7 +528,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 The admin is a path dependency, expected beside this folder as `laravel-admin-rust-next` (its branch
 `content-fields`) until that branch is merged; then the path in `Cargo.toml` becomes `../laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `52d1e4f` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
+against, `dc60217` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
 branch is merged, and the job can't run until the commit is on GitHub and the secret it reads the admin with
 exists. The workflow has never run.
 

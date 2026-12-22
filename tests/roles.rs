@@ -733,7 +733,7 @@ async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Applicatio
     let reads: Vec<&String> = for_hidden
         .iter()
         .map(|(sql, _)| sql)
-        .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
+        .filter(|sql| sql.contains("content_entries") && sql.contains("body"))
         .collect();
     assert_eq!(reads.len(), 1, "{for_hidden:?}");
     assert!(asks_whose(reads[0]), "{}", reads[0]);
@@ -752,7 +752,7 @@ async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Applicatio
     assert!(
         for_a_save
             .iter()
-            .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
+            .filter(|sql| sql.contains("content_entries") && sql.contains("body"))
             .all(|sql| asks_whose(sql)),
         "{for_a_save:?}"
     );
@@ -846,14 +846,14 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     let sent = || -> Vec<String> {
         std::mem::take(&mut *ran.lock().unwrap())
             .into_iter()
-            .filter(|sql| sql.contains("otw_content_entries"))
+            .filter(|sql| sql.contains("content_entries"))
             .collect()
     };
     // Nothing written, and no read that holds rows: on a server that read says so, and on
     // every database it is the one that names the order of the keys.
     let only_read = |sent: &[String]| {
         sent.iter().all(|sql| {
-            sql.starts_with("select") && !holds(sql) && !asked(sql).contains("order by otw_content_entries.id asc")
+            sql.starts_with("select") && !holds(sql) && !asked(sql).contains("order by content_entries.id asc")
         })
     };
     let on_a_server = driver() != "sqlite";
@@ -931,7 +931,7 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     assert!(!look.contains("order by") && !holds(look), "{}", asked(look));
     assert_eq!((named(look), named(hold)), (6, 3), "{} / {}", asked(look), asked(hold));
     assert!(
-        asked(hold).contains("order by otw_content_entries.id asc"),
+        asked(hold).contains("order by content_entries.id asc"),
         "{}",
         asked(hold)
     );
@@ -978,7 +978,7 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     let all = sent();
     let ordered: Vec<&String> = all
         .iter()
-        .filter(|sql| sql.starts_with("select") && asked(sql).contains("order by otw_content_entries.id asc"))
+        .filter(|sql| sql.starts_with("select") && asked(sql).contains("order by content_entries.id asc"))
         .filter(|sql| reads_the_ticked(sql) || sql.contains(" body"))
         .collect();
     assert_eq!(ordered.len(), 5, "a save and four bulk actions each hold once");

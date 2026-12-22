@@ -11,7 +11,7 @@ use crate::when::Zone;
 
 /// The table every entry lives in, whatever its kind. It carries the package's own prefix, so
 /// an application's `posts` or `pages` table is never in its way.
-pub const TABLE: &str = "otw_content_entries";
+pub const TABLE: &str = "content_entries";
 
 /// What kind of content an entry is. It is the `type` column of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
@@ -94,7 +94,7 @@ impl Status {
 ///
 /// The admin's screens write entries. The application's own pages read them, through
 /// [`published`] and [`find_published`], which hand out only what the public may see.
-#[model(table = "otw_content_entries", hooks)]
+#[model(table = "content_entries", hooks)]
 pub struct Entry {
     /// The entry's key.
     pub id: i64,

@@ -81,7 +81,7 @@ async fn the_body_holds_half_a_million_characters_on_every_database(app: Applica
         assert_eq!(errors(&app, &refused, "/admin/posts/new").await, json!({ field: said }));
     }
     assert_eq!(Entry::query().count().await?, 1);
-    assert_eq!(TABLE, "otw_content_entries");
+    assert_eq!(TABLE, "content_entries");
 
     Ok(())
 }
@@ -338,7 +338,7 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
         "s=%25%25%25",
         "view=trash%00",
         "view=%27",
-        "orderby=title%3B%20drop%20table%20otw_content_entries&order=asc",
+        "orderby=title%3B%20drop%20table%20content_entries&order=asc",
         "orderby=published_at&order=desc%00",
         "filter[month]=2026-12%00",
         "filter[month][]=2026-12",

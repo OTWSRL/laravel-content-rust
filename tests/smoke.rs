@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status};
 
@@ -37,6 +38,61 @@ async fn an_editor_adds_a_post_and_finds_it_in_the_list(app: Application) -> lar
     let form = page(&app, &eves, &format!("/admin/posts/{}/edit", entry.id)).await;
     assert_eq!(form["values"]["title"], "Hello World");
     assert_eq!(form["values"]["author"], "Eve");
+
+    Ok(())
+}
+
+/// Where each field of a screen stands, as the admin's page is told: its place, and its box.
+async fn laid_out(app: &Application, session: &TestResponse, path: &str) -> Vec<(String, String, String)> {
+    page(app, session, path).await["fields"]
+        .as_array()
+        .expect("the screen's fields")
+        .iter()
+        .map(|field| {
+            (
+                field["key"].as_str().unwrap_or_default().to_owned(),
+                field["place"].as_str().unwrap_or_default().to_owned(),
+                field["group"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[laravel::test(app = create)]
+async fn the_screens_are_laid_out_as_wordpress_lays_out_a_post(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = |key: &str, place: &str, group: &str| (key.to_owned(), place.to_owned(), group.to_owned());
+
+    // The title on top, its slug under it, the editor, and the Publish box at the side.
+    let post = laid_out(&app, &eves, "/admin/posts/new").await;
+    assert_eq!(
+        post,
+        [
+            at("title", "title", ""),
+            at("slug", "under", ""),
+            at("body", "row", ""),
+            at("excerpt", "row", ""),
+            at("status", "side", "Publish"),
+            at("published_at", "side", "Publish"),
+            at("author", "row", ""),
+        ]
+    );
+    // The status tells the Publish box which of its values a draft, a review and a publication are.
+    let status = &page(&app, &eves, "/admin/posts/new").await["fields"][4]["status"];
+    assert_eq!(
+        (
+            status["draft"].as_str(),
+            status["pending"].as_str(),
+            status["published"].as_str()
+        ),
+        (Some("draft"), Some("pending"), Some("publish"))
+    );
+
+    // A page has its parent and its order in a box of their own.
+    let page = laid_out(&app, &eves, "/admin/pages/new").await;
+    assert!(page.contains(&at("parent", "side", "Page Attributes")), "{page:?}");
+    assert!(page.contains(&at("menu_order", "side", "Page Attributes")), "{page:?}");
 
     Ok(())
 }

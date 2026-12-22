@@ -420,7 +420,7 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
         .statuses(current)
         .into_iter()
         .map(|status| (status.name(), status.label()));
-    let date = Field::date_time(DATE, "Publish on");
+    let date = Field::date_time(DATE, "Publish on").side("Publish");
     let date = if editing.sets_date() {
         date.help(format!(
             "In the time zone {zone}. Left as it is, the entry is published when you publish it. A later time \
@@ -430,8 +430,8 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
         date.disabled().help("Chosen by whoever publishes the entry.")
     };
     let mut fields = vec![
-        Field::text(TITLE, "Title").required(),
-        Field::text(SLUG, "Slug").max(slug::MAX).help(
+        Field::text(TITLE, "Title").required().title(),
+        Field::text(SLUG, "Slug").max(slug::MAX).under_title().help(
             "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
              from the title. When the entry is published and another published entry has the slug, it is given \
              a number.",
@@ -440,15 +440,18 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
             .required()
-            .initial(Status::Draft.name()),
+            .initial(Status::Draft.name())
+            .side("Publish")
+            .post_status(Status::Draft.name(), Status::Pending.name(), Status::Publish.name()),
         date,
     ];
     if kind == Kind::Page {
-        fields.push(Field::select(PARENT, "Parent", parents));
+        fields.push(Field::select(PARENT, "Parent", parents).side("Page Attributes"));
         fields.push(
             Field::text(ORDER, "Order")
                 .max(11)
                 .initial("0")
+                .side("Page Attributes")
                 .help("Pages with a lower number come first."),
         );
     }

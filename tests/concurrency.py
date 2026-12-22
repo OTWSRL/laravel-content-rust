@@ -43,7 +43,7 @@ if not PASSWORD:
 LOG = os.environ.get("CONTENT_E2E_LOG")
 # What this run's titles start with, so that it reads and counts only rows of its own.
 RUN = "c" + uuid.uuid4().hex[:8]
-TABLE = "otw_content_entries"
+TABLE = "content_entries"
 # How long a holder keeps an entry's row, and how long after it took the row the request is sent.
 HELD, HEAD_START = 1.6, 0.5
 

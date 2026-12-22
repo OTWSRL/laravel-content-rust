@@ -124,7 +124,7 @@ async fn write_trash(ids: Vec<i64>, was: Status, now: Timestamp) -> laravel::Res
     if holds_what_it_passes() {
         let (trash, was) = (Status::Trash.name(), was.name());
         db::query!(
-            "update otw_content_entries force index (primary) \
+            "update content_entries force index (primary) \
              set status = {trash}, trashed_status = {was}, public_slug = null, updated_at = {now} \
              where id in ({...ids})"
         )
@@ -149,7 +149,7 @@ async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
     if holds_what_it_passes() {
         let draft = Status::Draft.name();
         db::query!(
-            "update otw_content_entries force index (primary) \
+            "update content_entries force index (primary) \
              set status = {draft}, trashed_status = null, updated_at = {now} \
              where id in ({...ids})"
         )
@@ -172,7 +172,7 @@ async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
 async fn write_parent(ids: Vec<i64>, parent: Option<i64>, now: Timestamp) -> laravel::Result<()> {
     if holds_what_it_passes() {
         db::query!(
-            "update otw_content_entries force index (primary) \
+            "update content_entries force index (primary) \
              set parent_id = {parent}, updated_at = {now} \
              where id in ({...ids})"
         )
@@ -195,7 +195,7 @@ async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
     if holds_what_it_passes() {
         // The one form of a delete in which these two take the telling.
         db::query!(
-            "delete entries from otw_content_entries entries force index (primary) \
+            "delete entries from content_entries entries force index (primary) \
              where entries.id in ({...ids})"
         )
         .delete()
