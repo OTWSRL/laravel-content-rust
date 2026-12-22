@@ -536,6 +536,9 @@ tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at 
 containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
 this machine. No variable names another project or port.
 
+`./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
+SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
+
 The script never starts, stops or removes a container. It asks for all three running and healthy, and otherwise
 prints how to start them and stops:
 

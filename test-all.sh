@@ -2,6 +2,10 @@
 # Everything CI runs, in one command: ./test-all.sh
 # It stops at the first failure and exits with that step's status.
 #
+# ./test-all.sh --quick runs the part that needs no database server, in a few minutes: format,
+# lint, the Rust tests on SQLite and the crate as it is packed. It is the check before a push;
+# the whole script is the check before a release.
+#
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at
 # once on the three servers. The servers come from tests/databases.yml and have to be running:
 # this script says how to start them, and never starts, stops or removes them itself.
@@ -25,6 +29,15 @@ for name in $(env | sed -n 's/^\(COMPOSE_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$name"
 done
 cd "$(dirname "$0")"
+quick=
+case "${1:-}" in
+    '') ;;
+    --quick) quick=1 ;;
+    *)
+        echo "usage: ./test-all.sh [--quick]" >&2
+        exit 2
+        ;;
+esac
 # The application this script starts, once it has started one. Nothing a shell exported under
 # this name is ever stopped by the script.
 site=
@@ -72,6 +85,41 @@ esac
 step "Rust: format, lint"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# The crate as it would be published.
+packed_crate() {
+    step "The crate as it is packed"
+    # `--offline`: the list needs nothing from a registry, and asking one would tell it this crate's
+    # name and its admin's before either is published.
+    packed=$(cargo package --list --allow-dirty --offline)
+    # Only what git keeps is published. Cargo writes the first three itself.
+    while IFS= read -r file; do
+        case "$file" in .cargo_vcs_info.json | Cargo.toml.orig | Cargo.lock) continue ;; esac
+        if ! git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
+            echo "The crate would publish $file, which git doesn't keep." >&2
+            exit 1
+        fi
+    done <<LIST
+$packed
+LIST
+    # Everything the build reads goes out: the sources, and the migrations the crate carries.
+    git ls-files -- src database/migrations build.rs | while IFS= read -r file; do
+        if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
+            echo "The crate would be published without $file." >&2
+            exit 1
+        fi
+    done
+    # Cargo packs and builds the crate alone only once the admin it names is on a registry. Until
+    # then the two checks above stand for it.
+}
+
+if [ -n "$quick" ]; then
+    step "Rust tests on SQLite"
+    cargo test --workspace --locked
+    packed_crate
+    printf '\nQuick: the three database servers were not run.\n'
+    exit 0
+fi
 
 step "Databases: PostgreSQL, MySQL and MariaDB"
 if ! docker info >/dev/null 2>&1; then
@@ -175,29 +223,7 @@ done 3<<LIST
 $SERVERS
 LIST
 
-step "The crate as it is packed"
-# `--offline`: the list needs nothing from a registry, and asking one would tell it this crate's
-# name and its admin's before either is published.
-packed=$(cargo package --list --allow-dirty --offline)
-# Only what git keeps is published. Cargo writes the first three itself.
-while IFS= read -r file; do
-    case "$file" in .cargo_vcs_info.json | Cargo.toml.orig | Cargo.lock) continue ;; esac
-    if ! git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
-        echo "The crate would publish $file, which git doesn't keep." >&2
-        exit 1
-    fi
-done <<LIST
-$packed
-LIST
-# Everything the build reads goes out: the sources, and the migrations the crate carries.
-git ls-files -- src database/migrations build.rs | while IFS= read -r file; do
-    if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
-        echo "The crate would be published without $file." >&2
-        exit 1
-    fi
-done
-# Cargo packs and builds the crate alone only once the admin it names is on a registry. Until
-# then the two checks above stand for it.
+packed_crate
 
 # The test accounts' password: made here for this run, kept in this script's memory and the
 # site's own, and gone with the database it is in.
