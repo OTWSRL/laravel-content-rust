@@ -222,7 +222,7 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
         }
         "postgres" => {
             db::query!(
-                "UPDATE otw_content_entries SET published_at = '2026-12-22 12:00:00+01' WHERE title LIKE 'Later %'"
+                "UPDATE otw_content_entries SET published_at = 'Dec 22 2026 11:00:00' WHERE title LIKE 'Later %'"
             )
             .update()
             .await?;

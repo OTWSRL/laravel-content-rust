@@ -387,7 +387,8 @@ none of the three is running the script starts them and removes them again; when
 they are and removes nothing but its databases; with one or two running it stops and says so.
 
 The script makes and drops the databases `content_tests` and `content_e2e`, and the copies of the first that the
-framework makes (`content_tests_unit_<number>`). It touches no other, and two runs at once would share those names.
+framework makes (`content_tests_<number>` and `content_tests_unit_<number>`). It touches no other, and two runs at
+once would share those names.
 
 A plain `cargo test` runs on SQLite in memory. To run it on a server, name a database on it:
 

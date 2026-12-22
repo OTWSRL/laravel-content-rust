@@ -13,8 +13,8 @@
 # servers and no others.
 #
 # The databases it makes and drops are `content_tests`, `content_e2e` and the copies of the first
-# that the framework makes for tests running at once, `content_tests_unit_<number>`. It touches
-# no other. Two runs at once would share those names: run one at a time.
+# that the framework makes for tests running at once, `content_tests_<number>` and
+# `content_tests_unit_<number>`. It touches no other. Two runs at once would share those names: run one at a time.
 set -eu
 # A shell that sets this would send `cd` to another folder of the same name.
 unset CDPATH
@@ -78,13 +78,14 @@ case "$running" in
         ;;
 esac
 # Drops a database of this script's own and no other: one of the two it makes, or a copy of the
-# tests' database by the exact name the framework gives one. Anything else is refused here,
-# whatever the list it came from holds.
+# tests' database by the exact names the framework gives its copies. Anything else is refused
+# here, whatever the list it came from holds.
 drop() {
     case "$2" in
         content_tests | content_e2e) ;;
-        content_tests_unit_*)
-            case "${2#content_tests_unit_}" in *[!0-9]* | "") echo "Not dropping '$2'." >&2; return 0 ;; esac ;;
+        content_tests_unit_* | content_tests_*)
+            number=${2#content_tests_}
+            case "${number#unit_}" in *[!0-9]* | "") echo "Not dropping '$2'." >&2; return 0 ;; esac ;;
         *) echo "Not dropping '$2'." >&2; return 0 ;;
     esac
     case "$1" in
@@ -93,13 +94,14 @@ drop() {
         mariadb) mariadb -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
     esac
 }
-# The copies of the tests' database that the framework makes, one for each test running at once.
+# The copies of the tests' database that the framework makes, one for each test running at once:
+# content_tests_<number>, and content_tests_unit_<number> for a crate's unit tests.
 drop_copies() {
-    for copy in $(postgres -Atc "SELECT datname FROM pg_database WHERE datname LIKE 'content\_tests\_unit\_%'" 2>/dev/null); do
+    for copy in $(postgres -Atc "SELECT datname FROM pg_database WHERE datname LIKE 'content\_tests\_%'" 2>/dev/null); do
         drop postgres "$copy"
     done
     for server in mysql mariadb; do
-        for copy in $("$server" -N -B -e "SHOW DATABASES LIKE 'content\_tests\_unit\_%'" 2>/dev/null); do
+        for copy in $("$server" -N -B -e "SHOW DATABASES LIKE 'content\_tests\_%'" 2>/dev/null); do
             drop "$server" "$copy"
         done
     done
