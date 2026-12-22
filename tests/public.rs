@@ -154,6 +154,9 @@ async fn a_row_under_another_spelling_of_published_is_not_public(app: Applicatio
                 "type": kind,
                 title: format!("Odd {number}"),
                 slug: format!("odd-{number}"),
+                // With the slug the public would find it by: the spelling of its status or of its
+                // kind is then the one thing that keeps it from being public.
+                public_slug: format!("odd-{number}"),
                 body: "<p>Odd</p>",
                 excerpt: "",
                 status: status,

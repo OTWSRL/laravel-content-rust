@@ -580,6 +580,47 @@ fn in_rome() -> Application {
     bare().with_env("CONTENT_TIMEZONE", "Europe/Rome").create()
 }
 
+/// An application that writes an entry through the model gets the same row the admin's save
+/// writes: the month follows the date and the public slug follows the status and the slug, at an
+/// add and at every later save, without the application setting either.
+#[laravel::test(app = create)]
+async fn the_model_keeps_the_month_and_the_public_slug_in_step(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    let mut entry = plant(
+        Kind::Post,
+        &eve,
+        "By the model",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    assert_eq!((entry.month, entry.public_slug.as_deref()), (202_612, None));
+
+    laravel::model::update!(entry {
+        published_at: moment("2027-03-05T00:00:00Z")
+    })
+    .await?;
+    let stored_now = stored(entry.id).await?.unwrap();
+    assert_eq!((stored_now.month, stored_now.public_slug.as_deref()), (202_703, None));
+    laravel::model::update!(entry {
+        status: Status::Publish
+    })
+    .await?;
+    let stored_now = stored(entry.id).await?.unwrap();
+    assert_eq!(stored_now.public_slug.as_deref(), Some("by-the-model"));
+    assert!(stored_now.is_scheduled() && !stored_now.is_public());
+    laravel::model::update!(entry {
+        status: Status::Pending,
+        published_at: moment("2026-11-30T23:00:00Z")
+    })
+    .await?;
+    let stored_now = stored(entry.id).await?.unwrap();
+    assert_eq!((stored_now.month, stored_now.public_slug.as_deref()), (202_611, None));
+
+    Ok(())
+}
+
 /// An entry's date lies between the first moment of the year 1000 and of 30 December 9999, in
 /// UTC: what every database's column holds and the framework reads. A date typed outside is
 /// refused with a message that says so, at the admin's door and at the resource's own. Stored, it

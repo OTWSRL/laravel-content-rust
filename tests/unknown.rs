@@ -375,6 +375,60 @@ async fn a_page_that_cannot_be_read_is_an_error_at_no_door_and_a_draft_for_an_ed
     Ok(())
 }
 
+/// A row with no date at all that can be read: the date it is published under and the date it
+/// was last saved. The list has no date to show beside its status, and shows the status alone.
+#[laravel::test(app = create)]
+async fn a_row_with_no_date_that_can_be_read_is_listed_by_its_status_alone(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let entry = plant(
+        Kind::Post,
+        &eve,
+        "Undated",
+        Status::Publish,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let unreadable = match driver().as_str() {
+        "postgres" => "'infinity'",
+        "sqlite" => "'never'",
+        _ => {
+            db::query!("SET SESSION sql_mode = 'ALLOW_INVALID_DATES'")
+                .statement()
+                .await?;
+            "'0000-00-00 00:00:00'"
+        }
+    };
+    write(&date("published_at", unreadable), entry.id).await?;
+    write(&date("updated_at", "NULL"), entry.id).await?;
+
+    let eves = enter(&app, "Eve").await;
+    let list = page(&app, &eves, "/admin/posts").await;
+    assert_eq!(titles(&list), ["Undated"]);
+    assert_eq!(list["rows"][0]["cells"]["date"], "Draft");
+    assert_eq!((counts(&list)["draft"], counts(&list)["publish"]), (1, 0));
+    // With a date it was last saved on, that date is beside the status.
+    write(
+        &date(
+            "updated_at",
+            if driver() == "sqlite" {
+                "'2026-12-02T08:30:00+00:00'"
+            } else {
+                "'2026-12-02 08:30:00'"
+            },
+        ),
+        entry.id,
+    )
+    .await?;
+    let list = page(&app, &eves, "/admin/posts").await;
+    assert_eq!(
+        list["rows"][0]["cells"]["date"],
+        "Draft. Last Modified 2026/12/02 at 8:30 am"
+    );
+
+    Ok(())
+}
+
 /// The other side of the rule: what the framework itself writes is a row this version knows. A
 /// date with no fraction of a second, and with one of three, six or nine digits, written into
 /// each of the three dates as SQLite would hold it, leaves the entry public.
