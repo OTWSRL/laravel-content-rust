@@ -12,8 +12,8 @@
 # dependency). So the job checks the admin out there, at the commit named below: the one this
 # package was last tested with. The admin's repository is private too, and the job reads it with
 # ADMIN_READ_TOKEN, a token that may read that one repository and nothing else. Until that
-# secret exists the job can't run. Move the commit on when the admin moves; once its branch
-# `content-fields` is merged, the folder becomes `laravel-admin-rust`, here and in Cargo.toml.
+# secret exists the job can't run. Move the commit on when the admin moves: it is on the admin's
+# branch `develop` until that branch is merged.
 name: CI
 
 on:
@@ -39,7 +39,7 @@ jobs:
         with:
           repository: OTWSRL/laravel-admin-rust
           ref: 3c7cfb3d7283484322e76ad05de24ffe77dd1848
-          path: laravel-admin-rust-next
+          path: laravel-admin-rust
           token: ${{ secrets.ADMIN_READ_TOKEN }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable

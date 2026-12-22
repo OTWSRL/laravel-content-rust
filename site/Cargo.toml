@@ -19,7 +19,7 @@ laravel = { package = "laravel-rust", version = "0.4", default-features = false,
     "database-postgres",
     "database-mysql",
 ] }
-otwdesign-laravel-admin = { path = "../../laravel-admin-rust-next" }
+otwdesign-laravel-admin = { path = "../../laravel-admin-rust" }
 otwdesign-laravel-content = { path = ".." }
 serde = { version = "1", features = ["derive"] }
 spatie-laravel-permission = "=0.1.7"

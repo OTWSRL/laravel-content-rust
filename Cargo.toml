@@ -16,9 +16,9 @@ name = "otwdesign_content"
 
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.4", default-features = false, features = ["database"] }
-# The admin this package adds its screens to. It lives on the branch `content-fields` for now,
-# in the worktree beside this one: once that branch is merged, this path is `../laravel-admin-rust`.
-otwdesign-laravel-admin = { path = "../laravel-admin-rust-next" }
+# The admin this package adds its screens to: its repository, cloned beside this one. Until its
+# branch `develop` is merged, that is the branch to have checked out there.
+otwdesign-laravel-admin = { path = "../laravel-admin-rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Turns a title into a slug: its language maps and its rules, so a slug here reads as one made
