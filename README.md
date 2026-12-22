@@ -1,6 +1,6 @@
 # OTW Content for Laravel Rust
 
-Posts and Pages for [OTW Admin](../laravel-admin-rust), the WordPress-style admin panel for
+Posts and Pages for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
 [Laravel Rust](https://laravel.com/rust), as a package. It adds a Posts screen and a Pages screen to the admin, with
 WordPress's statuses, its five roles' rights and its wording, and hands the application what is published through
 two functions.
@@ -17,12 +17,12 @@ each capability here is a Spatie permission, and every check asks the admin, whi
 
 ## Installing
 
-The admin comes first: install it as [its README](../laravel-admin-rust/README.md) says, with Spatie's tables
-migrated. Then add the crate (a path dependency while it is unpublished):
+The admin comes first: install it as [its README](https://crates.io/crates/otwdesign-laravel-admin) says, with
+Spatie's tables migrated. Then add the crate:
 
 ```toml
 [dependencies]
-otwdesign-laravel-content = { path = "../laravel-content-rust" }
+otwdesign-laravel-content = "0.1"
 ```
 
 Register the provider beside the admin's own in `src/app.rs`, with the same user type:
@@ -527,7 +527,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `ab87f70` of its `main`. Left as it is: that pin is moved by hand when the admin moves, and the job
+against, `31a36a1` of its `main`. Left as it is: that pin is moved by hand when the admin moves, and the job
 can't run until the secret it reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script, `cargo fmt`, `cargo clippy`, the Rust
