@@ -8,6 +8,7 @@ use laravel::db::{self, values};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status, TABLE, find_published, published};
+use serde_json::Value;
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 
@@ -84,13 +85,17 @@ async fn only_what_is_published_and_due_comes_out(app: Application) -> laravel::
             assert!(entry.is_public());
         }
     }
-    // A slug is asked for as it is stored. Capitals, an accent, a space or a pattern find
-    // nothing, whatever the database would make of them.
+    // A pattern, a path and a slug longer than any stored one find nothing, on every database:
+    // the slug is compared, never matched. A NUL, which PostgreSQL takes in no text, finds
+    // nothing either and is no error.
+    let too_long = "o".repeat(201);
     for other in [
-        "Older", "OLDER", "older ", " older", "ölder", "old%", "old_r", "%", "", "older\0", "older/", "../older",
+        " older", "old%", "old_r", "%", "_____", "", "older\0", "\0", "older/", "../older", "older'--", &too_long,
     ] {
         assert!(find_published(Kind::Post, other).await?.is_none(), "{other:?}");
     }
+    // Capitals, an accent and a space at the end are the database's to compare, as its unique
+    // index compares them: see `an_entry_is_found_under_its_slug_as_the_database_compares_it`.
     // The body comes out as it is stored.
     let older = find_published(Kind::Post, "older").await?.unwrap();
     assert_eq!(older.body, "<p>Older</p>");
@@ -181,9 +186,16 @@ async fn a_row_under_another_spelling_of_published_is_not_public(app: Applicatio
     Ok(())
 }
 
-/// What the reviewer showed on SQLite: a row dated an hour ahead in another spelling of the date
-/// was public at once, because SQLite compares dates as text. Whatever wrote the row and however
-/// its date is spelled, nothing comes out before its time, on any database.
+/// What the first reviewer showed on SQLite: a row dated an hour ahead in another spelling of the
+/// date was public at once, because SQLite compares dates as text. And what the second showed:
+/// with the rows read again in Rust, the counts, the months and a search's total still went by
+/// the text, and told a contributor of someone else's scheduled post.
+///
+/// Whatever wrote the row and however its date is spelled, nothing comes out before its time, on
+/// any database, and every answer about it is the same answer. PostgreSQL, MySQL and MariaDB keep
+/// a date as a moment, however it was written. SQLite keeps the text: a date in another spelling
+/// than the framework's is there a row this version doesn't know, public never and a draft for
+/// whoever edits other people's, until it is saved from its form.
 #[laravel::test(app = create)]
 async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));
@@ -192,6 +204,30 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
     let past = moment("2026-12-01T00:00:00Z");
     let ahead = moment("2026-12-22T11:00:00Z");
     plant(Kind::Post, eve, "Due", Status::Publish, past).await?;
+    // What a contributor is told before the rows are there.
+    let cys = enter(&app, "Cy").await;
+    let told = async |query: &str| -> Value {
+        let list = page(&app, &cys, &format!("/admin/posts{query}")).await;
+        serde_json::json!({
+            "views": list["resource"]["views"],
+            "filters": list["resource"]["filters"],
+            "total": list["shown"]["total"],
+            "titles": titles(&list),
+        })
+    };
+    let asked = [
+        "",
+        "?view=publish",
+        "?view=future",
+        "?view=draft",
+        "?s=Later",
+        "?s=Later+3",
+        "?sort=date",
+    ];
+    let mut before = Vec::new();
+    for query in asked {
+        before.push(told(query).await);
+    }
     // Rows planted as due, then dated an hour ahead by a statement of something else's.
     let mut later = Vec::new();
     for number in 0..6 {
@@ -202,6 +238,7 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
         );
     }
     let dated = |id: i64| db::table(TABLE).filter(db::col("id").eq(id));
+    let sqlite = driver() == "sqlite";
     match driver().as_str() {
         "sqlite" => {
             // SQLite keeps what it is given: text in any spelling, a number of seconds, a day number.
@@ -235,47 +272,84 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
     }
 
     assert_eq!(shown(Kind::Post).await?, ["Due"]);
+    assert_eq!(
+        published(Kind::Post).count().await?,
+        1,
+        "the count is of what is handed out"
+    );
     for number in 0..6 {
         let slug = format!("later-{number}");
         assert!(find_published(Kind::Post, &slug).await?.is_none(), "{slug}");
     }
-    for id in &later {
-        let entry = stored(*id).await?.unwrap();
-        // To the second: a day number is a fraction, and comes back a few microseconds out.
-        assert_eq!(
-            entry.published_at.as_second(),
-            ahead.as_second(),
-            "read as the moment it names"
-        );
-        assert!(!entry.is_public() && entry.is_scheduled());
-    }
-    // In the admin they are scheduled, and someone who isn't shown other people's entries
-    // isn't shown these before their time, in any view.
-    let eves = enter(&app, "Eve").await;
-    let list = page(&app, &eves, "/admin/posts?s=Later").await;
-    for row in list["rows"].as_array().unwrap() {
-        let date = row["cells"]["date"].as_str().unwrap();
-        assert!(date.starts_with("Scheduled 2026/12/22 at 11:00 am"), "{date}");
-    }
-    let cys = enter(&app, "Cy").await;
-    for view in ["", "?view=publish", "?view=future", "?s=Later"] {
-        let list = page(&app, &cys, &format!("/admin/posts{view}")).await;
-        assert!(
-            titles(&list).iter().all(|title| title == "Due"),
-            "{view}: {:?}",
-            titles(&list)
-        );
+    // Someone who isn't shown other people's entries is told nothing of these before their
+    // time: not a row, not a count, not a month, not a search's total. Each answer is the one
+    // given before the rows were there.
+    for (query, before) in asked.into_iter().zip(&before) {
+        assert_eq!(&told(query).await, before, "{query}");
     }
     for id in &later {
         visit(&app, &cys, &format!("/admin/posts/{id}/edit"))
             .await
             .assert_not_found();
     }
+    // In the admin, whoever edits other people's entries is shown them: scheduled where the
+    // database keeps a moment, and as drafts where it keeps a text this version didn't write.
+    let eves = enter(&app, "Eve").await;
+    let list = page(&app, &eves, "/admin/posts?s=Later").await;
+    assert_eq!(list["shown"]["total"], 6);
+    for row in list["rows"].as_array().unwrap() {
+        let date = row["cells"]["date"].as_str().unwrap();
+        let wanted = if sqlite {
+            "Draft"
+        } else {
+            "Scheduled 2026/12/22 at 11:00 am"
+        };
+        assert!(date.starts_with(wanted), "{date}");
+    }
+    let (scheduled, drafts) = if sqlite { (0, 6) } else { (6, 0) };
+    assert_eq!(
+        (
+            counts(&list)["future"],
+            counts(&list)["draft"],
+            counts(&list)["publish"]
+        ),
+        (scheduled, drafts, 1)
+    );
+    if !sqlite {
+        for id in &later {
+            let entry = stored(*id).await?.unwrap();
+            assert_eq!(entry.published_at, ahead, "read as the moment it names");
+            assert!(!entry.is_public() && entry.is_scheduled());
+        }
+    }
 
-    // Their time come, they are out.
+    // Their time come, they are out where the database keeps a moment. On SQLite they are still
+    // rows this version doesn't know, and out only once someone has saved them from their form.
     app.travel_to(moment("2026-12-22T11:00:01Z"));
-    assert_eq!(shown(Kind::Post).await?.len(), 7);
-    assert!(find_published(Kind::Post, "later-0").await?.is_some());
+    assert_eq!(shown(Kind::Post).await?.len(), if sqlite { 1 } else { 7 });
+    assert_eq!(published(Kind::Post).count().await?, if sqlite { 1 } else { 7 });
+    assert_eq!(find_published(Kind::Post, "later-0").await?.is_some(), !sqlite);
+    if sqlite {
+        for (number, id) in later.iter().enumerate() {
+            let edit = format!("/admin/posts/{id}/edit");
+            let form = page(&app, &eves, &edit).await;
+            assert_eq!(form["values"]["status"], "draft", "{number}");
+            let saved = save(
+                &app,
+                &eves,
+                "posts",
+                *id,
+                &[("title", &format!("Later {number}")), ("status", "publish")],
+            )
+            .await;
+            saved.assert_redirect_to(&edit);
+            assert_eq!(notice(&app, &saved, &edit).await["kind"], "success", "{number}");
+            let entry = stored(*id).await?.unwrap();
+            assert!(entry.is_public(), "{number}");
+        }
+        assert_eq!(shown(Kind::Post).await?.len(), 7);
+        assert_eq!(published(Kind::Post).count().await?, 7);
+    }
 
     Ok(())
 }
@@ -324,19 +398,23 @@ async fn a_published_row_with_a_remembered_status_nobody_knows_is_not_public(app
     Ok(())
 }
 
-/// MySQL and MariaDB read `Pub-Capital` and `pub-accént` as `pub-capital` and `pub-accent`. A
-/// slug finds the entry that has exactly that slug, on every database.
+/// A slug is looked up by the database, which compares it its own way: the way its unique index
+/// holds two slugs apart. So a stored slug with a capital or an accent, which only something
+/// else could have written, has a page under its own spelling on every database. PostgreSQL and
+/// SQLite find it under that spelling alone. MySQL and MariaDB hold `Pub-Capital` and
+/// `pub-capital` for one slug, which only one entry can have, and find the entry under each.
 #[laravel::test(app = create)]
-async fn an_entry_is_found_by_its_slugs_exact_spelling(app: Application) -> laravel::Result<()> {
+async fn an_entry_is_found_under_its_slug_as_the_database_compares_it(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));
     let eve = account_as("Eve", "editor").await?;
     let at = moment("2026-12-01T00:00:00Z");
-    for (title, stored_as) in [
+    let entries = [
         ("Capital", "Pub-Capital"),
         ("Accent", "pub-accént"),
         ("Trailing", "pub-trailing "),
         ("Plain", "pub-plain"),
-    ] {
+    ];
+    for (title, stored_as) in entries {
         let entry = plant(Kind::Post, &eve, title, Status::Publish, at).await?;
         db::table(TABLE)
             .filter(db::col("id").eq(entry.id))
@@ -344,13 +422,53 @@ async fn an_entry_is_found_by_its_slugs_exact_spelling(app: Application) -> lara
             .await?;
     }
 
-    for asked in ["pub-capital", "pub-accent", "pub-trailing", "PUB-PLAIN", "pub-plain "] {
-        assert!(find_published(Kind::Post, asked).await?.is_none(), "{asked:?}");
+    // Under its own spelling, each is found, whatever the database.
+    for (title, stored_as) in entries {
+        let found = find_published(Kind::Post, stored_as).await?;
+        assert_eq!(found.map(|entry| entry.title).as_deref(), Some(title), "{stored_as:?}");
     }
-    let found = find_published(Kind::Post, "pub-plain")
-        .await?
-        .expect("its own spelling finds it");
-    assert_eq!(found.title, "Plain");
+    // Under another spelling, it is found where the database holds the two for one slug, which
+    // is where its unique index would refuse a second entry under the other spelling.
+    let folds = matches!(driver().as_str(), "mysql" | "mariadb");
+    // MariaDB's collations hold a space at the end for nothing; MySQL 8's default doesn't.
+    let pads = driver() == "mariadb";
+    for (asked, title, one_slug) in [
+        ("pub-capital", "Capital", folds),
+        ("PUB-CAPITAL", "Capital", folds),
+        ("pub-accent", "Accent", folds),
+        ("PUB-PLAIN", "Plain", folds),
+        ("pub-trailing", "Trailing", pads),
+        ("pub-plain ", "Plain", pads),
+        ("pub-plain-", "Plain", false),
+        ("pub_plain", "Plain", false),
+    ] {
+        let found = find_published(Kind::Post, asked).await?.map(|entry| entry.title);
+        assert_eq!(found.as_deref(), one_slug.then_some(title), "{asked:?}");
+        // The unique index says the same of the two spellings.
+        let second = db::table(TABLE)
+            .insert(values! {
+                "type": "post",
+                title: "Second",
+                slug: asked,
+                public_slug: asked,
+                body: "",
+                excerpt: "",
+                status: "publish",
+                author_id: eve.id,
+                menu_order: 0,
+                published_at: at,
+                month: 202_612,
+                created_at: at,
+                updated_at: at,
+            })
+            .await;
+        assert_eq!(
+            second.is_err(),
+            one_slug,
+            "{asked:?}: the index and the lookup compare alike"
+        );
+        db::table(TABLE).filter(db::col("title").eq("Second")).delete().await?;
+    }
     // The slug asked for is the public one. A row whose two slugs differ, which only something
     // else could have written, is found by that and not by the other.
     let entry = plant(Kind::Post, &eve, "Two slugs", Status::Publish, at).await?;
@@ -360,7 +478,8 @@ async fn an_entry_is_found_by_its_slugs_exact_spelling(app: Application) -> lara
         .await?;
     assert!(find_published(Kind::Post, "asked-for").await?.is_none());
     assert!(find_published(Kind::Post, "given").await?.is_some());
-    // An entry that has no public slug is found under no slug, its own included.
+    // A published row without a public slug is a row this version doesn't know: found under no
+    // slug, in no list of the site's, and not counted, by the one rule for what is public.
     db::table(TABLE)
         .filter(db::col("slug").eq("pub-plain"))
         .update(values! { public_slug: None::<String> })

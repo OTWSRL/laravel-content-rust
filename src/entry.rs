@@ -1,12 +1,12 @@
 //! An entry: a post or a page, and how the application's own pages read what is published.
 
-use laravel::db::{self, Builder, Condition, IntoCondition};
+use laravel::db::{self, AssertSqlSafe, Builder, Condition, Decode, Driver, IntoCondition, IntoExpr, Row, Selection};
 use laravel::model::{Changes, Draft, Hooks, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::rules::Standing;
+use crate::rules::{Sight, Standing};
 use crate::when::Zone;
 
 /// The table every entry lives in, whatever its kind. It carries the package's own prefix, so
@@ -49,7 +49,8 @@ pub enum Status {
     Trash,
     /// A status this version doesn't know, whatever its spelling: something else wrote the row.
     /// Such an entry is not public. The admin reads it as a draft that only someone who may
-    /// edit other people's entries is shown, and no form sets it.
+    /// edit other people's entries is shown, and no form sets it. See "Rows this version
+    /// doesn't know" in the README for what else makes a row one.
     #[serde(other)]
     Unknown,
 }
@@ -109,9 +110,11 @@ pub struct Entry {
     /// or scheduled, and nothing otherwise. No two entries of one kind share one, by the table's
     /// unique index. It follows the status and the slug whenever the entry is saved.
     pub public_slug: Option<String>,
-    /// The body, as HTML. What the admin's editor saved has been cleaned by the admin: no
-    /// script, no event handler, no frame, no form. What the application writes here itself is
-    /// the application's to clean (`otwdesign_admin::clean_html`).
+    /// The body, as HTML to print as it is. It is what its writer saved through the admin:
+    /// whoever holds the admin's `unfiltered_html` capability saves the HTML they wrote, scripts
+    /// included, as in WordPress, and everyone else's is filtered by the admin first
+    /// (`otwdesign_admin::filter_html`). What the application writes here itself is the
+    /// application's to filter.
     pub body: String,
     /// A short summary, as plain text.
     pub excerpt: String,
@@ -147,7 +150,7 @@ impl Hooks for Entry {
             entry.set(Self::month, Zone::of_application().month(date));
         }
         let public = match (entry.get(Self::status), entry.get(Self::slug)) {
-            (Some(Status::Publish), Some(slug)) => Some(slug.clone()),
+            (Some(status), Some(slug)) => public_slug(*status, slug),
             _ => None,
         };
         entry.set(Self::public_slug, public);
@@ -157,18 +160,26 @@ impl Hooks for Entry {
 
     async fn updating(&mut self, _: &Changes<Self>) -> laravel::Result<()> {
         self.month = Zone::of_application().month(self.published_at);
-        self.public_slug = (self.status == Status::Publish).then(|| self.slug.clone());
+        self.public_slug = public_slug(self.status, &self.slug);
 
         Ok(())
     }
 }
 
+/// The slug the public finds an entry by, from its status and its slug: the slug while the entry
+/// is published or scheduled, and nothing otherwise. The one place that says so, for a row
+/// written through the model and for one the admin's save writes.
+pub(crate) fn public_slug(status: Status, slug: &str) -> Option<String> {
+    (status == Status::Publish).then(|| slug.to_owned())
+}
+
 impl Entry {
-    /// Whether the public may see the entry now: it is published, its date has come, and it
-    /// has the slug the public finds it by.
+    /// Whether the public may see the entry now, as far as the entry in hand says: it is
+    /// published, its date has come, and nothing about it makes it a row this version doesn't
+    /// know. [`published`] is what asks the database, and what a page should go by.
     #[must_use]
     pub fn is_public(&self) -> bool {
-        self.standing().is_public(laravel::now().timestamp()) && self.public_slug.is_some()
+        self.standing().is_public(laravel::now().timestamp())
     }
 
     /// Whether the entry is published for a time still to come.
@@ -179,8 +190,51 @@ impl Entry {
         standing.status == Status::Publish && !standing.is_public(laravel::now().timestamp())
     }
 
-    pub(crate) fn standing(&self) -> Standing {
-        Standing::of(self.author_id, self.status, self.trashed_status, self.published_at)
+    fn standing(&self) -> Standing {
+        let dated = [self.published_at, self.created_at, self.updated_at]
+            .into_iter()
+            .all(|date| (earliest()..=latest()).contains(&date));
+        let addressed = self.status != Status::Publish || self.public_slug.is_some();
+
+        Standing::of(
+            self.author_id,
+            self.status,
+            self.trashed_status,
+            Some(self.published_at),
+            dated && addressed,
+        )
+    }
+}
+
+/// The earliest date an entry carries: the first moment of the year 1000, in UTC. Every
+/// database's date-and-time column holds a date from here on.
+pub(crate) const fn earliest() -> Timestamp {
+    Timestamp::constant(-30_610_224_000, 0)
+}
+
+/// The latest date an entry carries: the first moment of 30 December 9999, in UTC. The framework
+/// reads no moment after that day.
+pub(crate) const fn latest() -> Timestamp {
+    Timestamp::constant(253_402_128_000, 0)
+}
+
+/// A column read as a `T`, or as the empty `T` when the row holds nothing there or holds
+/// something the framework can't read as one: a date outside its calendar, and on SQLite, where
+/// a column takes anything, text in a number's place.
+///
+/// The reading is the framework's own. Only its refusal is taken here, as an answer: a row that
+/// something else wrote must not be an error on a screen. [`known`] says in SQL which rows those
+/// are, and such a row is read as a draft: see [`Standing::of`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Loose<T>(pub(crate) T);
+
+impl<T: Decode + Default> Decode for Loose<T> {
+    const NULLABLE: bool = true;
+
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+        let read: laravel::Result<Option<T>> = Option::<T>::decode(row, index);
+
+        Ok(Self(read.ok().flatten().unwrap_or_default()))
     }
 }
 
@@ -196,14 +250,100 @@ fn spelled(column: &'static str, status: Status) -> Condition {
     db::col(column).eq(status.name()) & db::col(column).like_case_sensitive(status.name())
 }
 
-/// Rows whose status and remembered status are ones this version knows. Any other row is read
-/// as a draft that only someone who may edit other people's entries is shown: see
-/// [`Standing::of`], which says the same of a row in hand.
+/// Whether the entries are on SQLite, which keeps a date as text, compares it as text, and takes
+/// any kind of value in any column.
+fn on_sqlite() -> bool {
+    db::default_connection().is_ok_and(|connection| connection.driver() == Driver::Sqlite)
+}
+
+/// The spellings of a date that the framework writes on SQLite: `2026-12-22T14:30:00+00:00`,
+/// with no fraction of a second or one of three, six or nine digits.
+const WRITTEN: [&str; 4] = [
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]+00:00",
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]+00:00",
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00",
+    "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+00:00",
+];
+
+/// On SQLite: rows whose date in `column` is spelled as the framework writes one, and names a
+/// day and a time there are.
+///
+/// SQLite compares dates as the texts they are, and one spelling is what makes that comparison
+/// the comparison of the moments: every answer taken from a condition on a date (a row, a count,
+/// a month, a search's total) is then the same answer. SQLite's own reading of the text has to
+/// give the same day and time back: `2026-02-30` and `25:00` are spelled right and are no date.
+fn written(column: &'static str) -> Condition {
+    let spellings = WRITTEN
+        .map(|spelling| format!("{column} glob '{spelling}'"))
+        .join(" or ");
+    // Column names of this table and patterns written above: nothing here was typed by anyone.
+    Condition::from(db::raw!(AssertSqlSafe(format!(
+        "(typeof({column}) = 'text' and ({spellings}) \
+         and strftime('%Y-%m-%dT%H:%M:%S', {column}) is substr({column}, 1, 19))"
+    ))))
+}
+
+/// Rows whose date in `column` is one this version reads: there is one, and it lies between
+/// [`earliest`] and [`latest`]. A column without a date, PostgreSQL's `infinity`, a date before
+/// the year 1000 and MySQL's `0000-00-00` are none; nor, on SQLite, is a date in another
+/// spelling than the framework's.
+fn dated(column: &'static str) -> Condition {
+    let within = db::col(column).is_not_null() & db::col(column).ge(earliest()) & db::col(column).le(latest());
+
+    if on_sqlite() { written(column) & within } else { within }
+}
+
+/// On SQLite, where a column takes a value of any kind: rows whose columns each hold the kind
+/// of value the column is for. A row with text where a number belongs is one that something
+/// else wrote, and the model can't read it.
+fn typed() -> Condition {
+    let texts = ["type", "title", "slug", "body", "excerpt", "status"]
+        .map(|column| format!("typeof({column}) = 'text'"))
+        .join(" and ");
+    let numbers = ["author_id", "menu_order", "month"]
+        .map(|column| format!("typeof({column}) = 'integer'"))
+        .join(" and ");
+
+    Condition::from(db::raw!(AssertSqlSafe(format!(
+        "({texts} and {numbers} \
+         and menu_order between -2147483648 and 2147483647 and month between -2147483648 and 2147483647 \
+         and typeof(public_slug) in ('text', 'null') and typeof(trashed_status) in ('text', 'null') \
+         and typeof(parent_id) in ('integer', 'null'))"
+    ))))
+}
+
+/// Rows this version knows: ones it could have written itself.
+///
+/// - The status and the remembered status are among the four there are.
+/// - A published or scheduled row has the slug the public finds it by.
+/// - Each of its three dates is one this version reads.
+///
+/// Any other row was written by something else. It is an error on no screen and in neither of
+/// the two functions: it is not public, and the admin reads it as a draft that only someone who
+/// may edit other people's entries is shown, who can open it, save it and move it to the Trash,
+/// which makes it a row this version knows. [`Standing::of`] says the same of a row in hand, and
+/// is told this condition's own answer for the row ([`known_as`]).
+///
+/// The condition is true or false for every row, never unknown: its negation is asked too.
 pub(crate) fn known() -> Condition {
     let remembered =
         Entry::trashed_status.is_null() | db::any(STATUSES.map(|status| spelled("trashed_status", status)));
+    let addressed = !spelled("status", Status::Publish) | Entry::public_slug.is_not_null();
+    let known = db::any(STATUSES.map(|status| spelled("status", status)))
+        & remembered
+        & addressed
+        & dated("published_at")
+        & dated("created_at")
+        & dated("updated_at");
 
-    db::any(STATUSES.map(|status| spelled("status", status))) & remembered
+    if on_sqlite() { typed() & known } else { known }
+}
+
+/// [`known`]'s answer for each row, as a column called `known` beside whatever else is read of
+/// the row. The rules ask the database's own answer of a row in hand, and never work it out a
+/// second time.
+pub(crate) fn known_as() -> Selection {
+    known().into_expr().alias("known")
 }
 
 /// Entries that stand as `status`: it is their status, by its own spelling, and nothing else
@@ -212,18 +352,37 @@ pub(crate) fn stands(status: Status) -> Condition {
     spelled("status", status) & known()
 }
 
-/// What makes an entry public at `now`: it is published, and its date has come. A draft, an
-/// entry waiting for review, one in the Trash and one scheduled for later are not.
+/// What makes an entry public at `now`: it is published, its date has come, and it is a row this
+/// version knows, which for a published row includes the slug the public finds it by. A draft,
+/// an entry waiting for review, one in the Trash and one scheduled for later are not.
+///
+/// The one rule for "public": the list's views and counts, what a person is shown, and the two
+/// functions the site reads through all ask it.
 pub(crate) fn public_at(now: Timestamp) -> Condition {
     stands(Status::Publish) & Entry::published_at.le(now)
 }
 
-/// What narrows a query to the entries the person `me` is shown, when they aren't shown all:
-/// the same rule as [`Standing`]'s, asked of the database. A list's search, its counts and its
-/// page of rows, and the reading of one entry for its form, are all taken from what is left, so
-/// nothing of an entry that isn't theirs to read answers through them.
-pub(crate) fn shown_to(me: i64, sees_others: bool, now: Timestamp) -> Option<Condition> {
-    (!sees_others).then(|| (Entry::author_id.eq(me) & known()) | public_at(now))
+/// Entries in the Trash that were public when they went there, or would be by `now`: what
+/// someone who may delete other people's entries could have moved there, and so may restore.
+fn binned_from_public(now: Timestamp) -> Condition {
+    stands(Status::Trash) & spelled("trashed_status", Status::Publish) & Entry::published_at.le(now)
+}
+
+/// What narrows a query to the entries a person is shown, when they aren't shown all: the same
+/// rule as [`Standing`]'s, asked of the database. A list's search, its counts and its page of
+/// rows, and the reading of one entry for its form, are all taken from what is left, so nothing
+/// of an entry that isn't theirs to read answers through them.
+pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
+    if sight.others {
+        return None;
+    }
+    let shown = (Entry::author_id.eq(sight.me) & known()) | public_at(now);
+
+    Some(if sight.bin {
+        shown | binned_from_public(now)
+    } else {
+        shown
+    })
 }
 
 /// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
@@ -239,7 +398,6 @@ pub(crate) fn of_kind(kind: Kind) -> Condition {
 #[derive(Debug, Clone)]
 pub struct Published {
     entries: Builder<Entry>,
-    now: Timestamp,
 }
 
 impl Published {
@@ -267,24 +425,15 @@ impl Published {
 
     /// The entries.
     ///
-    /// The database is asked for what is published and due. Each entry's date is then read
-    /// again here, as a moment in time: SQLite keeps a date as text and compares it as text, so
-    /// a row that something else wrote in another spelling of its date could pass there before
-    /// its time. It doesn't pass here.
-    ///
     /// # Errors
     ///
     /// Returns the database's error when the query fails.
     pub async fn get(self) -> laravel::Result<Vec<Entry>> {
-        let now = self.now;
-        let entries = self.entries.get().await?;
-
-        Ok(entries.into_iter().filter(|entry| entry.published_at <= now).collect())
+        self.entries.get().await
     }
 
-    /// How many entries there are, as the database counts them: the number for a page's
-    /// "1 of 12". On SQLite a row that something else wrote in another spelling of its date is
-    /// counted by its text; [`get`](Self::get) is what decides whether it is handed out.
+    /// How many entries there are: the number for a page's "1 of 12". It counts what
+    /// [`get`](Self::get) hands out, by the same condition.
     ///
     /// # Errors
     ///
@@ -304,18 +453,15 @@ impl Published {
 /// let latest = published(Kind::Post).limit(10).get().await?;
 /// ```
 ///
-/// The body of each entry is HTML: print it as HTML when it was written through the admin, and
-/// everything else as text.
+/// The body of each entry is HTML, to print as it is: see [`Entry::body`] for who wrote it.
+/// Everything else of an entry is text, to escape.
 #[must_use]
 pub fn published(kind: Kind) -> Published {
-    let now = laravel::now().timestamp();
-
     Published {
         entries: Entry::query()
-            .filter(of_kind(kind) & public_at(now) & !Entry::public_slug.is_null())
+            .filter(of_kind(kind) & public_at(laravel::now().timestamp()))
             .order_by(Entry::published_at.desc())
             .order_by(Entry::id.desc()),
-        now,
     }
 }
 
@@ -328,14 +474,17 @@ pub fn published(kind: Kind) -> Published {
 /// };
 /// ```
 ///
-/// A slug is lowercase letters, digits and hyphens. Anything else finds nothing, and an entry is
-/// found by its slug's exact spelling, whatever the database makes of capitals and accents.
+/// The database is asked for the slug and compares it its own way, which is also how its unique
+/// index holds two slugs apart. PostgreSQL and SQLite find an entry under its slug's exact
+/// spelling. MySQL and MariaDB hold `Summer-Sale`, `summér-sale` and `summer-sale` for one slug:
+/// only one entry can have it, and it is found under each.
 ///
 /// # Errors
 ///
 /// Returns the database's error when the query fails.
 pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<Entry>> {
-    if !crate::slug::is_plain(slug) {
+    // No stored slug is longer than its column, and PostgreSQL takes no text with a NUL in it.
+    if slug.is_empty() || slug.chars().count() > crate::slug::MAX || slug.contains('\0') {
         return Ok(None);
     }
     let found = published(kind)
@@ -344,8 +493,26 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
         .get()
         .await?;
 
-    // MySQL and MariaDB find `Summer-Sale` and `summér-sale` under `summer-sale`.
-    Ok(found
-        .into_iter()
-        .find(|entry| entry.public_slug.as_deref() == Some(slug)))
+    Ok(found.into_iter().next())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dates_an_entry_carries_run_from_the_year_1000_to_the_end_of_9999() {
+        let moment = |text: &str| text.parse::<Timestamp>().unwrap();
+
+        assert_eq!(earliest(), moment("1000-01-01T00:00:00Z"));
+        assert_eq!(latest(), moment("9999-12-30T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_public_slug_goes_with_being_published() {
+        assert_eq!(public_slug(Status::Publish, "hello").as_deref(), Some("hello"));
+        for status in [Status::Draft, Status::Pending, Status::Trash, Status::Unknown] {
+            assert_eq!(public_slug(status, "hello"), None, "{status:?}");
+        }
+    }
 }

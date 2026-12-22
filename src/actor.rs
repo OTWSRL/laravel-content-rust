@@ -56,6 +56,7 @@ impl Actor {
             others: self.access.can(names.edit_others).await?,
             published: self.access.can(names.edit_published).await?,
             publish: self.access.can(names.publish).await?,
+            bin: self.access.can(names.delete_others).await?,
         })
     }
 
@@ -138,10 +139,12 @@ const ATTEMPTS: u32 = 3;
 /// Runs a change in a transaction of its own, and runs it again from the start when the
 /// database ends it to break a deadlock.
 ///
-/// A change holds the rows of the entries it changes and no others, but two that publish under
-/// one slug at the same moment, or tick the same entries, can still each wait for what the
-/// other has. The database then ends one of them, having undone it whole. Tried again, it reads
-/// everything that decides it again: the entry, who is asking, the slugs that are taken.
+/// This is the second line, and nothing leans on it. A change asks for the rows it holds in the
+/// order of their keys, so two changes over the same entries never each wait for a row the
+/// other has. What is left is what the database's own index does when several changes publish
+/// under one slug in the same moment, on MySQL and MariaDB. The database then ends one of them,
+/// having undone it whole. Tried again, it reads everything that decides it again: the entry,
+/// who is asking, the slugs that are taken.
 pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,

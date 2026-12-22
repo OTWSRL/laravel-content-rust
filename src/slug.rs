@@ -11,8 +11,10 @@
 //! for each candidate, and a hundred posts called "Hello" would cost the next one a hundred
 //! queries.
 
-use laravel::db::Builder;
+use laravel::db::{self, Builder};
 use spatie_sluggable::{Generation, Rules};
+
+use crate::entry::Entry;
 
 /// The longest slug, in characters. The column holds as many.
 pub(crate) const MAX: usize = 200;
@@ -20,8 +22,8 @@ pub(crate) const MAX: usize = 200;
 /// The room kept at the end of a slug for what makes it unique: a hyphen and a number.
 const ROOM: usize = 14;
 
-/// How many numbered slugs are tried for one that is free: `hello`, `hello-2` … `hello-21`.
-const TRIED: u64 = 20;
+/// How many slugs are tried for one that is free: `hello`, then `hello-2` … `hello-21`.
+pub(crate) const TRIED: usize = 21;
 
 /// `text` held to a slug's characters: lowercase letters, digits, and single hyphens between
 /// them. Anything else is a break between words. Nothing is cut: see [`cut`].
@@ -48,8 +50,9 @@ pub(crate) fn cut(slug: &str) -> String {
     slug[..end].trim_end_matches('-').to_owned()
 }
 
-/// Whether `slug` is one this package stores: lowercase letters, digits and hyphens, of a slug's
+/// Whether `slug` is one this package makes: lowercase letters, digits and hyphens, of a slug's
 /// length.
+#[cfg(test)]
 pub(crate) fn is_plain(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= MAX
@@ -90,22 +93,83 @@ pub(crate) async fn made_from(text: &str, fallback: &str, others: Builder) -> la
 
 /// The slugs tried for `base`, in the order they are taken: the slug itself, then with a number
 /// from 2, as WordPress counts.
-pub(crate) fn candidates(base: &str) -> Vec<String> {
-    std::iter::once(base.to_owned())
-        .chain((2..=TRIED + 1).map(|number| format!("{base}-{number}")))
-        .collect()
+pub(crate) fn candidates(base: &str) -> [String; TRIED] {
+    std::array::from_fn(|tried| match tried {
+        0 => base.to_owned(),
+        tried => format!("{base}-{}", tried + 1),
+    })
+}
+
+/// Which of `candidates` one of the entries `others` has as its public slug, as the place each
+/// has among them.
+///
+/// The database says which, comparing each candidate with the stored slugs its own way, which
+/// is the way its unique index will hold them apart. MySQL and MariaDB hold `Hello`, `héllo`
+/// and `hello` for one slug, PostgreSQL and SQLite for three, and a comparison made here in
+/// Rust was once neither: a slug stored as `accént` passed for free against `accent`, the index
+/// refused the save, and the person was told to save again for as long as they cared to (review
+/// f2, F7). One query, however many entries share a slug.
+///
+/// A stored slug the database matched to no candidate is answered as every candidate taken:
+/// nothing is then called free on a guess.
+pub(crate) async fn taken(others: Builder, candidates: [String; TRIED]) -> laravel::Result<[bool; TRIED]> {
+    let found = others.filter(Entry::public_slug.is_in(candidates.clone()));
+    let [
+        c0,
+        c1,
+        c2,
+        c3,
+        c4,
+        c5,
+        c6,
+        c7,
+        c8,
+        c9,
+        c10,
+        c11,
+        c12,
+        c13,
+        c14,
+        c15,
+        c16,
+        c17,
+        c18,
+        c19,
+        c20,
+    ] = candidates;
+    let places: Vec<i64> = found
+        .select([db::raw!(
+            "case when public_slug = {c0} then 0 when public_slug = {c1} then 1 when public_slug = {c2} then 2 \
+             when public_slug = {c3} then 3 when public_slug = {c4} then 4 when public_slug = {c5} then 5 \
+             when public_slug = {c6} then 6 when public_slug = {c7} then 7 when public_slug = {c8} then 8 \
+             when public_slug = {c9} then 9 when public_slug = {c10} then 10 when public_slug = {c11} then 11 \
+             when public_slug = {c12} then 12 when public_slug = {c13} then 13 when public_slug = {c14} then 14 \
+             when public_slug = {c15} then 15 when public_slug = {c16} then 16 when public_slug = {c17} then 17 \
+             when public_slug = {c18} then 18 when public_slug = {c19} then 19 when public_slug = {c20} then 20 \
+             else -1 end"
+        )
+        .alias("place")])
+        .get()
+        .await?;
+    let mut taken = [false; TRIED];
+    for place in places {
+        match usize::try_from(place).ok().and_then(|place| taken.get_mut(place)) {
+            Some(taken) => *taken = true,
+            None => return Ok([true; TRIED]),
+        }
+    }
+
+    Ok(taken)
 }
 
 /// The first of `base`'s candidates that isn't `taken`. When every one is, `last_resort` is
 /// added to the slug instead: something no other entry has.
-///
-/// Capitals are not told apart: MySQL and MariaDB hold a slug that something else stored as
-/// `Hello` against `hello`, and their unique index would refuse the second.
-pub(crate) fn first_free(base: &str, taken: &[String], last_resort: &str) -> String {
+pub(crate) fn first_free(base: &str, taken: &[bool; TRIED], last_resort: &str) -> String {
     candidates(base)
         .into_iter()
-        .find(|candidate| !taken.iter().any(|slug| slug.eq_ignore_ascii_case(candidate)))
-        .unwrap_or_else(|| format!("{base}-{last_resort}"))
+        .zip(taken)
+        .find(|(_, taken)| !**taken)
+        .map_or_else(|| format!("{base}-{last_resort}"), |(candidate, _)| candidate)
 }
 
 #[cfg(test)]
@@ -143,7 +207,7 @@ mod tests {
 
         assert_eq!(long.len(), MAX - ROOM);
         assert!(candidates(&long).iter().all(|candidate| candidate.len() <= MAX));
-        assert!(first_free(&long, &candidates(&long), "zzzzzzzzzzzzz").len() <= MAX);
+        assert!(first_free(&long, &[true; TRIED], "zzzzzzzzzzzzz").len() <= MAX);
         // Cut at a break between words, it doesn't end in a hyphen.
         let at_a_break = cut(&plain(&format!("{} b", "a".repeat(MAX - ROOM - 1))));
         assert_eq!(at_a_break, "a".repeat(MAX - ROOM - 1));
@@ -174,22 +238,28 @@ mod tests {
 
     #[test]
     fn the_first_free_slug_is_taken() {
-        let taken = |slugs: &[&str]| slugs.iter().map(|slug| (*slug).to_owned()).collect::<Vec<_>>();
+        // Which of the candidates are taken, by their places: 0 is the slug itself, 1 is `-2`.
+        let taken = |places: &[usize]| std::array::from_fn::<bool, TRIED, _>(|place| places.contains(&place));
 
-        assert_eq!(first_free("hello", &[], "x"), "hello");
-        assert_eq!(first_free("hello", &taken(&["hello"]), "x"), "hello-2");
-        assert_eq!(
-            first_free("hello", &taken(&["hello", "hello-2", "hello-3"]), "x"),
-            "hello-4"
-        );
-        // A gap is filled, and another entry's slug that only starts the same is no obstacle.
-        assert_eq!(first_free("hello", &taken(&["hello", "hello-3"]), "x"), "hello-2");
-        assert_eq!(first_free("hello", &taken(&["hello-world", "hello-2"]), "x"), "hello");
-        // A slug that a database holds in capitals is taken all the same.
-        assert_eq!(first_free("hello", &taken(&["Hello", "HELLO-2"]), "x"), "hello-3");
+        assert_eq!(first_free("hello", &taken(&[]), "x"), "hello");
+        assert_eq!(first_free("hello", &taken(&[0]), "x"), "hello-2");
+        assert_eq!(first_free("hello", &taken(&[0, 1, 2]), "x"), "hello-4");
+        // A gap is filled.
+        assert_eq!(first_free("hello", &taken(&[0, 2]), "x"), "hello-2");
+        assert_eq!(first_free("hello", &taken(&[1]), "x"), "hello");
         // With every numbered slug taken, the last resort is used: no further query is made.
-        assert_eq!(first_free("hello", &candidates("hello"), "k3x9"), "hello-k3x9");
+        assert_eq!(first_free("hello", &[true; TRIED], "k3x9"), "hello-k3x9");
+        assert_eq!(
+            first_free(
+                "hello",
+                &taken(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]),
+                "x"
+            ),
+            "hello-21"
+        );
         assert_eq!(candidates("hello").len(), 21);
+        assert_eq!(candidates("hello")[0], "hello");
+        assert_eq!(candidates("hello")[1], "hello-2");
         assert_eq!(candidates("hello").last().map(String::as_str), Some("hello-21"));
     }
 }

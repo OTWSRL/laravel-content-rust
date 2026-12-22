@@ -324,11 +324,17 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 ///
 /// The admin's own two let the request in. Before it hands a save on, the admin reads the form
 /// as `find` and `fields` give it: the entry and its author's name, and for a page the tree of
-/// pages. The change then reads, inside its transaction: the entry, held (a bulk action: the
-/// ticked entries, held); the account and what it holds now, two; the slugs that are taken,
-/// when the entry is to be public under a slug it doesn't have yet; and writes. A bulk action
-/// writes once for each status among the entries it sends to the Trash, three at most, and
-/// once to restore or to delete, and is followed by the counts the list is sent back with.
+/// pages. A save looks at that same reading of the entry, and asks nothing more, to see that
+/// the entry is the person's to save before it holds it. The change then reads, inside its
+/// transaction: the entry, held; the account and what it holds now, two; the slugs that are
+/// taken, when the entry is to be public under a slug it doesn't have yet; and writes.
+///
+/// A bulk action reads the ticked entries twice: once with nothing held, to find the ones that
+/// are the person's to act on, and once more to hold those. That first reading is the one query
+/// each bulk action has more than it had before the second review (F1): it is what keeps
+/// anyone from holding a row by ticking it. It then writes once for each status among the
+/// entries it sends to the Trash, three at most, and once to restore or to delete, and is
+/// followed by the counts the list is sent back with.
 ///
 /// MySQL can't hand back the row it inserted, so the framework reads it: one more for an add.
 /// MariaDB can, as PostgreSQL and SQLite do.
@@ -349,18 +355,18 @@ fn changes() -> [(&'static str, usize); 16] {
         ("add a page under another", 6 + read_back),
         // The tree of pages, read again once the page is held, and held by nothing.
         ("move a page", 11),
-        ("trash three posts", 9),
+        ("trash three posts", 10),
         // Restored, every entry is a draft: one statement.
-        ("restore three posts", 7),
-        ("trash every post of the round", 9),
-        ("delete every post of the round", 7),
+        ("restore three posts", 8),
+        ("trash every post of the round", 10),
+        ("delete every post of the round", 8),
         // One status among the ticked: one statement.
-        ("trash a page", 7),
+        ("trash a page", 8),
         // The children of the deleted page are read, and given to its parent: two more than
         // for a post.
-        ("delete a page that has a child", 9),
-        ("trash a page that has no child", 7),
+        ("delete a page that has a child", 10),
+        ("trash a page that has no child", 8),
         // The children are asked for, and there are none to write.
-        ("delete a page that has no child", 8),
+        ("delete a page that has no child", 9),
     ]
 }

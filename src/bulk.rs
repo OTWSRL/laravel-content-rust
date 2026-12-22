@@ -1,24 +1,27 @@
 //! The bulk actions of the Posts and Pages lists: Move to Trash, Restore, Delete Permanently.
 //!
 //! The ids come from the browser, and the list they were ticked in may be an old one. So each
-//! entry is read again inside the transaction, held, and asked the same rule the edit screen
-//! asks, by its status and its author as they are then.
+//! entry is read twice. First with nothing held, to find the entries that are the person's to
+//! act on: only those are then held, so nobody holds a row by ticking it. Then again inside the
+//! transaction, held, and asked the same rule the edit screen asks, by its status and its author
+//! as they are then and by what the person holds then.
 //!
 //! Each statement that then writes names the entries by their keys alone. They are held, so
 //! they are what they were read as.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use laravel::db;
+use laravel::db::{self, Builder};
 use laravel::model::update;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Notice};
 
-use crate::actor::{self, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE, of_kind};
+use crate::actor::{self, Actor, Entered};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind};
 use crate::form::entry_id;
-use crate::rules::Standing;
+use crate::rules::{Deleting, Standing};
+use crate::when::Zone;
 
 /// The key of "Move to Trash".
 pub(crate) const TRASH: &str = "trash";
@@ -57,26 +60,131 @@ impl Act {
     }
 }
 
-/// One ticked entry, as the transaction holds it.
+/// One ticked entry, or a child of one, as it is read: first with nothing held, to see whose it
+/// is, and then again, held.
 #[derive(db::FromRow)]
 struct Held {
     id: i64,
-    status: String,
-    trashed_status: Option<String>,
-    author_id: i64,
-    published_at: Timestamp,
-    parent_id: Option<i64>,
+    status: Loose<String>,
+    trashed_status: Loose<Option<String>>,
+    author_id: Loose<i64>,
+    published_at: Loose<Option<Timestamp>>,
+    created_at: Loose<Option<Timestamp>>,
+    parent_id: Loose<Option<i64>>,
+    known: Loose<bool>,
 }
 
 impl Held {
     fn standing(&self) -> Standing {
         Standing::read(
-            self.author_id,
-            &self.status,
-            self.trashed_status.as_deref(),
-            self.published_at,
+            self.author_id.0,
+            &self.status.0,
+            self.trashed_status.0.as_deref(),
+            self.published_at.0,
+            self.known.0,
         )
     }
+}
+
+/// The ticked entries and the children of ticked pages, of `kind`, among the entries `ids`.
+/// `held` says whether the rows are to be held: then they are asked for in the order of their
+/// keys.
+fn ticked(kind: Kind, ids: Vec<i64>, children_of: Vec<i64>, held: bool) -> Builder {
+    let wanted = if children_of.is_empty() {
+        Entry::id.is_in(ids)
+    } else {
+        Entry::id.is_in(ids) | Entry::parent_id.is_in(children_of)
+    };
+    let rows = db::table(TABLE)
+        .filter(of_kind(kind) & wanted)
+        .select([
+            "id",
+            "status",
+            "trashed_status",
+            "author_id",
+            "published_at",
+            "created_at",
+            "parent_id",
+        ])
+        .add_select([known_as()]);
+
+    if held {
+        // In the order of their keys, on every database. Two actions over the same entries then
+        // ask for them in one order, and neither ever waits for a row while it has one the other
+        // waits for. PostgreSQL holds rows in the order the read returns them, which without this
+        // is the order they lie in the table, and that changes as they are written (review f2,
+        // F1: bulk actions over the same posts ended each other). MySQL and MariaDB read them by
+        // their key either way.
+        rows.order_by(Entry::id.asc()).lock_for_update()
+    } else {
+        rows
+    }
+}
+
+/// The rows a bulk action will hold: the ticked entries that are the person's to act on, and,
+/// when pages are to be deleted, the child pages that will be given a new parent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Hold {
+    /// The ticked entries the person is shown and may delete, by their keys.
+    theirs: BTreeSet<i64>,
+    /// The children of the pages among them that the action would delete.
+    children: BTreeSet<i64>,
+}
+
+impl Hold {
+    fn all(&self) -> Vec<i64> {
+        self.theirs.union(&self.children).copied().collect()
+    }
+}
+
+/// Which of the ticked entries `ids` the person may act on, asked before any row is held.
+///
+/// A locking read holds every row it finds. Asked for all the ticked ids, it would hold, for as
+/// long as the action takes to find out that they aren't the person's, the rows of whoever's
+/// entries the lowest role cares to tick: twenty such requests at a time kept an editor's own
+/// actions and a visitor's page waiting for seconds (review f2, F1). So the entries are read
+/// first with nothing held, by what the person held when the request arrived, and only those
+/// that are theirs to act on are then held, and asked again.
+///
+/// One entry the person is shown and may not delete refuses the whole request here, before
+/// anything is held.
+async fn theirs_to_hold(kind: Kind, act: Act, asking: &Deleting, ids: &[i64]) -> laravel::Result<Hold> {
+    let with_children = act == Act::Delete && kind == Kind::Page;
+    let children_of = if with_children { ids.to_vec() } else { Vec::new() };
+    let rows: Vec<Held> = ticked(kind, ids.to_vec(), children_of, false).get().await?;
+    let now = laravel::now().timestamp();
+    let asked: BTreeSet<i64> = ids.iter().copied().collect();
+    let mut hold = Hold::default();
+    let mut doomed = BTreeSet::new();
+    for row in rows.iter().filter(|row| asked.contains(&row.id)) {
+        let standing = row.standing();
+        if !asking.sees(&standing, now) {
+            continue;
+        }
+        if !asking.may_delete(&standing) {
+            laravel::abort!(403);
+        }
+        hold.theirs.insert(row.id);
+        if with_children && act.takes(&standing) {
+            doomed.insert(row.id);
+        }
+    }
+    hold.children = rows
+        .iter()
+        .filter(|row| !hold.theirs.contains(&row.id))
+        .filter(|row| row.parent_id.0.is_some_and(|parent| doomed.contains(&parent)))
+        .map(|row| row.id)
+        .collect();
+
+    Ok(hold)
+}
+
+/// The child pages a deleted page had, and the page they went to.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Moved {
+    /// Their new parent: `None` for the top.
+    to: Option<i64>,
+    pages: Vec<i64>,
 }
 
 /// What a bulk action did.
@@ -87,8 +195,8 @@ struct Done {
     changed: Vec<i64>,
     /// How many of the ticked entries were not in the state the action is for.
     left: usize,
-    /// How many child pages each deleted page had, which now have its parent.
-    children: BTreeMap<i64, usize>,
+    /// The child pages of each deleted page, which now have its parent.
+    children: BTreeMap<i64, Moved>,
 }
 
 /// A child page of a page that is being deleted.
@@ -119,27 +227,30 @@ fn heir(page: i64, parents: &BTreeMap<i64, Option<i64>>) -> Option<i64> {
 }
 
 /// Gives the children of the pages that are being deleted to those pages' own parents, and
-/// returns how many children each page had. `parents` holds the parent of each such page.
+/// returns the children each page had. `parents` holds the parent of each such page.
 ///
 /// It writes once for each page that takes children, which for pages deleted from one place in
-/// the tree is once. A page put under one of these in the same moment keeps a parent that is
-/// gone, and is read from then on as a top page.
-async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> laravel::Result<BTreeMap<i64, usize>> {
+/// the tree is once. The children that were there when the action began are held with the
+/// pages themselves. A page put under one of these since is written here without having been
+/// held; one put there in the moment after keeps a parent that is gone, and is read from then on
+/// as a top page.
+async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> laravel::Result<BTreeMap<i64, Moved>> {
     let deleted: Vec<i64> = parents.keys().copied().collect();
     let children: Vec<Child> = db::table(TABLE)
         .filter(of_kind(kind) & Entry::parent_id.is_in(deleted))
         .select(["id", "parent_id"])
+        .order_by(Entry::id.asc())
         .get()
         .await?;
-    let mut had: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut had: BTreeMap<i64, Moved> = BTreeMap::new();
     let mut taken_by: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
     // A child that is itself being deleted goes nowhere.
     for child in children.iter().filter(|child| !parents.contains_key(&child.id)) {
-        *had.entry(child.parent_id).or_default() += 1;
-        taken_by
-            .entry(heir(child.parent_id, parents))
-            .or_default()
-            .push(child.id);
+        let to = heir(child.parent_id, parents);
+        let moved = had.entry(child.parent_id).or_default();
+        moved.to = to;
+        moved.pages.push(child.id);
+        taken_by.entry(to).or_default().push(child.id);
     }
     for (parent, children) in taken_by {
         let children = Entry::query().filter(Entry::id.is_in(children));
@@ -149,24 +260,39 @@ async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> l
     Ok(had)
 }
 
-/// Runs `act` on the entries `ids`, inside a transaction.
+/// `read` when it is a date an entry carries, and `now` in the place of one that isn't.
+fn date_or(read: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    read.filter(|date| (earliest()..=latest()).contains(date))
+        .unwrap_or(now)
+}
+
+/// Moves to the Trash a row this version doesn't know, and writes again what the rules could not
+/// read of it: its dates, each kept when it is a date an entry carries and set to now when it
+/// isn't. It is in the Trash as the draft it was read as.
+async fn trash_unknown(entry: &Held, now: Timestamp) -> laravel::Result<()> {
+    let date = date_or(entry.published_at.0, now);
+    let row = Entry::query().filter(Entry::id.eq(entry.id));
+    update!(row {
+        status: Status::Trash,
+        trashed_status: Status::Draft,
+        public_slug: None::<String>,
+        author_id: entry.author_id.0,
+        published_at: date,
+        month: Zone::of_application().month(date),
+        created_at: date_or(entry.created_at.0, now),
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// Runs `act` inside a transaction, on the entries `hold` names.
 ///
-/// The ticked entries' own rows are the rows it holds. A page's children are written when it is
-/// deleted, and held by nothing before that.
-async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Vec<i64>) -> laravel::Result<Done> {
-    let held: Vec<Held> = db::table(TABLE)
-        .filter(of_kind(kind) & Entry::id.is_in(ids))
-        .select([
-            "id",
-            "status",
-            "trashed_status",
-            "author_id",
-            "published_at",
-            "parent_id",
-        ])
-        .lock_for_update()
-        .get()
-        .await?;
+/// The rows it holds are the ticked entries that were the person's to act on when the request
+/// arrived, and the children then under the pages it deletes. Each ticked entry is asked the
+/// rule again here, held, by what the person holds now.
+async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, hold: &Hold) -> laravel::Result<Done> {
+    let held: Vec<Held> = ticked(kind, hold.all(), Vec::new(), true).get().await?;
     // Who is asking, read again now that the entries are held.
     let actor = actor::now::<U>(entered).await?;
     let deleting = actor.deleting(kind).await?;
@@ -177,8 +303,9 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
     };
     // The entries the action is for, by the status each has: what the Trash remembers of it.
     let mut theirs: BTreeMap<Status, Vec<i64>> = BTreeMap::new();
+    let mut unknown: Vec<&Held> = Vec::new();
     let mut parents: BTreeMap<i64, Option<i64>> = BTreeMap::new();
-    for entry in held {
+    for entry in held.iter().filter(|entry| hold.theirs.contains(&entry.id)) {
         let standing = entry.standing();
         // What the person isn't shown is, to them, not there.
         if !deleting.sees(&standing, now) {
@@ -192,8 +319,12 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
             done.left += 1;
             continue;
         }
-        theirs.entry(standing.status).or_default().push(entry.id);
-        parents.insert(entry.id, entry.parent_id);
+        if standing.is_odd() {
+            unknown.push(entry);
+        } else {
+            theirs.entry(standing.status).or_default().push(entry.id);
+        }
+        parents.insert(entry.id, entry.parent_id.0);
     }
     let all: Vec<i64> = parents.keys().copied().collect();
     if all.is_empty() {
@@ -212,6 +343,10 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
                     public_slug: None::<String>,
                 })
                 .await?;
+            }
+            // A row this version doesn't know takes a statement of its own.
+            for entry in unknown {
+                trash_unknown(entry, now).await?;
             }
         }
         // Restoring gives a draft, whatever the entry was, as WordPress does: so restoring is
@@ -234,6 +369,24 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, ids: Ve
     done.changed = all;
 
     Ok(done)
+}
+
+/// How many child pages one line of the log names: a line stays short however many there were.
+const NAMED: usize = 100;
+
+/// The lines that name the child pages a deleted page had, as `(their new parent, their keys)`:
+/// every child is named, a hundred to a line.
+fn moved_lines(moved: &Moved) -> Vec<(String, String)> {
+    let parent = moved.to.map_or_else(|| "none".to_owned(), |parent| parent.to_string());
+
+    moved
+        .pages
+        .chunks(NAMED)
+        .map(|pages| {
+            let pages: Vec<String> = pages.iter().map(i64::to_string).collect();
+            (parent.clone(), pages.join(","))
+        })
+        .collect()
 }
 
 /// What the person is told, in WordPress's words, from what was changed.
@@ -276,22 +429,39 @@ pub(crate) async fn run<U: AdminUser>(
     // An id that is no entry's key names nothing, and one ticked twice is one entry.
     let ids: BTreeSet<i64> = ids.iter().filter_map(|id| entry_id(id)).collect();
     let entered = actor::entered::<U>(request).await?;
+    // What the person held when the request arrived: it decides which rows are held at all.
+    let asking = Actor::of(request)?.deleting(kind).await?;
 
     let done = actor::to_the_end(async move {
         let ids: Vec<i64> = ids.into_iter().collect();
-        let done = actor::change(async |_| run_held::<U>(kind, act, &entered, ids.clone()).await).await?;
+        // Outside the transaction, so that what the transaction reads of the person and of the
+        // entries is read after it holds them, on every database.
+        let hold = theirs_to_hold(kind, act, &asking, &ids).await?;
+        if hold.theirs.is_empty() {
+            return Ok(Done::default());
+        }
+        let done = actor::change(async |_| run_held::<U>(kind, act, &entered, &hold).await).await?;
         // Said once the change is kept, and by the task that made it. A deleted page's line
-        // says how many child pages went to its parent.
+        // says how many child pages went to its parent, and the lines after it name them.
         for entry in &done.changed {
-            let children = done.children.get(entry).copied().unwrap_or_default();
+            let children = done.children.get(entry);
             tracing::info!(
                 actor = %done.actor,
                 entry = %entry,
                 kind = kind.name(),
                 action = ?act,
-                children = %children,
+                children = %children.map_or(0, |moved| moved.pages.len()),
                 "Content: an entry was moved to the Trash, restored or deleted"
             );
+            for (parent, pages) in children.into_iter().flat_map(moved_lines) {
+                tracing::info!(
+                    actor = %done.actor,
+                    entry = %entry,
+                    parent = %parent,
+                    children = %pages,
+                    "Content: a deleted page's child pages were given its parent"
+                );
+            }
         }
 
         Ok(done)
@@ -330,7 +500,7 @@ mod tests {
 
     #[test]
     fn restoring_and_deleting_are_for_what_is_in_the_trash() {
-        let entry = |status| Standing::of(1, status, None, Timestamp::from_second(1).unwrap());
+        let entry = |status| Standing::of(1, status, None, Timestamp::from_second(1).ok(), true);
 
         for outside in [Status::Draft, Status::Pending, Status::Publish] {
             assert!(Act::Trash.takes(&entry(outside)), "{outside:?}");
@@ -356,6 +526,46 @@ mod tests {
         // A loop among the deleted pages ends the walk.
         assert_eq!(heir(2, &parents(&[(2, Some(3)), (3, Some(2))])), None);
         assert_eq!(heir(2, &parents(&[(2, Some(2))])), None);
+    }
+
+    #[test]
+    fn every_child_page_that_was_moved_is_named_a_hundred_to_a_line() {
+        let moved = |to, pages: std::ops::RangeInclusive<i64>| Moved {
+            to,
+            pages: pages.collect(),
+        };
+
+        assert!(moved_lines(&Moved::default()).is_empty());
+        assert_eq!(
+            moved_lines(&moved(Some(7), 1..=3)),
+            [("7".to_owned(), "1,2,3".to_owned())]
+        );
+        assert_eq!(moved_lines(&moved(None, 4..=4)), [("none".to_owned(), "4".to_owned())]);
+        let many = moved_lines(&moved(None, 1..=250));
+        assert_eq!(many.len(), 3);
+        let named: Vec<i64> = many
+            .iter()
+            .flat_map(|(_, pages)| pages.split(','))
+            .map(|page| page.parse().unwrap())
+            .collect();
+        assert_eq!(named, (1..=250).collect::<Vec<i64>>());
+        // The longest line names a hundred keys of nineteen digits.
+        let longest = moved_lines(&moved(None, i64::MAX - 99..=i64::MAX));
+        assert_eq!(longest.len(), 1);
+        assert!(longest[0].1.len() < 2_000, "{}", longest[0].1.len());
+    }
+
+    #[test]
+    fn a_date_that_cannot_be_read_is_written_as_now() {
+        let at = |seconds: i64| Timestamp::from_second(seconds).unwrap();
+        let now = at(1_800_000_000);
+
+        assert_eq!(date_or(Some(at(1_700_000_000)), now), at(1_700_000_000));
+        assert_eq!(date_or(None, now), now);
+        assert_eq!(date_or(Some(earliest()), now), earliest());
+        assert_eq!(date_or(Some(latest()), now), latest());
+        assert_eq!(date_or(Some(at(earliest().as_second() - 1)), now), now);
+        assert_eq!(date_or(Some(at(latest().as_second() + 1)), now), now);
     }
 
     #[test]

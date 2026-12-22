@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use laravel::db::{self, Condition};
+use laravel::db::{self, Builder, Condition};
 use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
@@ -16,8 +16,8 @@ use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, show
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Entered};
-use crate::entry::{Entry, Kind, Status, TABLE, of_kind, shown_to};
-use crate::rules::{Editing, Standing, date_after_save};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind, public_slug, shown_to};
+use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
 
@@ -53,20 +53,105 @@ fn one_entry(kind: Kind, id: i64) -> Condition {
     Entry::id.eq(id) & of_kind(kind)
 }
 
-/// The entry `id` of `kind`, for the person `me`, read once for a request however many parts of
-/// a form ask. It is what the form is drawn from. A save reads the entry again, behind its lock.
+/// An entry as a form reads it. Each column is read loosely: a row that something else wrote,
+/// with a date that can't be read or, on SQLite, a value of another kind, is an error on no
+/// screen. It is a row this version doesn't know (`known` says so), and its form opens for
+/// whoever may edit other people's entries, to be saved as one this version does.
+#[derive(db::FromRow)]
+struct Stored {
+    id: i64,
+    title: Loose<String>,
+    slug: Loose<String>,
+    public_slug: Loose<Option<String>>,
+    body: Loose<String>,
+    excerpt: Loose<String>,
+    status: Loose<String>,
+    trashed_status: Loose<Option<String>>,
+    author_id: Loose<i64>,
+    parent_id: Loose<Option<i64>>,
+    menu_order: Loose<i32>,
+    published_at: Loose<Option<Timestamp>>,
+    created_at: Loose<Option<Timestamp>>,
+    known: Loose<bool>,
+}
+
+impl Stored {
+    fn standing(&self) -> Standing {
+        Standing::read(
+            self.author_id.0,
+            &self.status.0,
+            self.trashed_status.0.as_deref(),
+            self.published_at.0,
+            self.known.0,
+        )
+    }
+
+    /// The entry's date, when it has one an entry carries.
+    fn date(&self) -> Option<Timestamp> {
+        dated(self.published_at.0)
+    }
+}
+
+/// `read` when it is a date an entry carries.
+fn dated(read: Option<Timestamp>) -> Option<Timestamp> {
+    read.filter(|date| (earliest()..=latest()).contains(date))
+}
+
+/// The entry `id` of `kind`, as a form reads it.
+fn stored(kind: Kind, id: i64) -> Builder {
+    db::table(TABLE)
+        .filter(one_entry(kind, id))
+        .select([
+            "id",
+            "title",
+            "slug",
+            "public_slug",
+            "body",
+            "excerpt",
+            "status",
+            "trashed_status",
+            "author_id",
+            "parent_id",
+            "menu_order",
+            "published_at",
+            "created_at",
+        ])
+        .add_select([known_as()])
+}
+
+/// The entry `id` of `kind`, for someone with `sight`, read once for a request however many
+/// parts of a form ask. It is what the form is drawn from, and what a save looks at before it
+/// holds anything. A save reads the entry again, behind its lock.
 ///
 /// An entry the person isn't shown is not read at all: the database is asked for it with the
 /// rule that hides it, so a hidden entry costs the time a missing one costs, however long its
-/// body is. [`find`] asks the rule again of the entry in hand.
+/// body is. [`open_to`] asks the rule again of the entry in hand.
 #[laravel::once]
-async fn loaded(kind: Kind, id: i64, me: i64, others: bool) -> laravel::Result<Option<Arc<Entry>>> {
-    let mut entry = Entry::query().filter(one_entry(kind, id));
-    if let Some(theirs) = shown_to(me, others, laravel::now().timestamp()) {
+async fn loaded(kind: Kind, id: i64, sight: Sight) -> laravel::Result<Option<Arc<Stored>>> {
+    let mut entry = stored(kind, id);
+    if let Some(theirs) = shown_to(sight, laravel::now().timestamp()) {
         entry = entry.filter(theirs);
     }
+    let found: Vec<Stored> = entry.get().await?;
 
-    Ok(entry.first().await?.map(Arc::new))
+    Ok(found.into_iter().next().map(Arc::new))
+}
+
+/// Whether an entry that stands as `standing` has an edit screen for `editing`, and may be saved
+/// through it: the one answer for the screen, for a save before it holds the entry, and for the
+/// save once it does.
+///
+/// An entry the person isn't shown answers as one that isn't there. One they are shown and may
+/// not edit is refused. One in the Trash has no edit screen: it is restored first.
+fn open_to(editing: &Editing, standing: &Standing, now: Timestamp) -> laravel::Result<bool> {
+    if !editing.sees(standing, now) {
+        return Ok(false);
+    }
+    if !editing.may_edit(standing) {
+        laravel::abort!(403);
+    }
+
+    Ok(!standing.in_trash())
 }
 
 /// One page of the tree of pages: what the parent picker and its check need of each, and
@@ -74,21 +159,23 @@ async fn loaded(kind: Kind, id: i64, me: i64, others: bool) -> laravel::Result<O
 #[derive(db::FromRow)]
 struct Node {
     id: i64,
-    parent_id: Option<i64>,
-    title: String,
-    status: String,
-    trashed_status: Option<String>,
-    author_id: i64,
-    published_at: Timestamp,
+    parent_id: Loose<Option<i64>>,
+    title: Loose<String>,
+    status: Loose<String>,
+    trashed_status: Loose<Option<String>>,
+    author_id: Loose<i64>,
+    published_at: Loose<Option<Timestamp>>,
+    known: Loose<bool>,
 }
 
 impl Node {
     fn standing(&self) -> Standing {
         Standing::read(
-            self.author_id,
-            &self.status,
-            self.trashed_status.as_deref(),
-            self.published_at,
+            self.author_id.0,
+            &self.status.0,
+            self.trashed_status.0.as_deref(),
+            self.published_at.0,
+            self.known.0,
         )
     }
 }
@@ -121,7 +208,7 @@ impl Tree {
         let place = nodes.iter().enumerate().map(|(place, node)| (node.id, place)).collect();
         let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
         for node in &nodes {
-            if let Some(parent) = node.parent_id {
+            if let Some(parent) = node.parent_id.0 {
                 children.entry(parent).or_default().push(node.id);
             }
         }
@@ -142,6 +229,7 @@ impl Tree {
                 "author_id",
                 "published_at",
             ])
+            .add_select([known_as()])
             .order_by(Entry::id.asc())
             .get()
             .await?;
@@ -159,7 +247,7 @@ impl Tree {
     fn parent(&self, id: i64) -> Option<i64> {
         let node = self.nodes.get(*self.place.get(&id)?)?;
 
-        self.existing(node.parent_id)
+        self.existing(node.parent_id.0)
     }
 
     /// `id` and the pages above it, nearest first. The walk ends at a top page, at a page it
@@ -274,24 +362,52 @@ async fn tree_as_it_stands(kind: Kind) -> laravel::Result<Arc<Tree>> {
     Ok(Arc::new(Tree::read(kind).await?))
 }
 
-/// The parent picker's choices, by title.
-fn parent_options(tree: &Tree, editing: &Editing, now: Timestamp, moved: Option<i64>) -> Vec<(String, String)> {
-    let mut parents = tree.parents(editing, now, moved);
-    parents.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+/// What the picker says of a parent the person isn't shown.
+const HIDDEN_PARENT: &str = "(a page you are not shown)";
 
-    parents
-        .into_iter()
-        .map(|node| (node.id.to_string(), node.title.clone()))
-        .collect()
+/// The parent picker's choices, by title. `under` is the parent the page has now.
+///
+/// The page's own parent is always among them, so that its form can be saved as it is shown.
+/// A page can be under a parent that wouldn't be offered to it: one its author isn't shown (a
+/// deleted page's children go to its parent, whoever they belong to), one in the Trash, or one
+/// two moves at once left it too deep under. Such a parent is offered to that page alone, and
+/// one the person isn't shown is offered without its title.
+fn parent_options(
+    tree: &Tree,
+    editing: &Editing,
+    now: Timestamp,
+    moved: Option<i64>,
+    under: Option<i64>,
+) -> Vec<(String, String)> {
+    let mut parents = tree.parents(editing, now, moved);
+    parents.sort_by(|a, b| a.title.0.cmp(&b.title.0).then(a.id.cmp(&b.id)));
+    let mut options: Vec<(String, String)> = parents
+        .iter()
+        .map(|node| (node.id.to_string(), node.title.0.clone()))
+        .collect();
+    let kept = under
+        .filter(|under| !parents.iter().any(|node| node.id == *under))
+        .and_then(|under| tree.place.get(&under))
+        .and_then(|place| tree.nodes.get(*place));
+    if let Some(node) = kept {
+        let title = if editing.sees(&node.standing(), now) {
+            node.title.0.clone()
+        } else {
+            HIDDEN_PARENT.to_owned()
+        };
+        options.push((node.id.to_string(), title));
+    }
+
+    options
 }
 
 /// The parent a page's form shows: the page's parent, when that is a page that is there.
-async fn shown_parent(entry: &Entry) -> laravel::Result<Option<i64>> {
-    if entry.kind != Kind::Page {
+async fn shown_parent(kind: Kind, entry: &Stored) -> laravel::Result<Option<i64>> {
+    if kind != Kind::Page {
         return Ok(None);
     }
 
-    Ok(tree_as_it_stands(entry.kind).await?.existing(entry.parent_id))
+    Ok(tree_as_it_stands(kind).await?.existing(entry.parent_id.0))
 }
 
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
@@ -342,28 +458,34 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
 }
 
 /// What the form shows of an entry. `parent` is the parent it shows for a page.
-fn values_of(entry: &Entry, author: Option<&str>, zone: &Zone, parent: Option<i64>) -> Values {
+fn values_of(kind: Kind, entry: &Stored, author: Option<&str>, zone: &Zone, parent: Option<i64>) -> Values {
     let mut values = Values::from([
-        (TITLE.to_owned(), entry.title.clone()),
-        (SLUG.to_owned(), entry.slug.clone()),
-        (BODY.to_owned(), entry.body.clone()),
-        (EXCERPT.to_owned(), entry.excerpt.clone()),
-        // As the rules read it: a status this version doesn't know is shown as a draft.
+        (TITLE.to_owned(), entry.title.0.clone()),
+        (SLUG.to_owned(), entry.slug.0.clone()),
+        (BODY.to_owned(), entry.body.0.clone()),
+        (EXCERPT.to_owned(), entry.excerpt.0.clone()),
+        // As the rules read it: a row this version doesn't know is shown as a draft.
         (STATUS.to_owned(), entry.standing().status.name().to_owned()),
-        (DATE.to_owned(), zone.typed(entry.published_at)),
+        // A date that can't be read is shown as none: saved so, the entry is dated now.
+        (
+            DATE.to_owned(),
+            entry.date().map(|date| zone.typed(date)).unwrap_or_default(),
+        ),
         (AUTHOR.to_owned(), author.unwrap_or(NO_AUTHOR).to_owned()),
     ]);
-    if entry.kind == Kind::Page {
+    if kind == Kind::Page {
         let parent = parent.map(|id| id.to_string()).unwrap_or_default();
         values.insert(PARENT.to_owned(), parent);
-        values.insert(ORDER.to_owned(), entry.menu_order.to_string());
+        values.insert(ORDER.to_owned(), entry.menu_order.0.to_string());
     }
 
     values
 }
 
-async fn author_of<U: AdminUser>(entry: &Entry) -> laravel::Result<Option<String>> {
-    Ok(actor::names::<U>(&[entry.author_id]).await?.remove(&entry.author_id))
+async fn author_of<U: AdminUser>(entry: &Stored) -> laravel::Result<Option<String>> {
+    Ok(actor::names::<U>(&[entry.author_id.0])
+        .await?
+        .remove(&entry.author_id.0))
 }
 
 /// The fields of the add screen (`id` is `None`) or of an entry's edit screen.
@@ -374,7 +496,7 @@ pub(crate) async fn fields<U: AdminUser>(
 ) -> laravel::Result<Vec<Field>> {
     let editing = Actor::of(request)?.editing(kind).await?;
     let entry = match id.and_then(entry_id) {
-        Some(id) => loaded(kind, id, editing.me, editing.others).await?,
+        Some(id) => loaded(kind, id, editing.sight()).await?,
         None => None,
     };
     let parents = if kind == Kind::Page {
@@ -384,6 +506,7 @@ pub(crate) async fn fields<U: AdminUser>(
             &editing,
             laravel::now().timestamp(),
             entry.as_ref().map(|entry| entry.id),
+            entry.as_ref().and_then(|entry| tree.existing(entry.parent_id.0)),
         )
     } else {
         Vec::new()
@@ -418,23 +541,17 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let Some(id) = entry_id(id) else {
         return Ok(None);
     };
-    let Some(entry) = loaded(kind, id, editing.me, editing.others).await? else {
+    let Some(entry) = loaded(kind, id, editing.sight()).await? else {
         return Ok(None);
     };
-    let standing = entry.standing();
-    if !editing.sees(&standing, laravel::now().timestamp()) {
-        return Ok(None);
-    }
-    if !editing.may_edit(&standing) {
-        laravel::abort!(403);
-    }
-    if standing.in_trash() {
+    if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
         return Ok(None);
     }
     let author = author_of::<U>(&entry).await?;
-    let parent = shown_parent(&entry).await?;
+    let parent = shown_parent(kind, &entry).await?;
 
     Ok(Some(values_of(
+        kind,
         &entry,
         author.as_deref(),
         &Zone::of_application(),
@@ -446,36 +563,38 @@ fn value<'a>(values: &'a Values, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
 }
 
-/// Letters and signs that take room and show nothing: the Hangul fillers and the empty Braille
-/// pattern. Unicode files them with what is read, so they are named here.
-const BLANKS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}'];
-
-/// Whether `character` is one a person sees: a letter, a digit, a punctuation mark or a symbol.
-/// A space, a control character, and a character that takes no room (a zero-width space or
-/// joiner, a mark that changes the direction of text, a soft hyphen) are not.
-fn shows(character: char) -> bool {
-    let read = matches!(
+/// Whether `character` is one Unicode files as a letter, a number, a punctuation mark or a
+/// symbol: the four groups of its general categories that are written to be read.
+///
+/// The others are refused as a title's only content: separators (spaces), marks that go on
+/// another character, and control, format, unassigned and private-use characters, which is
+/// where the zero-width space and joiners, the soft hyphen and the marks that change the
+/// direction of text are filed.
+///
+/// The rule is Unicode's filing and nothing more. It says nothing of what a font draws:
+/// Unicode files a few characters that draw as nothing among the letters and the symbols (the
+/// Hangul fillers, the blank Braille pattern), and a title made of those is taken. No list of
+/// such characters is kept here: one was, and the next review found two it didn't have.
+fn written(character: char) -> bool {
+    matches!(
         character.general_category_group(),
         GeneralCategoryGroup::Letter
             | GeneralCategoryGroup::Number
             | GeneralCategoryGroup::Punctuation
             | GeneralCategoryGroup::Symbol
-    );
-
-    read && !BLANKS.contains(&character)
+    )
 }
 
-/// The title a form sends, when it has something to show in a list. The admin asks for a title
-/// that isn't empty; one made only of characters that show nothing would be a row nobody can
-/// find or tell from another.
+/// The title a form sends, when it holds something written. The admin asks for a title that
+/// isn't empty; this asks for one that isn't only spaces and characters that say nothing.
 fn titled(values: &Values) -> Result<(), Invalid> {
-    if value(values, TITLE).chars().any(shows) {
+    if value(values, TITLE).chars().any(written) {
         return Ok(());
     }
 
     Err(Invalid::field(
         TITLE,
-        "A title needs at least one character that shows: a letter, a digit or a sign.",
+        "A title needs at least one letter, digit, punctuation mark or symbol.",
     ))
 }
 
@@ -502,9 +621,18 @@ fn chosen_date(
         return Ok(None);
     }
 
-    zone.moment(typed)
-        .map(Some)
-        .ok_or_else(|| Invalid::field(DATE, "Enter a date and a time for Publish on."))
+    let chosen = zone
+        .moment(typed)
+        .ok_or_else(|| Invalid::field(DATE, "Enter a date and a time for Publish on."))?;
+    // A date outside these would make the entry a row this version can't read.
+    if !(earliest()..=latest()).contains(&chosen) {
+        return Err(Invalid::field(
+            DATE,
+            "Publish on takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it.",
+        ));
+    }
+
+    Ok(Some(chosen))
 }
 
 /// A few characters no other save has: the time, to the microsecond, in letters and digits.
@@ -534,18 +662,18 @@ fn last_resort(now: Timestamp) -> String {
 /// second, and [`slug_taken`] says so to the person.
 async fn slug_for(
     kind: Kind,
-    current: Option<&Entry>,
+    current: Option<&Stored>,
     values: &Values,
     public: bool,
     now: Timestamp,
 ) -> laravel::Result<Result<String, Invalid>> {
     let typed = value(values, SLUG);
-    let kept = current.filter(|entry| typed == entry.slug);
+    let kept = current.filter(|entry| typed == entry.slug.0);
     // Left as it is, by an entry that stays as public or as private as it was.
     if let Some(entry) = kept
-        && (!public || entry.public_slug.as_deref() == Some(entry.slug.as_str()))
+        && (!public || entry.public_slug.0.as_deref() == Some(entry.slug.0.as_str()))
     {
-        return Ok(Ok(entry.slug.clone()));
+        return Ok(Ok(entry.slug.0.clone()));
     }
     // Asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose
     // kind is spelled in capitals, and a slug that only such a row has is taken all the same.
@@ -554,7 +682,7 @@ async fn slug_for(
         others = others.filter(Entry::id.ne(entry.id));
     }
     let base = match kept {
-        Some(entry) => entry.slug.clone(),
+        Some(entry) => entry.slug.0.clone(),
         None if typed.is_empty() => {
             slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?)
         }
@@ -573,10 +701,7 @@ async fn slug_for(
     if !public {
         return Ok(Ok(base));
     }
-    let taken: Vec<String> = others
-        .filter(Entry::public_slug.is_in(slug::candidates(&base)))
-        .pluck("public_slug")
-        .await?;
+    let taken = slug::taken(others, slug::candidates(&base)).await?;
     let free = slug::first_free(&base, &taken, &last_resort(now));
     if free.len() > slug::MAX {
         return Ok(Err(Invalid::field(
@@ -595,7 +720,7 @@ async fn slug_for(
 fn place(
     kind: Kind,
     editing: &Editing,
-    current: Option<&Entry>,
+    current: Option<&Stored>,
     tree: Option<&Tree>,
     values: &Values,
     now: Timestamp,
@@ -609,7 +734,7 @@ fn place(
             .parse::<i32>()
             .map_err(|_| Invalid::field(ORDER, "Order is a whole number, such as 0 or 10."))?,
     };
-    let stored = current.and_then(|entry| entry.parent_id);
+    let stored = current.and_then(|entry| entry.parent_id.0);
     let asked = asked_parent(values);
     if asked == Ok(stored) {
         return Ok((stored, order));
@@ -749,12 +874,13 @@ async fn save<U: AdminUser>(
     values: &Values,
     drawn: Option<&str>,
 ) -> laravel::Result<Saved> {
-    let entry = Entry::query()
-        .filter(one_entry(kind, id))
+    // One row, asked for as every held row is: in the order of the keys.
+    let entry: Vec<Stored> = stored(kind, id)
+        .order_by(Entry::id.asc())
         .lock_for_update()
-        .first()
+        .get()
         .await?;
-    let Some(mut entry) = entry else {
+    let Some(entry) = entry.into_iter().next() else {
         return Ok(Saved::Gone);
     };
     // Who is asking, read again now that the entry is held.
@@ -762,13 +888,7 @@ async fn save<U: AdminUser>(
     let editing = actor.editing(kind).await?;
     let (zone, now) = (Zone::of_application(), laravel::now().timestamp());
     let standing = entry.standing();
-    if !editing.sees(&standing, now) {
-        return Ok(Saved::Gone);
-    }
-    if !editing.may_edit(&standing) {
-        laravel::abort!(403);
-    }
-    if standing.in_trash() {
+    if !open_to(&editing, &standing, now)? {
         return Ok(Saved::Gone);
     }
     // The form was drawn from the entry as it was then. Saved as drawn, it would put back what
@@ -776,8 +896,13 @@ async fn save<U: AdminUser>(
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
         let fields = form_fields(kind, &editing, Some(standing.status), Vec::new());
-        let parent = shown_parent(&entry).await?;
-        if drawn != fingerprint(&shown(&fields, &values_of(&entry, author.as_deref(), &zone, parent))) {
+        let parent = shown_parent(kind, &entry).await?;
+        if drawn
+            != fingerprint(&shown(
+                &fields,
+                &values_of(kind, &entry, author.as_deref(), &zone, parent),
+            ))
+        {
             return Ok(Saved::Refused(Invalid::stale()));
         }
     }
@@ -788,19 +913,13 @@ async fn save<U: AdminUser>(
     if let Err(invalid) = titled(values) {
         return Ok(Saved::Refused(invalid));
     }
-    let chosen = match chosen_date(&editing, &zone, values, Some(entry.published_at)) {
+    let chosen = match chosen_date(&editing, &zone, values, entry.date()) {
         Ok(chosen) => chosen,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
     let was_published = standing.status == Status::Publish;
-    let date = date_after_save(
-        now,
-        Some(entry.published_at),
-        chosen,
-        was_published,
-        asked == Status::Publish,
-    );
-    let tree = if goes_under_another(kind, values, entry.parent_id) {
+    let date = date_after_save(now, entry.date(), chosen, was_published, asked == Status::Publish);
+    let tree = if goes_under_another(kind, values, entry.parent_id.0) {
         Some(Tree::read(kind).await?)
     } else {
         None
@@ -813,26 +932,33 @@ async fn save<U: AdminUser>(
         Ok(slug) => slug,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    // The entry's public slug and its month follow as it is written: see `Hooks for Entry`.
-    update!(entry {
+    // The row is written by its key: it is held. Every column a row this version knows depends
+    // on is written, so a row that something else wrote in some other shape is from here on one
+    // this version knows: its public slug and its month follow the status, the slug and the date
+    // as they do when the model writes them, an entry outside the Trash remembers no status, and
+    // a date or an author that couldn't be read is written as it was read.
+    let row = Entry::query().filter(Entry::id.eq(entry.id));
+    update!(row {
         title: value(values, TITLE),
+        public_slug: public_slug(asked, &slug),
         slug: slug,
         body: value(values, BODY),
         excerpt: value(values, EXCERPT),
         status: asked,
-        // An entry outside the Trash remembers no status, and one that something else wrote
-        // with a remembered status of its own is from here on a row this version knows.
         trashed_status: None::<Status>,
+        author_id: entry.author_id.0,
         parent_id: parent_id,
         menu_order: menu_order,
         published_at: date,
+        month: zone.month(date),
+        created_at: dated(entry.created_at.0).unwrap_or(now),
     })
     .await?;
 
     Ok(Saved::Done {
         actor: actor.id,
         entry: entry.id,
-        status: entry.status,
+        status: asked,
     })
 }
 
@@ -847,6 +973,18 @@ pub(crate) async fn update<U: AdminUser>(
         return Ok(None);
     };
     let entered = actor::entered::<U>(request).await?;
+    // Before the entry's row is held: is it this person's to save at all? A save that held the
+    // row first and asked afterwards would let anyone who has the screen hold anyone's row for
+    // as long as the asking takes, as often as they like (review f2, F1). The entry is read here
+    // as the edit screen reads it, with nothing held, by what the person held when the request
+    // arrived; the save asks again once it holds the row.
+    let editing = Actor::of(request)?.editing(kind).await?;
+    let Some(entry) = loaded(kind, id, editing.sight()).await? else {
+        return Ok(None);
+    };
+    if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
+        return Ok(None);
+    }
     let (values, drawn) = (values.clone(), seen(request).map(str::to_owned));
 
     let saved = actor::to_the_end(async move {
@@ -927,12 +1065,13 @@ mod tests {
     fn node(id: i64, parent_id: Option<i64>, status: &str, author_id: i64) -> Node {
         Node {
             id,
-            parent_id,
-            title: format!("Page {id}"),
-            status: status.to_owned(),
-            trashed_status: None,
-            author_id,
-            published_at: Timestamp::from_second(100).unwrap(),
+            parent_id: Loose(parent_id),
+            title: Loose(format!("Page {id}")),
+            status: Loose(status.to_owned()),
+            trashed_status: Loose(None),
+            author_id: Loose(author_id),
+            published_at: Loose(Timestamp::from_second(100).ok()),
+            known: Loose(true),
         }
     }
 
@@ -953,6 +1092,7 @@ mod tests {
             others: true,
             published: true,
             publish: true,
+            bin: true,
         }
     }
 
@@ -1116,13 +1256,30 @@ mod tests {
         assert_eq!(ids(tree.parents(&editor(), now(), None)), [1, 2, 4, 5]);
         // Someone who writes only their own is shown those and what is public.
         assert_eq!(ids(tree.parents(&own_only, now(), None)), [1, 4]);
-        let options = parent_options(&tree, &own_only, now(), None);
+        let options = parent_options(&tree, &own_only, now(), None, None);
+        let shown = [
+            ("1".to_owned(), "Page 1".to_owned()),
+            ("4".to_owned(), "Page 4".to_owned()),
+        ];
+        assert_eq!(options, shown);
+        // A page keeps the parent it has among its choices, whatever that parent is: one the
+        // person isn't shown without its title, one in the Trash with it. Nobody else's page is
+        // offered either.
+        let under_hidden = parent_options(&tree, &own_only, now(), Some(4), Some(2));
         assert_eq!(
-            options,
-            [
-                ("1".to_owned(), "Page 1".to_owned()),
-                ("4".to_owned(), "Page 4".to_owned())
-            ]
+            under_hidden,
+            [shown[0].clone(), ("2".to_owned(), HIDDEN_PARENT.to_owned())]
+        );
+        let under_trashed = parent_options(&tree, &own_only, now(), Some(4), Some(3));
+        assert_eq!(under_trashed, [shown[0].clone(), ("3".to_owned(), "Page 3".to_owned())]);
+        // A parent already among the choices is there once, and one that is no page adds nothing.
+        assert_eq!(
+            parent_options(&tree, &own_only, now(), Some(4), Some(1)),
+            [shown[0].clone()]
+        );
+        assert_eq!(
+            parent_options(&tree, &own_only, now(), Some(4), Some(99)),
+            [shown[0].clone()]
         );
         assert!(tree.takes(&own_only, now(), None, 2).is_err());
         assert!(tree.takes(&own_only, now(), None, 3).is_err());
@@ -1133,25 +1290,60 @@ mod tests {
     fn a_title_holds_a_character_that_shows() {
         let titled = |title: &str| titled(&Values::from([(TITLE.to_owned(), title.to_owned())]));
 
-        for title in ["A", "é", "٧", "!!!", "🎉", " a ", "\u{200B}x", "日本"] {
+        for title in ["A", "é", "٧", "!!!", "🎉", " a ", "\u{200B}x", "日本", "$", "+", "½"] {
             assert!(titled(title).is_ok(), "{title:?}");
         }
+        // Separators, controls, format characters, marks alone, and what is nobody's character.
         for nothing in [
             "",
             " ",
             "\t\n",
             "\u{A0}",
+            "\u{2028}\u{2029}",
+            "\u{3000}",
             "\u{200B}",
             "\u{200B}\u{200D}\u{FEFF}",
             "\u{AD}",
             "\u{202E}",
             "\u{2060}",
-            "\u{3164}",
-            "\u{2800}",
+            "\u{1D173}",
+            "\u{E0001}",
             "\u{0}",
             "\u{301}",
+            "\u{17B4}",
+            "\u{E000}",
+            "\u{FFFF}",
+            "\u{378}",
         ] {
             assert!(titled(nothing).is_err(), "{nothing:?}");
+        }
+        // The rule is Unicode's filing, and says nothing of what is drawn: these draw as nothing
+        // and are filed as letters and symbols, so a title of them is taken. No list holds them.
+        for filed_as_written in ["\u{3164}", "\u{115F}", "\u{2800}", "\u{1D159}", "\u{FFFC}"] {
+            assert!(titled(filed_as_written).is_ok(), "{filed_as_written:?}");
+        }
+    }
+
+    /// Every character there is, by its group: the four groups that are written pass, and no
+    /// character of another group does. Nothing else decides.
+    #[test]
+    fn a_title_is_judged_by_unicodes_groups_and_nothing_else() {
+        for character in (0..=0x0010_FFFF_u32).filter_map(char::from_u32) {
+            let group = character.general_category_group();
+            let wanted = matches!(
+                group,
+                GeneralCategoryGroup::Letter
+                    | GeneralCategoryGroup::Number
+                    | GeneralCategoryGroup::Punctuation
+                    | GeneralCategoryGroup::Symbol
+            );
+            let title = Values::from([(TITLE.to_owned(), format!(" {character}\u{200B}"))]);
+            assert_eq!(
+                titled(&title).is_ok(),
+                wanted,
+                "U+{:04X} {group:?}",
+                u32::from(character)
+            );
         }
     }
 }

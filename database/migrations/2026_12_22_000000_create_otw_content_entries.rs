@@ -9,18 +9,13 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.id();
             table.string("type").length(20);
             table.string("title");
-            // The slug its author asked for. Drafts, entries waiting for review and entries in
-            // the Trash may share one.
             table.string("slug").length(200);
-            // The slug while the entry is published or scheduled, and nothing otherwise: what
-            // the public finds it by. Every database lets any number of rows hold nothing here.
-            table.string("public_slug").length(200).nullable();
             // The body is HTML of up to 500,000 characters. A MySQL `TEXT` holds 65,535 bytes; a
             // `MEDIUMTEXT` holds sixteen million.
             table.medium_text("body");
             table.text("excerpt");
             table.string("status").length(20);
-            // The status an entry in the Trash had before: it decides who may restore or delete it.
+            // The status an entry in the Trash goes back to when it is restored.
             table.string("trashed_status").length(20).nullable();
             // The application's user who wrote it. No foreign key: the users' table is the
             // application's, and this package doesn't know its name when the table is made.
@@ -35,9 +30,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.integer("month");
             table.timestamps();
 
-            // Two published entries of one type never share a slug, whatever two saves at once
-            // decide.
-            table.unique(["type", "public_slug"]);
+            // Two entries of one type never share a slug, whatever two saves at once decide.
+            table.unique(["type", "slug"]);
             table.index(["type", "status", "published_at"]);
             table.index(["type", "published_at"]);
             table.index(["parent_id"]);

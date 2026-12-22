@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::db::{self, Condition, IntoExpr};
+use laravel::db::{self, Condition};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
@@ -13,8 +13,8 @@ use otwdesign_admin::{
 };
 
 use crate::actor::{self, Actor};
-use crate::entry::{Entry, Kind, Status, TABLE, known, of_kind, public_at, shown_to, stands};
-use crate::rules::{Editing, Standing};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, known, known_as, of_kind, public_at, shown_to, stands};
+use crate::rules::{Editing, Sight, Standing};
 use crate::when::{Zone, month_from_key, month_key, month_label};
 use crate::{bulk, form};
 
@@ -69,8 +69,8 @@ impl<U> Entries<U> {
 
 /// The entries of a view: `None` is "All", which leaves the Trash out as WordPress does.
 ///
-/// A row under a status, or with a remembered status, that this version doesn't know is read
-/// as a draft: it is among the drafts and in "All", whatever it says of itself.
+/// A row this version doesn't know is read as a draft: it is among the drafts and in "All",
+/// whatever it says of itself.
 fn in_view(view: Option<&str>, now: Timestamp) -> Condition {
     match view {
         Some("publish") => public_at(now),
@@ -125,21 +125,21 @@ impl Summary {
 /// One row of the query behind a [`Summary`].
 #[derive(db::FromRow)]
 struct CountedRow {
-    status: String,
+    status: Loose<String>,
     /// Whether the rows counted are ones this version knows. The others are drafts.
-    known: bool,
-    month: i32,
+    known: Loose<bool>,
+    month: Loose<i32>,
     entries: i64,
     later: i64,
 }
 
 impl CountedRow {
     fn counted(&self) -> Option<Counted> {
-        let known = self.known.then(|| Status::named(&self.status)).flatten();
+        let known = self.known.0.then(|| Status::named(&self.status.0)).flatten();
 
         Some(Counted {
             status: known.unwrap_or(Status::Draft),
-            month: self.month,
+            month: self.month.0,
             entries: u64::try_from(self.entries).ok()?,
             // A draft is never scheduled, whatever its date.
             later: known.map_or(Some(0), |_| u64::try_from(self.later).ok())?,
@@ -155,16 +155,16 @@ impl CountedRow {
 /// keeps what something else wrote apart from what is published. Such rows are counted as the
 /// drafts they are read as, for whoever is shown them.
 #[laravel::once]
-async fn summary(kind: Kind, me: i64, sees_others: bool) -> laravel::Result<Arc<Summary>> {
+async fn summary(kind: Kind, sight: Sight) -> laravel::Result<Arc<Summary>> {
     let now = laravel::now().timestamp();
     let mut entries = db::table(TABLE).filter(of_kind(kind));
-    if let Some(theirs) = shown_to(me, sees_others, now) {
+    if let Some(theirs) = shown_to(sight, now) {
         entries = entries.filter(theirs);
     }
     let rows: Vec<CountedRow> = entries
         .select((
             "status",
-            known().into_expr().alias("known"),
+            known_as(),
             "month",
             db::col("*").count().alias("entries"),
             db::raw!("count(case when published_at > {now} then 1 end)").alias("later"),
@@ -182,34 +182,36 @@ async fn summary(kind: Kind, me: i64, sees_others: bool) -> laravel::Result<Arc<
 #[derive(db::FromRow)]
 struct Listed {
     id: i64,
-    title: String,
-    status: String,
-    trashed_status: Option<String>,
-    author_id: i64,
-    published_at: Timestamp,
-    updated_at: Option<Timestamp>,
+    title: Loose<String>,
+    status: Loose<String>,
+    trashed_status: Loose<Option<String>>,
+    author_id: Loose<i64>,
+    published_at: Loose<Option<Timestamp>>,
+    updated_at: Loose<Option<Timestamp>>,
+    known: Loose<bool>,
 }
 
 impl Listed {
     /// What the rules ask of the row.
     fn standing(&self) -> Standing {
         Standing::read(
-            self.author_id,
-            &self.status,
-            self.trashed_status.as_deref(),
-            self.published_at,
+            self.author_id.0,
+            &self.status.0,
+            self.trashed_status.0.as_deref(),
+            self.published_at.0,
+            self.known.0,
         )
     }
 
-    /// The Date column, as WordPress words it: the status, and the date that goes with it.
+    /// The Date column, as WordPress words it: the status, and the date that goes with it. A
+    /// row whose dates can't be read has the status alone.
     fn date(&self, standing: &Standing, now: Timestamp, zone: &Zone) -> String {
-        let saved = zone.shown(self.updated_at.unwrap_or(self.published_at));
-        if standing.is_public(now) {
-            format!("Published {}", zone.shown(self.published_at))
-        } else if standing.status == Status::Publish {
-            format!("Scheduled {}", zone.shown(self.published_at))
-        } else {
-            format!("{}. Last Modified {saved}", standing.status.label())
+        let label = standing.status.label();
+        match (standing.published_at, self.updated_at.0.or(self.published_at.0)) {
+            (Some(date), _) if standing.is_public(now) => format!("Published {}", zone.shown(date)),
+            (Some(date), _) if standing.status == Status::Publish => format!("Scheduled {}", zone.shown(date)),
+            (_, Some(saved)) => format!("{label}. Last Modified {}", zone.shown(saved)),
+            (_, None) => label.to_owned(),
         }
     }
 }
@@ -222,7 +224,7 @@ impl<U: AdminUser> Entries<U> {
     async fn summary(&self, request: &Request) -> laravel::Result<Arc<Summary>> {
         let editing = self.editing(request).await?;
 
-        summary(self.kind, editing.me, editing.others).await
+        summary(self.kind, editing.sight()).await
     }
 }
 
@@ -322,7 +324,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         let view = query.view.as_deref();
         let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
         let mut entries = db::table(TABLE).filter(of_kind(self.kind)).filter(in_view(view, now));
-        if let Some(theirs) = shown_to(editing.me, editing.others, now) {
+        if let Some(theirs) = shown_to(editing.sight(), now) {
             entries = entries.filter(theirs);
         }
         if let Some(month) = month {
@@ -353,23 +355,24 @@ impl<U: AdminUser> Resource for Entries<U> {
                 "published_at",
                 "updated_at",
             ])
+            .add_select([known_as()])
             .for_page(query.page, query.per_page)
             .get()
             .await?;
-        let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id).collect();
+        let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
         let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
         let zone = Zone::of_application();
         let rows = page
             .into_iter()
+            // The database chose the rows, by the one condition the counts, the months and a
+            // search's total are taken from: a row is in all of them or in none. What each row is
+            // (public, scheduled, a draft) is read here from the row, with the database's own
+            // word on whether it is a row this version knows.
             .map(|listed| (listed.standing(), listed))
-            // The database chose the rows, and each is asked again here as a row in hand:
-            // SQLite compares a date as text, and a row that something else wrote in another
-            // spelling of its date could pass there as public before its time.
-            .filter(|(standing, _)| editing.sees(standing, now))
             .map(|(standing, listed)| {
-                let author = authors.get(&listed.author_id).map_or("—", String::as_str);
+                let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
                 let row = Row::new(listed.id)
-                    .cell("title", &listed.title)
+                    .cell("title", &listed.title.0)
                     .cell("author", author)
                     .cell("date", listed.date(&standing, now, &zone));
                 // An entry in the Trash is restored before it is edited, as in WordPress.

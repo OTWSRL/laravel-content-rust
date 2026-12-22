@@ -216,7 +216,8 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         }
     }
 
-    // A deleted page's line says how many child pages went to its parent.
+    // A deleted page's line says how many child pages went to its parent, and the line after it
+    // names them: whose pages were moved is in the log, by their keys.
     let at = moment("2026-12-01T00:00:00Z");
     let mut pages = Vec::new();
     for title in ["Parent", "First child", "Second child", "No children"] {
@@ -233,7 +234,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         .await
         .assert_redirect();
     let said = logged();
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 3, "{said:?}");
     for (page, children) in [(&pages[0], 2), (&pages[3], 0)] {
         let line = said
             .iter()
@@ -244,6 +245,19 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
             "{line}"
         );
         assert!(line.contains("kind=\"page\""), "{line}");
+    }
+    let named: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains("child pages were given its parent"))
+        .collect();
+    assert_eq!(named.len(), 1, "{said:?}");
+    for part in [
+        format!("actor={} ", eve.id),
+        format!("entry={} ", pages[0].id),
+        "parent=none ".to_owned(),
+        format!("children={},{} ", pages[1].id, pages[2].id),
+    ] {
+        assert!(format!("{} ", named[0]).contains(&part), "{part} in {}", named[0]);
     }
 
     // What is refused, or changes nothing, leaves no line.

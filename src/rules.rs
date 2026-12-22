@@ -9,6 +9,18 @@ use laravel::time::Timestamp;
 
 use crate::entry::Status;
 
+/// Whose entries a person is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Sight {
+    /// The person's own key.
+    pub(crate) me: i64,
+    /// `edit_others_posts`: every entry, whoever wrote it.
+    pub(crate) others: bool,
+    /// `delete_others_posts`: other people's entries in the Trash that were public before. The
+    /// person could have moved them there, so they are shown them there, to restore them.
+    pub(crate) bin: bool,
+}
+
 /// What a rule needs to know of an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Standing {
@@ -16,36 +28,56 @@ pub(crate) struct Standing {
     pub(crate) status: Status,
     /// The status an entry in the Trash had before, which decides who may restore and delete it.
     pub(crate) trashed_status: Option<Status>,
-    pub(crate) published_at: Timestamp,
-    /// Whether the row holds a status, or a remembered status, this version doesn't know.
+    /// The entry's date, when it has one this version reads.
+    pub(crate) published_at: Option<Timestamp>,
+    /// Whether the row is one this version doesn't know.
     odd: bool,
 }
 
 impl Standing {
-    /// What the rules make of a row whose status is `status` and whose remembered status is
-    /// `remembered`.
+    /// What the rules make of a row whose status is `status`, whose remembered status is
+    /// `remembered` and whose date is `published_at`. `known` is the database's answer for the
+    /// row to [`known`](crate::entry::known): whether it is a row this version could have
+    /// written.
     ///
-    /// A row that something else wrote under a status of its own, or with a remembered status of
-    /// its own, is read as a draft, whatever else it says: it is not public, and it is shown
-    /// only to someone who may edit other people's entries, who can open it and save it as
-    /// something this version knows.
-    pub(crate) fn of(author_id: i64, status: Status, remembered: Option<Status>, published_at: Timestamp) -> Self {
-        let odd = status == Status::Unknown || remembered == Some(Status::Unknown);
+    /// A row that something else wrote in some other shape (under a status of its own, with a
+    /// date that can't be read, published without the slug the public finds it by) is read as a
+    /// draft, whatever else it says: it is not public, and it is shown only to someone who may
+    /// edit other people's entries, who can open it and save it as something this version knows.
+    pub(crate) fn of(
+        author_id: i64,
+        status: Status,
+        remembered: Option<Status>,
+        published_at: Option<Timestamp>,
+        known: bool,
+    ) -> Self {
+        let odd = !known || status == Status::Unknown || remembered == Some(Status::Unknown) || published_at.is_none();
 
         Self {
             author_id,
             status: if odd { Status::Draft } else { status },
             trashed_status: if odd { None } else { remembered },
-            published_at,
+            published_at: if odd { None } else { published_at },
             odd,
         }
     }
 
     /// The same, from the texts a row holds.
-    pub(crate) fn read(author_id: i64, status: &str, remembered: Option<&str>, published_at: Timestamp) -> Self {
+    pub(crate) fn read(
+        author_id: i64,
+        status: &str,
+        remembered: Option<&str>,
+        published_at: Option<Timestamp>,
+        known: bool,
+    ) -> Self {
         let named = |name: &str| Status::named(name).unwrap_or(Status::Unknown);
 
-        Self::of(author_id, named(status), remembered.map(named), published_at)
+        Self::of(author_id, named(status), remembered.map(named), published_at, known)
+    }
+
+    /// Whether the row is one this version doesn't know, read as a draft.
+    pub(crate) fn is_odd(&self) -> bool {
+        self.odd
     }
 
     /// The status that decides who may touch the entry. An entry in the Trash is judged by the
@@ -64,21 +96,35 @@ impl Standing {
         self.counts_as() == Status::Publish
     }
 
-    /// Whether the entry is public at `now`: published, and not for a later time.
+    /// Whether the entry's date has come by `now`.
+    fn due(&self, now: Timestamp) -> bool {
+        self.published_at.is_some_and(|date| date <= now)
+    }
+
+    /// Whether the entry is public at `now`: published, and not for a later time. The same rule
+    /// as [`public_at`](crate::entry::public_at), which asks it of the database.
     pub(crate) fn is_public(&self, now: Timestamp) -> bool {
-        self.status == Status::Publish && self.published_at <= now
+        self.status == Status::Publish && self.due(now)
     }
 
     pub(crate) fn in_trash(&self) -> bool {
         self.status == Status::Trash
     }
 
-    /// Whether the entry is shown to the person `me`, who is or isn't shown other people's
-    /// entries: their own, what the public can read anyway, and for someone who may edit other
-    /// people's, everything. The one rule for every door: the list, the edit screen, the save
-    /// and the bulk actions.
-    fn shown_to(&self, me: i64, others: bool, now: Timestamp) -> bool {
-        others || (!self.odd && (self.author_id == me || self.is_public(now)))
+    /// Whether the entry is in the Trash and was public when it went there, or would be by `now`.
+    fn binned_from_public(&self, now: Timestamp) -> bool {
+        self.in_trash() && self.trashed_status == Some(Status::Publish) && self.due(now)
+    }
+
+    /// Whether the entry is shown to someone with `sight`: their own, what the public can read
+    /// anyway, for someone who may delete other people's, what went to the Trash from there, and
+    /// for someone who may edit other people's, everything. The one rule for every door: the
+    /// list, the edit screen, the save and the bulk actions. It is
+    /// [`shown_to`](crate::entry::shown_to), asked of a row in hand.
+    pub(crate) fn shown_to(&self, sight: Sight, now: Timestamp) -> bool {
+        sight.others
+            || (!self.odd
+                && (self.author_id == sight.me || self.is_public(now) || (sight.bin && self.binned_from_public(now))))
     }
 }
 
@@ -95,6 +141,8 @@ pub(crate) struct Editing {
     pub(crate) published: bool,
     /// `publish_posts`: publish, and choose the date.
     pub(crate) publish: bool,
+    /// `delete_others_posts`, which adds to what the person is shown in the Trash.
+    pub(crate) bin: bool,
 }
 
 impl Editing {
@@ -103,7 +151,16 @@ impl Editing {
     /// read, so the list, its counts, its search and the parent picker leave it out, and every
     /// other door answers as if it weren't there.
     pub(crate) fn sees(&self, entry: &Standing, now: Timestamp) -> bool {
-        entry.shown_to(self.me, self.others, now)
+        entry.shown_to(self.sight(), now)
+    }
+
+    /// Whose entries the person is shown.
+    pub(crate) fn sight(&self) -> Sight {
+        Sight {
+            me: self.me,
+            others: self.others,
+            bin: self.bin,
+        }
     }
 
     /// Whether the person may open and save the entry.
@@ -153,7 +210,16 @@ pub(crate) struct Deleting {
 impl Deleting {
     /// Whether the person is shown the entry: the same answer as [`Editing::sees`].
     pub(crate) fn sees(&self, entry: &Standing, now: Timestamp) -> bool {
-        entry.shown_to(self.me, self.sees_others, now)
+        entry.shown_to(self.sight(), now)
+    }
+
+    /// Whose entries the person is shown: the same answer as [`Editing::sight`].
+    pub(crate) fn sight(&self) -> Sight {
+        Sight {
+            me: self.me,
+            others: self.sees_others,
+            bin: self.others,
+        }
     }
 
     /// Whether the person may move the entry to the Trash, restore it, or delete it for good.
@@ -195,11 +261,11 @@ mod tests {
     }
 
     fn entry(author_id: i64, status: Status) -> Standing {
-        Standing::of(author_id, status, None, at(1_000))
+        Standing::of(author_id, status, None, Some(at(1_000)), true)
     }
 
     fn trashed(author_id: i64, was: Status) -> Standing {
-        Standing::of(author_id, Status::Trash, Some(was), at(1_000))
+        Standing::of(author_id, Status::Trash, Some(was), Some(at(1_000)), true)
     }
 
     /// WordPress's roles, as they hold the four writing capabilities.
@@ -217,6 +283,7 @@ mod tests {
             others,
             published,
             publish,
+            bin: role == "editor",
         }
     }
 
@@ -294,6 +361,7 @@ mod tests {
             others: false,
             published: false,
             publish: false,
+            bin: false,
         };
         // Without `edit_posts`, the other three open nothing.
         let no_base = Editing {
@@ -368,7 +436,7 @@ mod tests {
     fn a_person_is_shown_their_own_what_they_may_edit_and_what_is_public() {
         let now = at(2_000);
         let contributor = editing("contributor");
-        let later = Standing::of(OTHER, Status::Publish, None, at(3_000));
+        let later = Standing::of(OTHER, Status::Publish, None, Some(at(3_000)), true);
 
         assert!(contributor.sees(&entry(ME, Status::Draft), now));
         assert!(contributor.sees(&trashed(ME, Status::Draft), now));
@@ -393,19 +461,29 @@ mod tests {
     fn a_row_under_a_status_nobody_knows_is_a_draft_for_whoever_edits_other_peoples() {
         let now = at(2_000);
         let odd = [
-            Standing::read(ME, "archived", None, at(1_000)),
-            Standing::read(ME, "Publish", None, at(1_000)),
-            Standing::read(ME, "publish", Some("weird"), at(1_000)),
-            Standing::read(ME, "trash", Some("Publish"), at(1_000)),
-            Standing::of(ME, Status::Unknown, None, at(1_000)),
-            Standing::of(ME, Status::Publish, Some(Status::Unknown), at(1_000)),
+            Standing::read(ME, "archived", None, Some(at(1_000)), true),
+            Standing::read(ME, "Publish", None, Some(at(1_000)), true),
+            Standing::read(ME, "publish", Some("weird"), Some(at(1_000)), true),
+            Standing::read(ME, "trash", Some("Publish"), Some(at(1_000)), true),
+            Standing::of(ME, Status::Unknown, None, Some(at(1_000)), true),
+            Standing::of(ME, Status::Publish, Some(Status::Unknown), Some(at(1_000)), true),
+            // A date that couldn't be read, and a row the database says it doesn't know.
+            Standing::of(ME, Status::Publish, None, None, true),
+            Standing::read(ME, "publish", None, Some(at(1_000)), false),
+            Standing::read(ME, "trash", Some("publish"), Some(at(1_000)), false),
         ];
         for entry in odd {
             assert_eq!(
-                (entry.status, entry.trashed_status, entry.counts_as()),
-                (Status::Draft, None, Status::Draft),
+                (
+                    entry.status,
+                    entry.trashed_status,
+                    entry.counts_as(),
+                    entry.published_at
+                ),
+                (Status::Draft, None, Status::Draft, None),
                 "{entry:?}"
             );
+            assert!(entry.is_odd(), "{entry:?}");
             assert!(
                 !entry.is_public(now) && !entry.in_trash() && !entry.published_like(),
                 "{entry:?}"
@@ -424,12 +502,57 @@ mod tests {
             );
         }
         // What this version knows is read as it is written.
-        let known = Standing::read(ME, "trash", Some("publish"), at(1_000));
+        let known = Standing::read(ME, "trash", Some("publish"), Some(at(1_000)), true);
         assert_eq!(
             (known.status, known.trashed_status),
             (Status::Trash, Some(Status::Publish))
         );
+        assert!(!known.is_odd());
         assert!(editing("contributor").sees(&known, now));
+    }
+
+    /// Whoever may move an entry to the Trash is shown it there, and so may restore it: someone
+    /// who deletes other people's entries without editing them is shown what was public.
+    #[test]
+    fn what_went_to_the_trash_from_public_is_shown_to_whoever_deletes_other_peoples() {
+        let now = at(2_000);
+        let deletes_others = Deleting {
+            me: ME,
+            own: true,
+            others: true,
+            published: true,
+            sees_others: false,
+        };
+        let own_only = Deleting {
+            others: false,
+            ..deletes_others
+        };
+        let was_public = trashed(OTHER, Status::Publish);
+
+        assert!(deletes_others.sees(&entry(OTHER, Status::Publish), now));
+        assert!(deletes_others.sees(&was_public, now) && deletes_others.may_delete(&was_public));
+        assert!(!own_only.sees(&was_public, now));
+        // What was never public stays hidden: a draft, and an entry scheduled for a time still
+        // to come when it went to the Trash.
+        let scheduled = Standing::of(OTHER, Status::Trash, Some(Status::Publish), Some(at(3_000)), true);
+        for hidden in [
+            trashed(OTHER, Status::Draft),
+            trashed(OTHER, Status::Pending),
+            scheduled,
+        ] {
+            assert!(!deletes_others.sees(&hidden, now), "{hidden:?}");
+        }
+        // The same answer for the list and the edit screen as for the bulk actions.
+        let editing = Editing {
+            me: ME,
+            own: true,
+            others: false,
+            published: false,
+            publish: false,
+            bin: true,
+        };
+        assert_eq!(editing.sight(), deletes_others.sight());
+        assert!(editing.sees(&was_public, now));
     }
 
     #[test]

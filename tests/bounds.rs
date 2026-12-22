@@ -120,21 +120,45 @@ async fn a_request_is_as_large_as_the_framework_reads(app: Application) -> larav
     Ok(())
 }
 
-/// The body reaches the table clean, at every door that writes it, for an administrator as for
-/// anyone; and everything else is stored as the text it is.
+/// The body reaches the table as WordPress would store it. Whoever holds the admin's
+/// `unfiltered_html` (an administrator, an editor) is trusted with the site's pages and saves the
+/// HTML they wrote, scripts included. Everyone else's is filtered by the admin before this
+/// package is handed it, at an add and at a save. Everything else of an entry is stored as the
+/// text it is.
 #[laravel::test(app = create)]
-async fn what_is_written_is_stored_clean_and_as_text(app: Application) -> laravel::Result<()> {
+async fn a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_text(app: Application) -> laravel::Result<()> {
     account_as("Ada", "administrator").await?;
+    account_as("Eve", "editor").await?;
+    account_as("Art", "author").await?;
     account_as("Cy", "contributor").await?;
     let hostile = "<p onclick=\"steal()\">Hello <script>steal()</script><img src=x onerror=steal()>\
                    <a href=\"javascript:steal()\">link</a><iframe src=\"https://example.com\"></iframe>\
                    <form action=\"/admin/logout\"><input name=x></form><style>p{position:fixed}</style></p>";
-    // A form ends the paragraph it is written in, as a browser would read it: what is left of
-    // the paragraph's end is an empty one.
-    let clean = "<p>Hello <a rel=\"noopener noreferrer\">link</a></p><p></p>";
+    // What the admin's filter makes of it: the filter is the admin's, and its own tests hold what
+    // it keeps. Here it has to have been through it.
+    let filtered = otwdesign_admin::filter_html(hostile);
+    for gone in [
+        "<script",
+        "onclick",
+        "onerror",
+        "javascript:",
+        "<iframe",
+        "<form",
+        "<input",
+        "<style",
+    ] {
+        assert!(hostile.contains(gone), "{gone}");
+        assert!(!filtered.contains(gone), "{gone} in {filtered}");
+    }
     let title = "<script>alert(1)</script> & \"quotes\" 'single'";
 
-    for (name, status) in [("Ada", "publish"), ("Cy", "pending")] {
+    for (name, status, trusted) in [
+        ("Ada", "publish", true),
+        ("Eve", "publish", true),
+        ("Art", "publish", false),
+        ("Cy", "pending", false),
+    ] {
+        let wanted = if trusted { hostile } else { filtered.as_str() };
         let session = enter(&app, name).await;
         add(
             &app,
@@ -150,20 +174,7 @@ async fn what_is_written_is_stored_clean_and_as_text(app: Application) -> larave
         .await
         .assert_redirect_to("/admin/posts");
         let entry = Entry::query().order_by(Entry::id.desc()).first().await?.unwrap();
-        assert_eq!(entry.body, clean, "{name}");
-        for gone in [
-            "script",
-            "onclick",
-            "onerror",
-            "javascript",
-            "iframe",
-            "form",
-            "input",
-            "style",
-            "img",
-        ] {
-            assert!(!entry.body.contains(gone), "{name}: {gone} in {}", entry.body);
-        }
+        assert_eq!(entry.body, wanted, "{name}");
         // A title and an excerpt are text: stored as typed, for the page to print as text.
         assert_eq!(
             (entry.title.as_str(), entry.excerpt.as_str()),
@@ -171,32 +182,45 @@ async fn what_is_written_is_stored_clean_and_as_text(app: Application) -> larave
             "{name}"
         );
         assert!(otwdesign_content::Entry::find(entry.id).await?.is_some());
-        // Saved again, it is cleaned again.
+        // Saved again, it is judged again.
         save(
             &app,
             &session,
             "posts",
             entry.id,
             &[
-                ("title", "Plain"),
+                ("title", &format!("Plain {name}")),
                 ("body", &format!("{hostile}<p>More</p>")),
                 ("status", status),
             ],
         )
         .await
         .assert_redirect();
-        assert_eq!(
-            stored(entry.id).await?.unwrap().body,
-            format!("{clean}<p>More</p>"),
-            "{name}"
-        );
+        let saved = stored(entry.id).await?.unwrap().body;
+        if trusted {
+            assert_eq!(saved, format!("{hostile}<p>More</p>"), "{name}");
+        } else {
+            assert_eq!(
+                saved,
+                otwdesign_admin::filter_html(&format!("{hostile}<p>More</p>")),
+                "{name}"
+            );
+            assert!(
+                !saved.contains("<script") && !saved.contains("onerror"),
+                "{name}: {saved}"
+            );
+        }
     }
-    let listed = find_published(Kind::Post, "plain").await?.expect("Ada's is public");
+    // The site is handed each body as it is stored: the author's filtered, the administrator's
+    // as written.
+    let listed = find_published(Kind::Post, "plain-art").await?.expect("Art's is public");
     assert!(
-        !listed.body.contains("script") && !listed.body.contains("onerror"),
+        !listed.body.contains("<script") && !listed.body.contains("onerror"),
         "{}",
         listed.body
     );
+    let trusted = find_published(Kind::Post, "plain-ada").await?.expect("Ada's is public");
+    assert!(trusted.body.contains("<script>steal()</script>"), "{}", trusted.body);
 
     // Characters no line of text holds are refused by name: a NUL, which PostgreSQL would
     // refuse with an error of its own, and a line break in a title. (At the end of a value the
@@ -225,7 +249,7 @@ async fn what_is_written_is_stored_clean_and_as_text(app: Application) -> larave
         let said = errors(&app, &refused, "/admin/posts/new").await;
         assert!(said[field].is_string(), "{field}: {said}");
     }
-    assert_eq!(Entry::query().count().await?, 2);
+    assert_eq!(Entry::query().count().await?, 4);
 
     Ok(())
 }
@@ -329,23 +353,25 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
     Ok(())
 }
 
-/// A title has to hold a character that shows. One made of spaces, of characters that take no
-/// room, or of marks that change the direction of text would be a row nobody can find in a
-/// list: it is refused at the admin's door and at the resource's own, for an add and for a save.
+/// A title has to hold something written: a letter, a digit, a punctuation mark or a symbol, as
+/// Unicode files characters. One made of spaces, of format characters (the zero-width space and
+/// joiners, the soft hyphen, the marks that change the direction of text) or of marks alone is
+/// refused at the admin's door and at the resource's own, for an add and for a save. The rule is
+/// Unicode's filing: a character it files as a letter or a symbol passes, whatever a font draws.
 #[laravel::test(app = create)]
-async fn a_title_needs_a_character_that_shows(app: Application) -> laravel::Result<()> {
+async fn a_title_needs_something_written(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     let entry = plant(Kind::Post, &eve, "Seen", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
     let edit = format!("/admin/posts/{}/edit", entry.id);
-    let said = "A title needs at least one character that shows: a letter, a digit or a sign.";
+    let said = "A title needs at least one letter, digit, punctuation mark or symbol.";
 
     for nothing in [
         "\u{200B}",
         "\u{200B}\u{200D}\u{FEFF}",
         "\u{AD}",
         "\u{2060}\u{2060}",
-        "\u{3164}",
+        "\u{301}",
     ] {
         let refused = add(&app, &eves, "posts", &[("title", nothing), ("status", "draft")]).await;
         refused.assert_redirect_to("/admin/posts/new");
@@ -388,13 +414,15 @@ async fn a_title_needs_a_character_that_shows(app: Application) -> laravel::Resu
     }
     assert_eq!(Entry::query().count().await?, 1);
     assert_eq!(stored(entry.id).await?.unwrap().title, "Seen");
-    // A title of signs alone, or with such a character beside a letter, is a title.
-    for title in ["!!!", "🎉", "a\u{200B}"] {
+    // A title of signs alone, or with such a character beside a letter, is a title. So is one of
+    // a character that Unicode files as a letter or a symbol and that draws as nothing: the rule
+    // promises nothing about what shows.
+    for title in ["!!!", "🎉", "a\u{200B}", "\u{3164}", "\u{1D159}"] {
         add(&app, &eves, "posts", &[("title", title), ("status", "draft")])
             .await
             .assert_redirect_to("/admin/posts");
     }
-    assert_eq!(Entry::query().count().await?, 4);
+    assert_eq!(Entry::query().count().await?, 6);
 
     Ok(())
 }
