@@ -1,4 +1,4 @@
-//! Posts and Pages for OTW Admin, the WordPress-style admin panel for Laravel Rust.
+//! Posts and Pages for the WordPress-style admin panel for Laravel Rust.
 //!
 //! Add the provider beside the admin's own in `src/app.rs`, naming the application's user type:
 //!

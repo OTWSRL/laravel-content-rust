@@ -83,12 +83,13 @@ fn nothing_a_database_keeps_names_the_company() {
 }
 
 #[test]
-fn the_code_names_the_company_in_the_names_of_the_two_crates_alone() {
+fn the_source_names_the_company_in_the_names_of_the_two_crates_alone() {
     // What the code writes into a database, a session, a log or a page is written in its own
-    // lines, not in its comments. Every line of code is read, without the two crates' names.
+    // lines, and its comments are what the crate's documentation shows. Every line is read,
+    // without the two crates' names.
     for file in shipped("src") {
         let text = fs::read_to_string(&file).expect("a source file");
-        for line in text.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
+        for line in text.lines().map(str::trim) {
             let mut read = line.to_owned();
             for name in CRATES {
                 read = read.replace(name, "");
