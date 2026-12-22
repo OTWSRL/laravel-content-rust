@@ -230,6 +230,20 @@ def published_while_a_save_waits(number):
     expect(scenario, "the bulk action's answer", answer[0], 403)
     expect(scenario, "the entry after the bulk action", row(entry), (title, "publish", 0))
 
+    # And an entry that, while they wait, becomes a row this version doesn't know is from then on not
+    # its author's to see: the save finds nothing to save to, and the bulk action passes it over.
+    other = f"{RUN} piece {number} b"
+    own = add(cys, other)
+    unknown = f"update {TABLE} set status = 'archived' where id = {own}"
+    answer = while_held(own, unknown, lambda: call(cys, "PUT", f"/admin/posts/{own}/edit", fields("Changed live")))
+    expect(scenario, "the save's answer for an entry made unknown meanwhile", answer[0], 404)
+    expect(scenario, "the entry made unknown", row(own), (other, "archived", 0))
+    sql(f"update {TABLE} set status = 'draft' where id = {own}")
+    answer = while_held(own, unknown, lambda: call(cys, "POST", "/admin/posts/bulk",
+                                                   {"action": "trash", "ids[]": [str(own)]}))
+    expect(scenario, "the bulk action's answer for an entry made unknown meanwhile", answer[0], 302)
+    expect(scenario, "the entry made unknown, after the bulk action", row(own), (other, "archived", 0))
+
 
 def changed_while_a_form_was_open(number):
     """An editor's save comes from a form that showed the entry as it was. While the save waits, the entry

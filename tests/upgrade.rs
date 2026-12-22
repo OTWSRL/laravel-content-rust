@@ -23,6 +23,7 @@ use otwdesign_content::{Kind, TABLE, find_published, published};
 laravel::db::migrations!(fn rows_of_the_first_version = "tests/upgrade/from_the_first");
 laravel::db::migrations!(fn a_run_that_stopped = "tests/upgrade/half_way");
 laravel::db::migrations!(fn as_the_edited_migration_made_it = "tests/upgrade/already_new");
+laravel::db::migrations!(fn the_first_shape_made_by_hand = "tests/upgrade/by_hand");
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 
@@ -32,6 +33,10 @@ fn from_the_first() -> Application {
 
 fn half_way() -> Application {
     bare().with_migrations(a_run_that_stopped()).create()
+}
+
+fn by_hand() -> Application {
+    bare().with_migrations(the_first_shape_made_by_hand()).create()
 }
 
 fn already_new() -> Application {
@@ -185,6 +190,26 @@ async fn a_database_already_in_the_new_shape_is_left_as_it_is(app: Application) 
     );
     assert_eq!(indexes().await?, (true, false));
     assert_eq!(published(Kind::Post).count().await?, 1);
+
+    Ok(())
+}
+
+/// What the second review's probe did: it put a table into the first shape by hand, and on
+/// PostgreSQL its unique index was a plain index, where the first migration makes a constraint.
+/// The second migration brings that table forward too.
+#[laravel::test(app = by_hand)]
+async fn a_table_put_into_the_first_shape_by_hand_is_brought_forward_too(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+
+    assert_eq!(
+        public_slugs().await?,
+        [
+            ("By hand".to_owned(), Some("by-hand".to_owned())),
+            ("By hand draft".to_owned(), None)
+        ]
+    );
+    assert_eq!(indexes().await?, (true, false));
+    assert!(find_published(Kind::Post, "by-hand").await?.is_some());
 
     Ok(())
 }

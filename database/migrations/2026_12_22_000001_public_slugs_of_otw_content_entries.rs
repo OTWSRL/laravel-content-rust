@@ -11,9 +11,29 @@
 //! hours of 22 December 2026 the first migration itself made the table in the new shape: a
 //! database made then has the column and the index already, and is left as it is.
 
-use laravel::db::{self, Transaction, col, values};
+use laravel::db::{self, Driver, Transaction, col, values};
 
 const TABLE: &str = "otw_content_entries";
+/// The name the first migration's unique index has.
+const FIRST_INDEX: &str = "otw_content_entries_type_slug_unique";
+
+/// Whether the first version's unique index is a constraint of the table, as the first migration
+/// makes it. On PostgreSQL a unique index can also stand by itself, and is then dropped as an
+/// index: a table put into the first shape by hand has one (the second review's probe made its
+/// table that way).
+async fn is_a_constraint(tx: &mut Transaction<'_>) -> laravel::Result<bool> {
+    if tx.driver() != Driver::Postgres {
+        return Ok(true);
+    }
+    let found = db::query!(
+        "select 1 from pg_constraint \
+         where conname = 'otw_content_entries_type_slug_unique' and conrelid = 'otw_content_entries'::regclass"
+    )
+    .select_one()
+    .await?;
+
+    Ok(found.is_some())
+}
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let as_first_made = tx.schema().has_unique(TABLE, ["type", "slug"]).await?;
@@ -37,9 +57,14 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             .await?;
     }
     if as_first_made {
+        let constraint = is_a_constraint(tx).await?;
         tx.schema()
             .alter(TABLE, |table| {
-                table.drop_unique(["type", "slug"]);
+                if constraint {
+                    table.drop_unique(["type", "slug"]);
+                } else {
+                    table.drop_index(FIRST_INDEX);
+                }
             })
             .await?;
     }
