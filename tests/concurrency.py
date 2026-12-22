@@ -400,7 +400,7 @@ def a_change_the_database_ends_is_tried_again(number):
             # The database chose the other session this time, and the save was never ended.
             continue
         expect(scenario, "the save's answer", answer[0], 302)
-        expect(scenario, "the entry's public slug", one(f"select coalesce(public_slug, '') from {TABLE} where id = {entry}"),
+        expect(scenario, "the entry's public slug", one(f"select coalesce(public_slug, 'none') from {TABLE} where id = {entry}"),
                f"{slug}-2")
         return
     wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
