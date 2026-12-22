@@ -35,7 +35,7 @@ const AUTHOR: &str = "author";
 const MAX_BODY: usize = 500_000;
 
 /// How many levels deep pages go: a top page, and nine under it.
-pub(crate) const MAX_DEPTH: usize = 10;
+const MAX_DEPTH: usize = 10;
 
 /// What stands in the Author field for an author who is gone, or isn't the admin's to show.
 const NO_AUTHOR: &str = "—";

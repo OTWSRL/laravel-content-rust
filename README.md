@@ -156,7 +156,7 @@ its time comes it is published. Nothing runs to make that happen: no scheduler, 
 asks for what is public at that moment.
 
 A row that something else wrote under a status of its own, or with a remembered status of its own (the
-`trashed_status` column), is not an error anywhere. It is not public. In the admin it is a draft that only someone
+`trashed_status` column), is an error at no screen and in neither of the two functions. It is not public. In the admin it is a draft that only someone
 who may edit other people's entries is shown, its own author included among those who aren't; saved or moved to
 the Trash there, it becomes a row this version knows. `Entry` reads such a status as `Status::Unknown`.
 
@@ -225,8 +225,8 @@ eleventh level is refused with a message that says so, and the parent picker off
 A move holds the moved page's own row and no other, as a save of anything does: nothing locks the tree. So two
 moves at the same moment can, rarely, each put a page under the other, or make an eleventh level, as they can in
 WordPress. That is harmless here: the package reads the tree in one pass over the pages, goes no deeper than the
-limit and passes each page once, so no shape of rows makes a screen slow or stops it; such pages are offered in the
-picker like any top page, and each can be moved again. A parent that isn't there, or isn't a page, is read as no
+limit and passes each page once, so a screen takes time in step with the number of pages whatever shape the rows
+are in; the pages of a loop are offered in the picker like any top page, and each can be moved again. A parent that isn't there, or isn't a page, is read as no
 parent: the page is a top page, and saving its form makes it one in the table.
 
 An application that builds a menu from `parent_id` reads rows that may be in any of those shapes, and should walk
@@ -273,8 +273,8 @@ before printing it.
 - Neither hands out an entry before its date, whatever wrote the row and however its date is spelled. PostgreSQL,
   MySQL and MariaDB keep a date as a moment. SQLite keeps it as text and compares it as text, so each entry's date
   is read again as a moment before the entry is handed out. A row that something else wrote on SQLite in another
-  spelling than the framework's is therefore never early; it can be counted by `.count()` or sorted by its text,
-  and can come out up to a second late.
+  spelling than the framework's is therefore not handed out early. It can be counted by `.count()`, sorted by its
+  text, or held back past its date: write dates through the model there, or as the framework spells them.
 - A route that shows entries is the application's, with the application's rules. These functions check no
   permission: what they hand out is public.
 - A page that caches what it shows should remember that a scheduled entry appears by the clock, with no event to
@@ -346,11 +346,11 @@ Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run
 something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
 row under a kind of its own is in neither screen. On SQLite one writer works at a time, whatever the rows.
 
-A change holds the rows of the entries it changes and nothing else: the entry a form saves, the entries a bulk
-action has ticked. Two changes at the same moment can still each wait for a row the other has, as two that
-publish under one slug do on MySQL. The database then ends one of them, undone whole, and that change is run
-again from the start, up to three times, reading again everything that decides it. A change the database ends a
-third time is answered with an error and has changed nothing.
+A change holds the rows of the entries it changes: the entry a form saves, the entries a bulk action has ticked,
+and the children of a page as it is deleted. Two changes at the same moment can still each wait for a row the
+other has, as two that publish under one slug do on MySQL. The database then ends one of them, undone whole, and
+that change is run again from the start, reading again everything that decides it. A change the database goes on
+ending is answered with an error and has changed nothing.
 
 ## Deleting users
 

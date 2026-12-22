@@ -32,7 +32,7 @@ use laravel::foundation::{Providers, ServiceProvider};
 use otwdesign_admin::{AdminUser, RegistersAdmin};
 
 pub use config::ContentConfig;
-pub use entry::{Entry, Kind, Status, TABLE, find_published, published};
+pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use screen::Entries;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
