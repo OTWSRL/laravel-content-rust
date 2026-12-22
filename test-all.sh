@@ -4,53 +4,56 @@
 #
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of two requests at
 # once on the three servers. The servers come from tests/databases.yml, so Docker has to be
-# running: this starts them, and stops them again unless they were already up.
+# running: this starts them and removes them again, or uses them as they are when all three are
+# already running.
 #
-# Its own servers listen on 54771 (PostgreSQL), 33771 (MySQL) and 33772 (MariaDB), on this
-# machine only. Another port for one of them goes in CONTENT_PG_PORT, CONTENT_MYSQL_PORT or
-# CONTENT_MARIADB_PORT.
-#
-# Where three such servers already run for other work, name them and this starts and stops
-# none: it then only makes, and afterwards drops, its own databases on them.
-#
-#   CONTENT_DB_PROJECT=admin-tests CONTENT_PG_PORT=54339 CONTENT_MYSQL_PORT=33069 \
-#       CONTENT_MARIADB_PORT=33079 ./test-all.sh
+# They are this script's own: the Compose project `content-tests`, listening on 54771
+# (PostgreSQL), 33771 (MySQL) and 33772 (MariaDB), on this machine only. No variable names
+# another project or another port: this script makes and drops databases, and they are on these
+# servers and no others.
 #
 # The databases it makes and drops are `content_tests`, `content_e2e` and the copies of the first
 # that the framework makes for tests running at once, `content_tests_unit_<number>`. It touches
-# no other. Two runs at once on the same servers would share those names: run one at a time.
+# no other. Two runs at once would share those names: run one at a time.
 set -eu
+# A shell that sets this would send `cd` to another folder of the same name.
+unset CDPATH
 cd "$(dirname "$0")"
+# The application this script starts, once it has started one. Nothing a shell exported under
+# this name is ever stopped by the script.
+site=
 
 step() { printf '\n== %s\n' "$1"; }
 
-PROJECT="${CONTENT_DB_PROJECT:-content-tests}"
-PG_PORT="${CONTENT_PG_PORT:-54771}"
-MYSQL_PORT="${CONTENT_MYSQL_PORT:-33771}"
-MARIADB_PORT="${CONTENT_MARIADB_PORT:-33772}"
-# A container's name and a port are put into commands below: they are held to what such a name
-# and a port can be.
-case "$PROJECT" in
-    *[!a-z0-9-]* | "") echo "CONTENT_DB_PROJECT must be a compose project's name: lowercase letters, digits and hyphens." >&2; exit 1 ;;
-esac
-for port in "$PG_PORT" "$MYSQL_PORT" "$MARIADB_PORT"; do
-    case "$port" in
-        *[!0-9]* | "") echo "A database port must be a number, and one of them is '$port'." >&2; exit 1 ;;
+# The project and the file are named here, and what a shell may have set for either is put
+# aside: this script starts, empties and removes containers, and they are these and no others.
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
+DATABASES="docker compose -p content-tests -f tests/databases.yml"
+postgres() { docker exec content-tests-postgres-1 psql -U postgres "$@"; }
+mysql() { docker exec content-tests-mysql-1 mysql -uroot "$@"; }
+mariadb() { docker exec content-tests-mariadb-1 mariadb -uroot "$@"; }
+# name | where the server listens | a command that runs SQL in content_e2e
+SERVERS='postgres|postgres://postgres@127.0.0.1:54771|docker exec content-tests-postgres-1 psql -U postgres -At -d content_e2e -c
+mysql|mysql://root@127.0.0.1:33771|docker exec content-tests-mysql-1 mysql -uroot -N -B content_e2e -e
+mariadb|mariadb://root@127.0.0.1:33772|docker exec content-tests-mariadb-1 mariadb -uroot -N -B content_e2e -e'
+PORT=8771
+
+step "The start script takes a server's name and no address, and runs the binary cargo built"
+# It empties the database it runs on. Each of these must be refused before anything is built or run.
+for asked in 'postgres://postgres@127.0.0.1:54771/content_e2e' 'mysql${E2E_PASSWORD}' 'sqlite ' 'POSTGRES' '/content_e2e' "$(printf 'mysql\nDB_DATABASE=x')"; do
+    if said=$(E2E_DATABASE="$asked" E2E_PASSWORD='/precious?x=' ./e2e/serve.sh 2>&1); then
+        echo "e2e/serve.sh ran with E2E_DATABASE=$asked" >&2
+        exit 1
+    fi
+    case "$said" in
+        "E2E_DATABASE is one of sqlite, postgres, mysql or mariadb"*) ;;
+        *)
+            echo "e2e/serve.sh was not stopped by its own rule for E2E_DATABASE=$asked: $said" >&2
+            exit 1
+            ;;
     esac
 done
-# The servers are this script's own when it runs them from its own file under its own name.
-if [ "$PROJECT" = content-tests ]; then own_servers=yes; else own_servers=; fi
-DATABASES="docker compose -f tests/databases.yml"
-export CONTENT_PG_PORT="$PG_PORT" CONTENT_MYSQL_PORT="$MYSQL_PORT" CONTENT_MARIADB_PORT="$MARIADB_PORT"
-
-postgres() { docker exec "$PROJECT-postgres-1" psql -U postgres "$@"; }
-mysql() { docker exec "$PROJECT-mysql-1" mysql -uroot "$@"; }
-mariadb() { docker exec "$PROJECT-mariadb-1" mariadb -uroot "$@"; }
-# name | where the server listens | a command that runs SQL in content_e2e
-SERVERS="postgres|postgres://postgres@127.0.0.1:$PG_PORT|docker exec $PROJECT-postgres-1 psql -U postgres -At -d content_e2e -c
-mysql|mysql://root@127.0.0.1:$MYSQL_PORT|docker exec $PROJECT-mysql-1 mysql -uroot -N -B content_e2e -e
-mariadb|mariadb://root@127.0.0.1:$MARIADB_PORT|docker exec $PROJECT-mariadb-1 mariadb -uroot -N -B content_e2e -e"
-PORT=8771
+./tests/built.sh
 
 step "Rust: format, lint"
 cargo fmt --all --check
@@ -61,17 +64,19 @@ if ! docker info >/dev/null 2>&1; then
     echo "Docker isn't running, and the tests need it for PostgreSQL, MySQL and MariaDB. Start Docker and run this again." >&2
     exit 1
 fi
-already_up=
-if [ -n "$own_servers" ]; then
-    already_up=$($DATABASES ps -q)
-else
-    for server in postgres mysql mariadb; do
-        if [ "$(docker inspect -f '{{.State.Running}}' "$PROJECT-$server-1" 2>/dev/null)" != true ]; then
-            echo "CONTENT_DB_PROJECT names '$PROJECT', and its container $PROJECT-$server-1 isn't running. This script starts only its own." >&2
-            exit 1
-        fi
-    done
-fi
+# The three servers are this script's to start when none of them is running, and then to remove.
+# Running already, they are someone's who is using them: they are used as they are, never
+# started again, since Compose replaces a running container, data and all, when the file or the
+# settings it is started from differ by a line from the ones it was made from.
+running=$($DATABASES ps -q --status running | wc -l | tr -d ' ')
+case "$running" in
+    0) already_up= ;;
+    3) already_up=yes ;;
+    *)
+        echo "$running of the three database containers are running. Start all three or stop them, and run this again." >&2
+        exit 1
+        ;;
+esac
 # Drops a database of this script's own and no other: one of the two it makes, or a copy of the
 # tests' database by the exact name the framework gives one. Anything else is refused here,
 # whatever the list it came from holds.
@@ -101,8 +106,8 @@ drop_copies() {
 }
 made_databases=
 clean_up() {
-    if [ -n "${site:-}" ]; then kill "$site" 2>/dev/null || true; fi
-    if [ -n "$own_servers" ] && [ -z "$already_up" ]; then
+    if [ -n "$site" ]; then kill "$site" 2>/dev/null || true; fi
+    if [ -z "$already_up" ]; then
         $DATABASES down --volumes >/dev/null 2>&1 || true
     elif [ -n "$made_databases" ]; then
         drop_copies
@@ -114,9 +119,20 @@ clean_up() {
 trap clean_up EXIT
 # An interrupt ends the script through the same door, so nothing it started is left running.
 trap 'exit 130' INT TERM
-if [ -n "$own_servers" ]; then
+if [ -z "$already_up" ]; then
     $DATABASES up -d --wait
 fi
+# The tests reach the servers by their ports, and this script by their containers' names. Where
+# the two don't meet (containers of this name made some other way), the tests would run on
+# whatever else listens there: so each container is asked where it listens.
+for server in "postgres 5432 54771" "mysql 3306 33771" "mariadb 3306 33772"; do
+    set -- $server
+    listens=$(docker port "content-tests-$1-1" "$2" 2>/dev/null || true)
+    if [ "$listens" != "127.0.0.1:$3" ]; then
+        echo "content-tests-$1-1 listens on '$listens' and not on 127.0.0.1:$3. Remove the three containers and run this again." >&2
+        exit 1
+    fi
+done
 made_databases=yes
 drop_copies
 for database in content_tests content_e2e; do
@@ -158,8 +174,7 @@ while IFS='|' read -r name url sql <&3; do
     # out of e2e/.run, which the site's start empties.
     mkdir -p target
     log="$PWD/target/e2e-serve.log"
-    E2E_DATABASE="$name" CONTENT_PG_PORT="$PG_PORT" CONTENT_MYSQL_PORT="$MYSQL_PORT" CONTENT_MARIADB_PORT="$MARIADB_PORT" \
-        E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
+    E2E_DATABASE="$name" E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
     site=$!
     tries=0
     until curl -s -o /dev/null "http://127.0.0.1:$PORT/admin/login"; do

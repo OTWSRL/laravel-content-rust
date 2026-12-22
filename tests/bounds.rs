@@ -329,6 +329,76 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
     Ok(())
 }
 
+/// A title has to hold a character that shows. One made of spaces, of characters that take no
+/// room, or of marks that change the direction of text would be a row nobody can find in a
+/// list: it is refused at the admin's door and at the resource's own, for an add and for a save.
+#[laravel::test(app = create)]
+async fn a_title_needs_a_character_that_shows(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let entry = plant(Kind::Post, &eve, "Seen", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
+    let edit = format!("/admin/posts/{}/edit", entry.id);
+    let said = "A title needs at least one character that shows: a letter, a digit or a sign.";
+
+    for nothing in [
+        "\u{200B}",
+        "\u{200B}\u{200D}\u{FEFF}",
+        "\u{AD}",
+        "\u{2060}\u{2060}",
+        "\u{3164}",
+    ] {
+        let refused = add(&app, &eves, "posts", &[("title", nothing), ("status", "draft")]).await;
+        refused.assert_redirect_to("/admin/posts/new");
+        assert_eq!(
+            errors(&app, &refused, "/admin/posts/new").await["title"],
+            said,
+            "{nothing:?}"
+        );
+        let refused = save(
+            &app,
+            &eves,
+            "posts",
+            entry.id,
+            &[("title", nothing), ("status", "draft")],
+        )
+        .await;
+        refused.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &refused, &edit).await["title"], said, "{nothing:?}");
+        // Past the admin, the resource says the same.
+        let direct = app
+            .post("/admin/direct/posts")
+            .with_cookies_from(&eves)
+            .form(form(&[("title", nothing), ("status", "draft")]))
+            .await;
+        assert!(
+            direct.text().starts_with("refused") && direct.text().contains(said),
+            "{}",
+            direct.text()
+        );
+        let direct = app
+            .put(format!("/admin/direct/posts/{}", entry.id))
+            .with_cookies_from(&eves)
+            .form(form(&[("title", nothing), ("status", "draft")]))
+            .await;
+        assert!(
+            direct.text().starts_with("refused") && direct.text().contains(said),
+            "{}",
+            direct.text()
+        );
+    }
+    assert_eq!(Entry::query().count().await?, 1);
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Seen");
+    // A title of signs alone, or with such a character beside a letter, is a title.
+    for title in ["!!!", "🎉", "a\u{200B}"] {
+        add(&app, &eves, "posts", &[("title", title), ("status", "draft")])
+            .await
+            .assert_redirect_to("/admin/posts");
+    }
+    assert_eq!(Entry::query().count().await?, 4);
+
+    Ok(())
+}
+
 /// One row written by something else, straight into the table.
 async fn odd_row(
     author: &Account,

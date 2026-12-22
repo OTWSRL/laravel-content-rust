@@ -633,3 +633,121 @@ async fn a_capability_for_posts_opens_no_page(app: Application) -> laravel::Resu
 
     Ok(())
 }
+
+/// Two capabilities meet at a bulk action, and each decides its own thing: `edit_others_posts`
+/// whether the person is shown someone else's entry at all, `delete_others_posts` whether they
+/// may delete one they are shown.
+#[laravel::test(app = create)]
+async fn a_bulk_action_is_shown_by_one_capability_and_allowed_by_another(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    role_with(
+        "remover",
+        &[
+            "access_admin",
+            "edit_posts",
+            "delete_posts",
+            "delete_others_posts",
+            "delete_published_posts",
+        ],
+    )
+    .await?;
+    role_with(
+        "reader",
+        &["access_admin", "edit_posts", "edit_others_posts", "delete_posts"],
+    )
+    .await?;
+    account_as("Rem", "remover").await?;
+    account_as("Rae", "reader").await?;
+    let (rems, raes) = (enter(&app, "Rem").await, enter(&app, "Rae").await);
+    let at = moment("2026-12-01T00:00:00Z");
+    let draft = plant(Kind::Post, &eve, "Eve's draft", Status::Draft, at).await?;
+    let public = plant(Kind::Post, &eve, "Eve's public", Status::Publish, at).await?;
+
+    // Without `edit_others_posts`, another's draft is not there: the answer an id of nothing gets.
+    for id in [draft.id, 999_999] {
+        let answered = bulk(&app, &rems, "posts", "trash", &[id]).await;
+        answered.assert_redirect_to("/admin/posts");
+        assert_eq!(
+            notice(&app, &answered, "/admin/posts").await["message"],
+            "No posts were moved to the Trash."
+        );
+    }
+    assert_eq!(stored(draft.id).await?.unwrap().status, Status::Draft);
+    // What the public reads is shown to everyone, and `delete_others_posts` then decides.
+    bulk(&app, &rems, "posts", "trash", &[public.id])
+        .await
+        .assert_redirect_to("/admin/posts");
+    assert_eq!(stored(public.id).await?.unwrap().status, Status::Trash);
+    // With `edit_others_posts` and without `delete_others_posts`, the draft is shown and is
+    // not theirs to delete.
+    bulk(&app, &raes, "posts", "trash", &[draft.id])
+        .await
+        .assert_forbidden();
+    assert_eq!(stored(draft.id).await?.unwrap().status, Status::Draft);
+
+    Ok(())
+}
+
+/// An entry the person isn't shown is not read for its form: the statement that would read it
+/// asks for it as theirs or as public, so its body, however long, never leaves the database and
+/// costs the answer no time. What is sent for it is what is sent for an entry that isn't there.
+#[laravel::test(app = create)]
+async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let people = people().await?;
+    let cys = enter(&app, "Cy").await;
+    let hidden = plant(
+        Kind::Post,
+        &people.editor,
+        "Eve's long draft",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let ran: std::sync::Arc<std::sync::Mutex<Vec<(String, usize)>>> = std::sync::Arc::default();
+    let seen = std::sync::Arc::clone(&ran);
+    laravel::db::listen(move |query| {
+        seen.lock().unwrap().push((query.sql.clone(), query.bindings.len()));
+    });
+    let asked = async |id: i64| {
+        ran.lock().unwrap().clear();
+        visit(&app, &cys, &format!("/admin/posts/{id}/edit"))
+            .await
+            .assert_not_found();
+        let ran: Vec<(String, usize)> = ran.lock().unwrap().clone();
+        ran
+    };
+
+    let for_hidden = asked(hidden.id).await;
+    let for_nothing = asked(999_999).await;
+    assert_eq!(for_hidden, for_nothing);
+    let reads: Vec<&String> = for_hidden
+        .iter()
+        .map(|(sql, _)| sql)
+        .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
+        .collect();
+    assert_eq!(reads.len(), 1, "{for_hidden:?}");
+    assert!(reads[0].contains("author_id"), "{}", reads[0]);
+    // The same through a save, which the admin answers from the same reading.
+    ran.lock().unwrap().clear();
+    save(
+        &app,
+        &cys,
+        "posts",
+        hidden.id,
+        &[("title", "Taken"), ("status", "draft")],
+    )
+    .await
+    .assert_not_found();
+    let for_a_save: Vec<String> = ran.lock().unwrap().iter().map(|(sql, _)| sql.clone()).collect();
+    assert!(
+        for_a_save
+            .iter()
+            .filter(|sql| sql.contains("otw_content_entries") && sql.contains("body"))
+            .all(|sql| sql.contains("author_id")),
+        "{for_a_save:?}"
+    );
+
+    Ok(())
+}

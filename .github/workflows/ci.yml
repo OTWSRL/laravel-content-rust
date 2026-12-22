@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: OTWSRL/laravel-admin-rust
-          ref: c33af0f65c7881fc55fe91c6fa8ddd6190bd9326
+          ref: e6541b176d126a97ac1824b05416e94e5b9cd6a8
           path: laravel-admin-rust-next
           token: ${{ secrets.ADMIN_READ_TOKEN }}
           persist-credentials: false

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::fmt::{Debug, Write as _};
 use std::future::{IntoFuture, poll_fn};
 use std::pin::pin;
@@ -10,6 +11,7 @@ use std::sync::{Mutex, Once};
 use std::task::Poll;
 
 use common::*;
+use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status};
 use tracing::field::{Field, Visit};
@@ -83,6 +85,45 @@ async fn cut_after<F: Future>(waits: usize, request: F) -> Option<F::Output> {
         Poll::Pending
     })
     .await
+}
+
+/// Sends the request `send` makes, cut after no wait, after one, and so on until one is let
+/// through. Wherever it was cut, the change was made and logged, or not made at all: `changed`
+/// says whether it was made.
+async fn cut_at_every_wait(
+    what: &str,
+    send: impl AsyncFn(usize) -> laravel::Result<TestRequest>,
+    changed: impl AsyncFn(usize) -> laravel::Result<bool>,
+) -> laravel::Result<()> {
+    let (mut made, mut cut) = (0, 0);
+    for waits in 0..400 {
+        let answered = cut_after(waits, send(waits).await?.into_future()).await.is_some();
+        // The change, if it is on its way, is given the time to end.
+        let mut lines = 0;
+        for _ in 0..60 {
+            laravel::task::sleep(5.milliseconds()).await;
+            lines += logged().len();
+            if lines > 0 {
+                break;
+            }
+        }
+        let changed = changed(waits).await?;
+        assert_eq!(
+            usize::from(changed),
+            lines,
+            "{what} cut after {waits} waits: changed {changed}, logged {lines} times"
+        );
+        made += usize::from(changed);
+        cut += usize::from(!answered);
+        if answered {
+            assert!(changed, "{what} that was answered was made");
+            break;
+        }
+    }
+    assert!(cut > 0, "{what} was cut at some wait");
+    assert!(made > 0, "{what} was made at some wait");
+
+    Ok(())
 }
 
 /// One test for the whole file: the log is the process's, and lines are told apart by when they
@@ -175,6 +216,36 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         }
     }
 
+    // A deleted page's line says how many child pages went to its parent.
+    let at = moment("2026-12-01T00:00:00Z");
+    let mut pages = Vec::new();
+    for title in ["Parent", "First child", "Second child", "No children"] {
+        pages.push(plant(Kind::Page, &eve, title, Status::Draft, at).await?);
+    }
+    let parent = pages[0].id;
+    for child in &mut pages[1..3] {
+        laravel::model::update!(child { parent_id: parent }).await?;
+    }
+    bulk(&app, &eves, "pages", "trash", &[pages[0].id, pages[3].id]).await;
+    let said = logged();
+    assert!(said.iter().all(|line| line.contains("children=0")), "{said:?}");
+    bulk(&app, &eves, "pages", "delete", &[pages[0].id, pages[3].id])
+        .await
+        .assert_redirect();
+    let said = logged();
+    assert_eq!(said.len(), 2, "{said:?}");
+    for (page, children) in [(&pages[0], 2), (&pages[3], 0)] {
+        let line = said
+            .iter()
+            .find(|line| line.contains(&format!("entry={} ", page.id)))
+            .unwrap_or_else(|| panic!("no line for {} in {said:?}", page.title));
+        assert!(
+            line.contains("action=Delete") && line.contains(&format!("children={children} ")),
+            "{line}"
+        );
+        assert!(line.contains("kind=\"page\""), "{line}");
+    }
+
     // What is refused, or changes nothing, leaves no line.
     let third = plant(Kind::Post, &eve, "Third", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
     account_as("Cy", "contributor").await?;
@@ -194,8 +265,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     let said = logged();
     assert!(said.is_empty(), "{said:?}");
 
-    // A client that leaves: the save is cut after no wait, after one, and so on until one is
-    // let through. Wherever it was cut, the change was made and logged, or not made at all.
+    // A client that leaves: the save is cut at every wait it has.
     //
     // On SQLite only. On a server a test's requests share one connection, inside the test's own
     // transaction, and a request cut while it reads an answer leaves that connection half
@@ -204,38 +274,46 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     if driver() != "sqlite" {
         return Ok(());
     }
-    let (mut made, mut cut) = (0, 0);
-    for waits in 0..400 {
+    let saved = async |waits: usize| {
         let title = format!("Cut after {waits}");
-        let sent = app
+        Ok(app
             .put(format!("/admin/posts/{}/edit", third.id))
             .with_cookies_from(&eves)
-            .form(form(&[("title", &title), ("status", "draft")]));
-        let answered = cut_after(waits, sent.into_future()).await.is_some();
-        // The change, if it is on its way, is given the time to end.
-        let mut lines = 0;
-        for _ in 0..60 {
-            laravel::task::sleep(5.milliseconds()).await;
-            lines += logged().len();
-            if lines > 0 {
-                break;
-            }
-        }
-        let changed = stored(third.id).await?.unwrap().title == title;
-        assert_eq!(
-            usize::from(changed),
-            lines,
-            "cut after {waits} waits: changed {changed}, logged {lines} times"
-        );
-        made += usize::from(changed);
-        cut += usize::from(!answered);
-        if answered {
-            assert!(changed, "a save that was answered was made");
-            break;
-        }
-    }
-    assert!(cut > 0, "some saves were cut");
-    assert!(made > 0, "and one was made");
+            .form(form(&[("title", &title), ("status", "draft")])))
+    };
+    let was_saved = async |waits: usize| Ok(stored(third.id).await?.unwrap().title == format!("Cut after {waits}"));
+    cut_at_every_wait("a save", saved, was_saved).await?;
+
+    // An add is cut the same way: the entry is there with its line, or not there.
+    let added = async |waits: usize| {
+        let title = format!("Added after {waits}");
+        Ok(app
+            .post("/admin/posts")
+            .with_cookies_from(&eves)
+            .form(form(&[("title", &title), ("status", "draft")])))
+    };
+    let was_added = async |waits: usize| {
+        let title = format!("Added after {waits}");
+        Ok(Entry::query().filter(Entry::title.eq(title)).count().await? == 1)
+    };
+    cut_at_every_wait("an add", added, was_added).await?;
+
+    // And a bulk action: each cut request moves the entry to the Trash, or back out of it.
+    let before = Cell::new(Status::Draft);
+    let moved = async |_: usize| {
+        before.set(stored(third.id).await?.unwrap().status);
+        let action = if before.get() == Status::Trash {
+            "restore"
+        } else {
+            "trash"
+        };
+        Ok(app.post("/admin/posts/bulk").with_cookies_from(&eves).form([
+            ("action".to_owned(), action.to_owned()),
+            ("ids[]".to_owned(), third.id.to_string()),
+        ]))
+    };
+    let was_moved = async |_: usize| Ok(stored(third.id).await?.unwrap().status != before.get());
+    cut_at_every_wait("a bulk action", moved, was_moved).await?;
 
     Ok(())
 }

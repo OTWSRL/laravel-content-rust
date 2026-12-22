@@ -132,12 +132,21 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
         .collect())
 }
 
-/// Runs a change in a transaction of its own.
+/// How many times a change is tried before the database's refusal to go on is the answer.
+const ATTEMPTS: u32 = 3;
+
+/// Runs a change in a transaction of its own, and runs it again from the start when the
+/// database ends it to break a deadlock.
+///
+/// A change holds the rows of the entries it changes and no others, but two that publish under
+/// one slug at the same moment, or tick the same entries, can still each wait for what the
+/// other has. The database then ends one of them, having undone it whole. Tried again, it reads
+/// everything that decides it again: the entry, who is asking, the slugs that are taken.
 pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
-    db::transaction(change).await
+    db::transaction_with_attempts(ATTEMPTS, change).await
 }
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.

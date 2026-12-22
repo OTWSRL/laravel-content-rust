@@ -1,5 +1,7 @@
-# The databases the tests run on besides SQLite: `./test-all.sh` starts them and stops them,
-# unless it is told of servers that are already running.
+# The databases the tests run on besides SQLite: `./test-all.sh` starts them and removes them,
+# or uses them as they are when all three are already running. It names the project itself
+# (`-p content-tests`); the name below is for a person who starts them by hand.
+# The ports are written here and nowhere else is asked: no variable moves them.
 # They hold nothing but test rows, take no password and listen on this machine only.
 #
 # Each health check asks over the network, on 127.0.0.1. While an image sets itself up it runs a
@@ -11,7 +13,7 @@ services:
     image: postgres:17
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
-    ports: ["127.0.0.1:${CONTENT_PG_PORT:-54771}:5432"]
+    ports: ["127.0.0.1:54771:5432"]
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
@@ -22,7 +24,7 @@ services:
     image: mysql:8.4
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
-    ports: ["127.0.0.1:${CONTENT_MYSQL_PORT:-33771}:3306"]
+    ports: ["127.0.0.1:33771:3306"]
     tmpfs: [/var/lib/mysql]
     healthcheck:
       test: ["CMD", "mysql", "-uroot", "-h127.0.0.1", "--protocol=tcp", "-e", "select 1"]
@@ -33,7 +35,7 @@ services:
     image: mariadb:11.4
     environment:
       MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
-    ports: ["127.0.0.1:${CONTENT_MARIADB_PORT:-33772}:3306"]
+    ports: ["127.0.0.1:33772:3306"]
     tmpfs: [/var/lib/mysql]
     healthcheck:
       test: ["CMD", "mariadb", "-uroot", "-h127.0.0.1", "--protocol=tcp", "-e", "select 1"]

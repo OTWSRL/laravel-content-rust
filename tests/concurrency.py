@@ -55,12 +55,13 @@ def one(statement):
 POSTGRES = "PostgreSQL" in one("select version()")
 
 
-def holding(entry, change):
+def holding(entry, change, held=None):
     """One statement that takes the entry's row, waits, makes `change` and lets go."""
+    held = HELD if held is None else held
     if POSTGRES:
-        return (f"begin; select id from {TABLE} where id = {entry} for update; select pg_sleep({HELD}); "
+        return (f"begin; select id from {TABLE} where id = {entry} for update; select pg_sleep({held}); "
                 f"{change}; commit;")
-    return (f"start transaction; select id from {TABLE} where id = {entry} for update; do sleep({HELD}); "
+    return (f"start transaction; select id from {TABLE} where id = {entry} for update; do sleep({held}); "
             f"{change}; commit;")
 
 
@@ -104,6 +105,17 @@ def inertia(session, path):
     request.add_header("X-Inertia", "true")
     request.add_header("X-Inertia-Version", VERSION)
     return json.loads(session.open(request).read().decode())["props"]
+
+
+def opens(session, path):
+    """The status an admin page answers with."""
+    request = urllib.request.Request(BASE + path)
+    request.add_header("X-Inertia", "true")
+    request.add_header("X-Inertia-Version", VERSION)
+    try:
+        return session.open(request).status
+    except urllib.error.HTTPError as error:
+        return error.code
 
 
 def login(email):
@@ -259,137 +271,266 @@ def standing_lost_while_a_save_waits(number):
     expect(scenario, "the entry after the password was set anew", row(entry), (title, "draft", 0))
 
 
-def many_adds_of_one_title(number):
-    """Twelve posts with one title, added at the same moment. Each one that is added has a slug of its own;
-    one that lost its slug to another in the same instant is told so and adds nothing; none fails."""
-    scenario = "twelve posts of one title at once"
-    eves = login("editor@example.test")
-    title = f"{RUN} same {number}"
+def at_once(count, send):
+    """Sends `send(number)` `count` times at the same moment, and returns the answers."""
     answers = []
-    gate = threading.Barrier(12)
+    gate = threading.Barrier(count)
 
-    def send():
+    def one_of_them(number):
         gate.wait()
-        answers.append(call(eves, "POST", "/admin/posts", fields(title)))
+        answers.append(send(number))
 
-    threads = [threading.Thread(target=send) for _ in range(12)]
+    threads = [threading.Thread(target=one_of_them, args=(number,)) for number in range(count)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    return answers
+
+
+def many_adds_of_one_title(number):
+    """Twelve posts with one title, published at the same moment. Each one that is added has a slug of
+    its own; one that lost its slug to another in the same instant is told so and adds nothing; none
+    fails. Twelve drafts of one title are all added, under the one slug: a draft has no address yet."""
+    scenario = "twelve posts of one title at once"
+    eves = login("editor@example.test")
+    title = f"{RUN} same {number}"
+    answers = at_once(12, lambda _: call(eves, "POST", "/admin/posts", fields(title, "publish")))
     added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
     told = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
-    slugs = sql(f"select slug from {TABLE} where title = '{title}'")
+    slugs = sql(f"select public_slug from {TABLE} where title = '{title}'")
     expect(scenario, "every answer is an add or a message", added + told, 12)
     expect(scenario, "the rows are the adds that were answered", len(slugs), added)
     expect(scenario, "no two share a slug", len(set(slugs)), len(slugs))
     if added == 0:
         wrong.append(f"{scenario}: not one of the twelve was added")
 
+    drafts = f"{RUN} drafts {number}"
+    answers = at_once(12, lambda _: call(eves, "POST", "/admin/posts", fields(drafts)))
+    expect(scenario, "twelve drafts are twelve adds", sum(1 for status, location in answers
+                                                         if status == 302 and location.endswith("/admin/posts")), 12)
+    expect(scenario, "the drafts' slugs", sorted(set(sql(f"select slug from {TABLE} where title = '{drafts}'"))),
+           [drafts.lower().replace(" ", "-")])
+
 
 def two_pages_each_under_the_other(number):
-    """Two pages, each moved under the other at the same moment. One move may win, or neither: never both,
-    which would leave each page its own ancestor."""
+    """Two pages, each moved under the other at the same moment. A move holds its own page's row and no
+    other, so both may be made, as in WordPress, and each page is then its own ancestor. Neither request
+    fails, every screen that reads the tree still opens, and either page can be moved out again.
+    Returns whether the round left such a loop."""
     scenario = "two pages each moved under the other"
     eves = login("editor@example.test")
-    first = add(eves, f"{RUN} page a{number}", "publish", "pages")
-    second = add(eves, f"{RUN} page b{number}", "publish", "pages")
-    gate = threading.Barrier(2)
-
-    def move(page, title, under):
-        gate.wait()
-        call(eves, "PUT", f"/admin/pages/{page}/edit", fields(title, "publish", parent=str(under)))
-
-    threads = [threading.Thread(target=move, args=(first, f"{RUN} page a{number}", second)),
-               threading.Thread(target=move, args=(second, f"{RUN} page b{number}", first))]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    parents = (row(first)[2], row(second)[2])
-    if parents == (second, first):
-        wrong.append(f"{scenario}: each page is now under the other")
-    return parents != (0, 0)
+    titles = (f"{RUN} page a{number}", f"{RUN} page b{number}")
+    first = add(eves, titles[0], "publish", "pages")
+    second = add(eves, titles[1], "publish", "pages")
+    pages = ((first, titles[0], second), (second, titles[1], first))
+    answers = at_once(2, lambda which: call(eves, "PUT", f"/admin/pages/{pages[which][0]}/edit",
+                                            fields(pages[which][1], "publish", parent=str(pages[which][2]))))
+    expect(scenario, "the two answers", sorted(status for status, _ in answers), [302, 302])
+    looped = (row(first)[2], row(second)[2]) == (second, first)
+    for path in ("/admin/pages", "/admin/pages/new", f"/admin/pages/{first}/edit", f"/admin/pages/{second}/edit"):
+        started = time.monotonic()
+        expect(scenario, f"{path} after the moves", opens(eves, path), 200)
+        expect(scenario, f"{path} answers in a moment", time.monotonic() - started < 5, True)
+    answer = call(eves, "PUT", f"/admin/pages/{first}/edit", fields(titles[0], "publish", parent=""))
+    expect(scenario, "the first page moved to the top", (answer[0], row(first)[2]), (302, 0))
+    return looped
 
 
-def lines_for(entry):
+def a_move_waits_for_no_other_page(number):
+    """While another session holds the row of one page, a second page is moved under a third, and under
+    the held page itself; a page is added; and a page is deleted. None of them waits: a move holds its
+    own row, and nothing holds the tree."""
+    scenario = "a page moved while another page's row is held"
+    eves = login("editor@example.test")
+    held, moved_page, other, doomed = (add(eves, f"{RUN} tree {number} {name}", "draft", "pages")
+                                       for name in ("held", "moved", "other", "doomed"))
+    call(eves, "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(doomed)]})
+    # Held for longer than four requests take on any machine.
+    holder = threading.Thread(target=sql, args=(holding(held, "select 1", 6),))
+    holder.start()
+    time.sleep(HEAD_START)
+    started = time.monotonic()
+    title = f"{RUN} tree {number} moved"
+    answers = [
+        call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(other))),
+        call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))),
+        call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held))),
+        call(eves, "POST", "/admin/pages/bulk", {"action": "delete", "ids[]": [str(doomed)]}),
+    ]
+    waited = time.monotonic() - started
+    still_held = holder.is_alive()
+    holder.join()
+    expect(scenario, "the answers", [status for status, _ in answers], [302, 302, 302, 302])
+    expect(scenario, "the moved page's parent", row(moved_page)[2], held)
+    expect(scenario, f"all four were answered while the row was still held ({waited:.2f}s)", still_held, True)
+
+
+def a_change_the_database_ends_is_tried_again(number):
+    """Two changes that each wait for what the other has: the database ends one of them to let the other
+    through. Here another session takes a slug and then asks for the row of an entry whose save, holding
+    that row, is waiting for the slug. The save is the one ended. It is tried again, finds the slug
+    taken, and publishes the entry under the next: the person is never answered with the database's
+    error."""
+    scenario = "a save the database ended to break a deadlock"
+    eves = login("editor@example.test")
+    for attempt in range(3):
+        slug = f"{RUN}-dl-{number}-{attempt}"
+        holder_of_the_slug = add(eves, f"{RUN} dl {number} {attempt} a", "publish")
+        entry = add(eves, f"{RUN} dl {number} {attempt} b")
+        # The slug first, then, a second later, the entry's row: by then the save holds that row.
+        wait = "select pg_sleep(1)" if POSTGRES else "do sleep(1)"
+        start = "begin" if POSTGRES else "start transaction"
+        other = (f"{start}; update {TABLE} set slug = '{slug}', public_slug = '{slug}' where id = {holder_of_the_slug}; "
+                 f"{wait}; select id from {TABLE} where id = {entry} for update; commit;")
+        ended = []
+
+        def the_other_session():
+            try:
+                sql(other)
+            except subprocess.CalledProcessError:
+                ended.append("the other session")
+
+        holder = threading.Thread(target=the_other_session)
+        holder.start()
+        time.sleep(HEAD_START)
+        answer = call(eves, "PUT", f"/admin/posts/{entry}/edit", fields(f"{RUN} dl {number} {attempt} b", "publish", slug=slug))
+        holder.join()
+        if ended:
+            # The database chose the other session this time, and the save was never ended.
+            continue
+        expect(scenario, "the save's answer", answer[0], 302)
+        expect(scenario, "the entry's public slug", one(f"select coalesce(public_slug, '') from {TABLE} where id = {entry}"),
+               f"{slug}-2")
+        return
+    wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
+
+
+def lines_for(entry, said="an entry was changed"):
     if LOG is None:
         return None
     with open(LOG, encoding="utf-8", errors="replace") as log:
-        return sum(1 for line in log if "an entry was changed" in line and f"entry={entry} " in line + " ")
+        return sum(1 for line in log if said in line and f"entry={entry} " in line + " ")
+
+
+ADDED = "an entry was added"
+MOVED = "moved to the Trash, restored or deleted"
+
+
+def cut_change(scenario, session, entry, kind, title, after, settle):
+    """Sends one change to `entry` (a save, a bulk action, or the add of a new entry called `title`),
+    hangs up `after` seconds in, and checks that the change and its line went together. Returns whether
+    the change was made."""
+    if kind == "a save":
+        before = lines_for(entry)
+        hang_up(session, "PUT", f"/admin/posts/{entry}/edit", fields(title), after=after)
+        time.sleep(settle)
+        changed, logged = row(entry)[0] == title, lines_for(entry)
+    elif kind == "a bulk action":
+        was, before = row(entry)[1], lines_for(entry, MOVED)
+        action = "restore" if was == "trash" else "trash"
+        hang_up(session, "POST", "/admin/posts/bulk", {"action": action, "ids[]": [str(entry)]}, after=after)
+        time.sleep(settle)
+        changed, logged = row(entry)[1] != was, lines_for(entry, MOVED)
+    else:
+        before = 0
+        hang_up(session, "POST", "/admin/posts", fields(title), after=after)
+        time.sleep(settle)
+        added = sql(f"select id from {TABLE} where title = '{title}'")
+        changed, logged = bool(added), lines_for(added[0], ADDED) if added else 0
+    if before is not None:
+        expect(scenario, f"lines logged for {kind} cut after {after * 1000:.0f} ms that "
+                         f"{'was' if changed else 'was not'} made", logged - before, int(changed))
+    return int(changed)
 
 
 def a_client_that_hangs_up(number):
-    """A client sends a save and leaves a moment later. Wherever the handler was when it left, the entry
-    was changed and the change logged, or neither."""
-    scenario = "a save whose client hangs up"
+    """A client sends a save, an add or a bulk action and leaves a moment later. Wherever the handler
+    was when it left, the change was made and logged, or neither."""
+    scenario = "a change whose client hangs up"
     eves = login("editor@example.test")
     entry = add(eves, f"{RUN} cut {number}")
     made = 0
     for cut in range(12):
+        kind = ("a save", "an add", "a bulk action")[cut % 3]
         title = f"{RUN} cut {number} take {cut}"
-        before = lines_for(entry)
-        hang_up(eves, "PUT", f"/admin/posts/{entry}/edit", fields(title), after=0.001 * (cut * 3))
-        time.sleep(0.5)
-        changed = row(entry)[0] == title
-        made += changed
-        after = lines_for(entry)
-        if before is not None:
-            expect(scenario, f"lines logged for a save cut after {cut * 3} ms that {'was' if changed else 'was not'} made",
-                   after - before, int(changed))
+        if kind == "a bulk action":
+            # Its own entry, so that the save's entry is never in the Trash when a save is sent.
+            title = f"{RUN} cut {number}"
+        made += cut_change(scenario, eves, entry if kind == "a save" else binned(eves, number), kind, title,
+                           0.001 * (cut * 3), 0.5)
     return made
+
+
+def binned(session, number):
+    """The entry the bulk actions of round `number` are cut on, made when it is first asked for."""
+    title = f"{RUN} bin {number}"
+    found = sql(f"select id from {TABLE} where title = '{title}'")
+    return int(found[0]) if found else add(session, title)
+
+
+def slow_commits():
+    """Makes every commit half a second long for as long as it is held open, and returns what puts that
+    back. PostgreSQL: a trigger that waits when the transaction ends. MySQL: the wait its log takes
+    before it is written. MariaDB has neither as it is started here, so there is nothing to return."""
+    if POSTGRES:
+        sql("create or replace function content_e2e_slow() returns trigger language plpgsql as "
+            "$$ begin perform pg_sleep(0.5); return null; end $$")
+        sql(f"create constraint trigger content_e2e_slow_commit after insert or update on {TABLE} "
+            "deferrable initially deferred for each row execute function content_e2e_slow()")
+        return lambda: (sql(f"drop trigger if exists content_e2e_slow_commit on {TABLE}"),
+                        sql("drop function if exists content_e2e_slow()"))
+    if "MariaDB" in one("select version()") or one("select @@log_bin") != "1":
+        return None
+    sql("set global binlog_group_commit_sync_delay = 500000")
+    return lambda: sql("set global binlog_group_commit_sync_delay = 0")
 
 
 def a_client_that_hangs_up_inside_the_commit(number):
     """The one moment a cut could part a change from its line: the change is written, its commit is on its
-    way, and the client leaves. The commit is made slow for this round, by a trigger that only this
-    database has, so that the cut lands inside it. On PostgreSQL only, which has such triggers."""
-    scenario = "a save whose client hangs up while it commits"
-    if not POSTGRES or LOG is None:
+    way, and the client leaves. The commit is made slow for this round so that the cut lands inside it."""
+    scenario = "a change whose client hangs up while it commits"
+    if LOG is None:
         return 0
     eves = login("editor@example.test")
     entry = add(eves, f"{RUN} slow {number}")
-    sql("create or replace function content_e2e_slow() returns trigger language plpgsql as "
-        "$$ begin perform pg_sleep(0.5); return null; end $$")
-    sql(f"create constraint trigger content_e2e_slow_commit after update on {TABLE} "
-        "deferrable initially deferred for each row execute function content_e2e_slow()")
+    other = add(eves, f"{RUN} slow bin {number}")
+    put_back = slow_commits()
+    if put_back is None:
+        return 0
     made = 0
     try:
-        for cut in range(3):
+        for cut, kind in enumerate(("a save", "an add", "a bulk action")):
             title = f"{RUN} slow {number} take {cut}"
-            before = lines_for(entry)
-            hang_up(eves, "PUT", f"/admin/posts/{entry}/edit", fields(title), after=0.2 + 0.08 * cut)
-            time.sleep(1.5)
-            changed = row(entry)[0] == title
-            made += changed
-            expect(scenario, f"lines logged for a save cut {200 + 80 * cut} ms in that "
-                             f"{'was' if changed else 'was not'} made", lines_for(entry) - before, int(changed))
+            made += cut_change(scenario, eves, other if kind == "a bulk action" else entry, kind, title,
+                               0.2 + 0.05 * cut, 1.5)
     finally:
-        sql(f"drop trigger if exists content_e2e_slow_commit on {TABLE}")
-        sql("drop function if exists content_e2e_slow()")
-    if made == 0:
-        wrong.append(f"{scenario}: no cut save was made, so the round shows nothing")
+        put_back()
+    if made < 3:
+        wrong.append(f"{scenario}: {made} of the three cut changes were made, so the round shows too little")
     return made
 
 
-moved = 0
+looped = 0
 cut_and_made = 0
+cut_in_commit = 0
 for number in range(ROUNDS):
     published_while_a_save_waits(number)
     changed_while_a_form_was_open(number)
     standing_lost_while_a_save_waits(number)
     many_adds_of_one_title(number)
-    moved += two_pages_each_under_the_other(number)
+    looped += two_pages_each_under_the_other(number)
+    a_move_waits_for_no_other_page(number)
+    a_change_the_database_ends_is_tried_again(number)
     cut_and_made += a_client_that_hangs_up(number)
-    a_client_that_hangs_up_inside_the_commit(number)
+    cut_in_commit += a_client_that_hangs_up_inside_the_commit(number)
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
 
-if moved == 0:
-    wrong.append("two pages each moved under the other: no move was ever made, so the round shows nothing")
-print(f"{ROUNDS} rounds of {7 if POSTGRES and LOG else 6} scenarios; {moved} rounds in which a page moved; "
-      f"{cut_and_made} of {ROUNDS * 12} cut saves were made"
+print(f"{ROUNDS} rounds of 9 scenarios; {looped} rounds in which two moves at once left a loop, which "
+      f"every screen then opened on; {cut_and_made} of {ROUNDS * 12} cut changes were made, and "
+      f"{cut_in_commit} of those cut inside a commit"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
     print(f"{len(wrong)} wrong:")

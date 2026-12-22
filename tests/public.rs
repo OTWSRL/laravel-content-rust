@@ -351,13 +351,24 @@ async fn an_entry_is_found_by_its_slugs_exact_spelling(app: Application) -> lara
         .await?
         .expect("its own spelling finds it");
     assert_eq!(found.title, "Plain");
+    // The slug asked for is the public one. A row whose two slugs differ, which only something
+    // else could have written, is found by that and not by the other.
+    let entry = plant(Kind::Post, &eve, "Two slugs", Status::Publish, at).await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(entry.id))
+        .update(values! { slug: "asked-for", public_slug: "given" })
+        .await?;
+    assert!(find_published(Kind::Post, "asked-for").await?.is_none());
+    assert!(find_published(Kind::Post, "given").await?.is_some());
     // An entry that has no public slug is found under no slug, its own included.
     db::table(TABLE)
         .filter(db::col("slug").eq("pub-plain"))
         .update(values! { public_slug: None::<String> })
         .await?;
     assert!(find_published(Kind::Post, "pub-plain").await?.is_none());
-    assert_eq!(shown(Kind::Post).await?.len(), 3);
+    assert_eq!(shown(Kind::Post).await?.len(), 4);
+    assert_eq!(published(Kind::Post).count().await?, 4);
+    assert!(!titled("Plain").await?.is_public(), "the model says the same");
 
     Ok(())
 }
