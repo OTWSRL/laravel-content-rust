@@ -1,6 +1,6 @@
 [package]
 name = "otwdesign-laravel-content"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Posts and Pages for OTW Admin, the WordPress-style admin panel for Laravel Rust"
@@ -8,16 +8,22 @@ readme = "README.md"
 license = "GPL-2.0-or-later"
 keywords = ["laravel", "admin", "cms", "posts", "pages"]
 categories = ["web-programming"]
-include = ["/src/", "/database/migrations/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE"]
+include = ["/src/", "/database/migrations/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
 publish = false
+
+# The crate asks Laravel for its backend-neutral `database` feature, which builds only once
+# some crate picks a driver. An application does; a build of the crate alone has to.
+[package.metadata.docs.rs]
+features = ["laravel/database-sqlite"]
 
 [lib]
 name = "otwdesign_content"
 
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.4", default-features = false, features = ["database"] }
-# The admin this package adds its screens to: its repository, cloned beside this one.
-otwdesign-laravel-admin = { path = "../laravel-admin-rust" }
+# The admin this package adds its screens to. Here it is its repository, cloned beside this one;
+# a published crate asks for the version, which cargo puts in the path's place.
+otwdesign-laravel-admin = { version = "0.1.0", path = "../laravel-admin-rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Turns a title into a slug: its language maps and its rules, so a slug here reads as one made

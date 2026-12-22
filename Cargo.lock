@@ -2641,7 +2641,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "otwdesign-laravel-admin"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "form_urlencoded",
  "laravel-rust",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "otwdesign-laravel-content"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "laravel-rust",
  "otwdesign-laravel-admin",

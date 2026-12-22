@@ -175,6 +175,30 @@ done 3<<LIST
 $SERVERS
 LIST
 
+step "The crate as it is packed"
+# `--offline`: the list needs nothing from a registry, and asking one would tell it this crate's
+# name and its admin's before either is published.
+packed=$(cargo package --list --allow-dirty --offline)
+# Only what git keeps is published. Cargo writes the first three itself.
+while IFS= read -r file; do
+    case "$file" in .cargo_vcs_info.json | Cargo.toml.orig | Cargo.lock) continue ;; esac
+    if ! git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
+        echo "The crate would publish $file, which git doesn't keep." >&2
+        exit 1
+    fi
+done <<LIST
+$packed
+LIST
+# Everything the build reads goes out: the sources, and the migrations the crate carries.
+git ls-files -- src database/migrations build.rs | while IFS= read -r file; do
+    if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
+        echo "The crate would be published without $file." >&2
+        exit 1
+    fi
+done
+# Cargo packs and builds the crate alone only once the admin it names is on a registry. Until
+# then the two checks above stand for it.
+
 # The test accounts' password: made here for this run, kept in this script's memory and the
 # site's own, and gone with the database it is in.
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
