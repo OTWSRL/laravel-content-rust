@@ -496,32 +496,78 @@ async fn the_table_refuses_a_second_public_slug_and_any_number_of_private_ones(
     Ok(())
 }
 
-/// MySQL and MariaDB hold `Hello` against `hello`, so a slug that something else stored in
-/// capitals is taken there, and free on PostgreSQL and SQLite, which tell the two apart.
+/// Which slugs are taken is the database's to say, comparing them its own way, which is how its
+/// unique index will hold them apart. MySQL and MariaDB hold `Hello` and `héllo` against
+/// `hello`, so a slug that something else stored with a capital or an accent is taken there, and
+/// free on PostgreSQL and SQLite, which tell the spellings apart.
+///
+/// What the second review showed on MySQL and MariaDB: a stored `pub-accént-x` passed here for
+/// free against `pub-accent-x`, the index refused the save, and the person was told to save
+/// again, every time. The first save is now given the number.
 #[laravel::test(app = create)]
-async fn a_slug_held_in_capitals_is_taken_where_the_database_says_so(app: Application) -> laravel::Result<()> {
+async fn a_slug_another_spelling_holds_is_taken_where_the_database_says_so(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
-    let imported = plant(
-        Kind::Post,
-        &eve,
-        "Imported",
-        Status::Publish,
-        moment("2026-12-01T00:00:00Z"),
-    )
-    .await?;
-    db::table(TABLE)
-        .filter(db::col("id").eq(imported.id))
-        .update(values! { slug: "Hello", public_slug: "Hello" })
-        .await?;
+    let folds = ["mysql", "mariadb"].contains(&driver().as_str());
+    let at = moment("2026-12-01T00:00:00Z");
+    for (number, (stored_as, typed)) in [
+        ("Hello", "hello"),
+        ("pub-accént-x", "pub-accent-x"),
+        ("ÜBER-uns", "uber-uns"),
+        ("straße", "strasse"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let imported = plant(Kind::Post, &eve, &format!("Imported {number}"), Status::Publish, at).await?;
+        db::table(TABLE)
+            .filter(db::col("id").eq(imported.id))
+            .update(values! { slug: stored_as, public_slug: stored_as })
+            .await?;
+        // Whether this database holds the two for one slug: asked of it, in a comparison of the
+        // column with the typed slug, and nowhere decided here.
+        let one_slug = db::table(TABLE)
+            .filter(db::col("type").eq("post") & db::col("public_slug").eq(typed))
+            .count()
+            .await?
+            == 1;
+        if stored_as != "straße" {
+            assert_eq!(one_slug, folds, "{stored_as:?} against {typed:?}");
+        }
+        let wanted = if one_slug {
+            format!("{typed}-2")
+        } else {
+            typed.to_owned()
+        };
 
-    let entry = published(&app, &eves, "posts", "Hello", "").await?;
-    let expected = if ["mysql", "mariadb"].contains(&driver().as_str()) {
-        "hello-2"
-    } else {
-        "hello"
-    };
-    assert_eq!(entry.public_slug.as_deref(), Some(expected));
+        // Published at once: saved the first time, under the next slug that is free.
+        let entry = published(&app, &eves, "posts", &format!("New {number}"), typed).await?;
+        assert_eq!(entry.public_slug.as_deref(), Some(wanted.as_str()), "{stored_as:?}");
+        // And from a draft's form, which keeps the slug its author asked for until then.
+        let draft = added(&app, &eves, "posts", &format!("Draft {number}"), typed).await?;
+        assert_eq!((draft.slug.as_str(), draft.public_slug.as_deref()), (typed, None));
+        let edit = format!("/admin/posts/{}/edit", draft.id);
+        let saved = save(
+            &app,
+            &eves,
+            "posts",
+            draft.id,
+            &[("title", &draft.title), ("slug", typed), ("status", "publish")],
+        )
+        .await;
+        saved.assert_redirect_to(&edit);
+        assert_eq!(notice(&app, &saved, &edit).await["kind"], "success", "{stored_as:?}");
+        let next = if one_slug {
+            format!("{typed}-3")
+        } else {
+            format!("{typed}-2")
+        };
+        assert_eq!(
+            stored(draft.id).await?.unwrap().public_slug.as_deref(),
+            Some(next.as_str()),
+            "{stored_as:?}"
+        );
+    }
 
     Ok(())
 }

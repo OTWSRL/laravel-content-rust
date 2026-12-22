@@ -621,18 +621,17 @@ fn chosen_date(
         return Ok(None);
     }
 
-    let chosen = zone
-        .moment(typed)
-        .ok_or_else(|| Invalid::field(DATE, "Enter a date and a time for Publish on."))?;
-    // A date outside these would make the entry a row this version can't read.
-    if !(earliest()..=latest()).contains(&chosen) {
-        return Err(Invalid::field(
+    // A date outside these would make the entry a row this version can't read. The last days
+    // of the year 9999 are a date and a time, and name no moment the framework's clock reaches:
+    // they are told the same.
+    match zone.moment(typed) {
+        Some(chosen) if (earliest()..=latest()).contains(&chosen) => Ok(Some(chosen)),
+        None if !Zone::is_typed(typed) => Err(Invalid::field(DATE, "Enter a date and a time for Publish on.")),
+        _ => Err(Invalid::field(
             DATE,
             "Publish on takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it.",
-        ));
+        )),
     }
-
-    Ok(Some(chosen))
 }
 
 /// A few characters no other save has: the time, to the microsecond, in letters and digits.

@@ -1,4 +1,4 @@
-"""Two requests at the same moment, and a client that hangs up, on a database server.
+"""Requests at the same moment, and a client that hangs up, on a database server.
 
 A change to an entry holds the entry's row and reads again, behind that lock, who is asking and what
 the entry is. Nothing but real requests on a real server shows that working, so this sends them. In
@@ -17,6 +17,7 @@ Every row it reads or changes is one it made in this run, found by the title or 
 import http.cookiejar
 import json
 import os
+import random
 import shlex
 import socket
 import struct
@@ -53,6 +54,19 @@ def one(statement):
 
 
 POSTGRES = "PostgreSQL" in one("select version()")
+MARIADB = "MariaDB" in one("select version()")
+
+
+def deadlocks():
+    """How many times the server has ended a transaction to break a deadlock, by its own count."""
+    if POSTGRES:
+        # A session's counts reach the server's totals within a second of its going idle.
+        time.sleep(1.5)
+        return int(one("select deadlocks from pg_stat_database where datname = current_database()"))
+    if MARIADB:
+        return int(one("select variable_value from information_schema.global_status "
+                       "where variable_name = 'Innodb_deadlocks'"))
+    return int(one("select count from information_schema.innodb_metrics where name = 'lock_deadlocks'"))
 
 
 def holding(entry, change, held=None):
@@ -203,7 +217,8 @@ def published_while_a_save_waits(number):
     cys = login("contributor@example.test")
     title = f"{RUN} piece {number}"
     entry = add(cys, title)
-    publish = f"update {TABLE} set status = 'publish' where id = {entry}"
+    # As a publishing writes it: the status, and the slug the public finds the entry by.
+    publish = f"update {TABLE} set status = 'publish', public_slug = slug where id = {entry}"
 
     answer = while_held(entry, publish, lambda: call(cys, "PUT", f"/admin/posts/{entry}/edit", fields("Changed live")))
     expect(scenario, "the save's answer", answer[0], 403)
@@ -406,6 +421,95 @@ def a_change_the_database_ends_is_tried_again(number):
     wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
 
 
+def planted(title, count, author):
+    """`count` drafts by `author`, titled `title` and a number, written straight into the table: two
+    hundred adds through the admin would take the round's time. Returns their ids."""
+    now = "now() at time zone 'utc'" if POSTGRES else "utc_timestamp(6)"
+    month = time.strftime("%Y%m", time.gmtime())
+    rows = ", ".join(f"('post', '{title} {place}', '{title.replace(' ', '-')}-{place}', '', '', 'draft', {author}, 0, "
+                     f"{now}, {month}, {now}, {now})" for place in range(count))
+    sql(f"insert into {TABLE} (type, title, slug, body, excerpt, status, author_id, menu_order, published_at, "
+        f"month, created_at, updated_at) values {rows}")
+    return [int(entry) for entry in sql(f"select id from {TABLE} where title like '{title} %' order by id")]
+
+
+# Eight people, each ticking a hundred of the same two hundred posts, eight times.
+PILE_PEOPLE, PILE_ENTRIES, PILE_TICKED, PILE_ACTIONS = 8, 200, 100, 8
+
+
+def bulk_actions_over_the_same_entries_at_once(number):
+    """Eight people's Trash and Restore over the same two hundred posts, each action ticking a hundred of
+    them in an order of its own, all at the same moment. A bulk action holds the rows it names and no
+    others, in the order of their keys, so no two ever each wait for a row the other has: every action is
+    answered, none with an error, and the server ends no transaction to break a deadlock.
+
+    This is the load under which they did end each other. On PostgreSQL, with the rows held in the order
+    the table gave them: 78 transactions ended and 12 of 120 actions answered with an error (the second
+    review's F1). On MySQL and MariaDB, with the order asked for and the server left to choose its own
+    way to the rows: 48 and 137 ended. Returns the slowest answer, in seconds."""
+    scenario = "bulk actions over the same entries at once"
+    people = [login("editor@example.test") for _ in range(PILE_PEOPLE)]
+    entries = planted(f"{RUN} pile {number}", PILE_ENTRIES, PEOPLE["editor@example.test"])
+    expect(scenario, "the posts planted", len(entries), PILE_ENTRIES)
+    before = deadlocks()
+    answers = []
+
+    def one_person(which):
+        chance = random.Random(1000 * number + which)
+        for _ in range(PILE_ACTIONS):
+            # Ticked in any order: the order the rows are held in is not the browser's to choose.
+            ticked = chance.sample(entries, PILE_TICKED)
+            started = time.monotonic()
+            status, _ = call(people[which], "POST", "/admin/posts/bulk",
+                             {"action": chance.choice(("trash", "restore")), "ids[]": [str(entry) for entry in ticked]})
+            answers.append((status, time.monotonic() - started))
+
+    at_once(PILE_PEOPLE, one_person)
+    ended = deadlocks() - before
+    expect(scenario, "the answers that were not a redirect", [status for status, _ in answers if status != 302], [])
+    expect(scenario, "how many actions were answered", len(answers), PILE_PEOPLE * PILE_ACTIONS)
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    slowest = max(took for _, took in answers)
+    expect(scenario, f"no action waited long (the slowest took {slowest:.2f}s)", slowest < 5, True)
+    left = sql(f"select count(*) from {TABLE} where title like '{RUN} pile {number} %' "
+               "and status not in ('draft', 'trash')")
+    expect(scenario, "entries left as neither a draft nor in the Trash", left, ["0"])
+    return slowest
+
+
+def nobody_holds_a_row_by_ticking_it(number):
+    """While another session holds the row of an editor's draft, a contributor, who isn't shown that
+    draft, ticks it beside a post of their own, saves to it, and asks to delete it. A row is held only
+    once it is the person's to act on, so none of the three waits for the held row: all are answered while
+    it is still held, and the contributor's own post is moved. (Before, each of them took the row first and
+    asked afterwards: the lowest role could keep anyone's rows held. The second review's F1.)"""
+    scenario = "a row that isn't the person's to act on"
+    eves, cys = login("editor@example.test"), login("contributor@example.test")
+    hidden = add(eves, f"{RUN} hidden {number}")
+    own = add(cys, f"{RUN} mine {number}")
+    # Held for longer than three requests take on any machine.
+    holder = threading.Thread(target=sql, args=(holding(hidden, "select 1", 6),))
+    holder.start()
+    time.sleep(HEAD_START)
+    started = time.monotonic()
+    answers = [
+        call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(hidden), str(own)]}),
+        call(cys, "PUT", f"/admin/posts/{hidden}/edit", fields("Taken")),
+        call(cys, "POST", "/admin/posts/bulk", {"action": "delete", "ids[]": [str(hidden)]}),
+    ]
+    waited = time.monotonic() - started
+    still_held = holder.is_alive()
+    holder.join()
+    expect(scenario, "the answers", [status for status, _ in answers], [302, 404, 302])
+    expect(scenario, f"all three were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    expect(scenario, "the contributor's own post", row(own), (f"{RUN} mine {number}", "trash", 0))
+    expect(scenario, "the editor's draft", row(hidden), (f"{RUN} hidden {number}", "draft", 0))
+    # The control: the editor, whose row it is to act on, does wait for it.
+    answer = while_held(hidden, "select 1", lambda: call(eves, "POST", "/admin/posts/bulk",
+                                                         {"action": "trash", "ids[]": [str(hidden)]}))
+    expect(scenario, "the editor's own action, which waited", (answer[0], row(hidden)[1]), (302, "trash"))
+
+
 def lines_for(entry, said="an entry was changed"):
     if LOG is None:
         return None
@@ -514,7 +618,10 @@ def a_client_that_hangs_up_inside_the_commit(number):
 looped = 0
 cut_and_made = 0
 cut_in_commit = 0
+slowest_bulk = 0.0
 for number in range(ROUNDS):
+    slowest_bulk = max(slowest_bulk, bulk_actions_over_the_same_entries_at_once(number))
+    nobody_holds_a_row_by_ticking_it(number)
     published_while_a_save_waits(number)
     changed_while_a_form_was_open(number)
     standing_lost_while_a_save_waits(number)
@@ -528,8 +635,9 @@ for number in range(ROUNDS):
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
 
-print(f"{ROUNDS} rounds of 9 scenarios; {looped} rounds in which two moves at once left a loop, which "
-      f"every screen then opened on; {cut_and_made} of {ROUNDS * 12} cut changes were made, and "
+print(f"{ROUNDS} rounds of 11 scenarios; {ROUNDS * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
+      f"entries, the slowest answered in {slowest_bulk:.2f}s; {looped} rounds in which two moves at once left "
+      f"a loop, which every screen then opened on; {cut_and_made} of {ROUNDS * 12} cut changes were made, and "
       f"{cut_in_commit} of those cut inside a commit"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:

@@ -1,9 +1,12 @@
 //! The site's own pages, as the README shows them: they read what is published and nothing
 //! else, and escape everything they print but the body, which is the HTML it is.
 //!
-//! The body is clean when it was written through the admin, which cleans what its editor
-//! saves. An application that writes entries itself, or imports them, cleans each body first
-//! with `otwdesign_admin::clean_html`.
+//! The body is printed as it is stored, because whoever wrote it was allowed to write it so. As
+//! in WordPress, someone who holds the admin's `unfiltered_html` capability (an administrator and
+//! an editor, as installed) is trusted with the site's pages and saves the HTML they write,
+//! scripts included; everyone else's body is filtered by the admin before it is stored. An
+//! application that writes entries itself, or imports them, filters each body first with
+//! `otwdesign_admin::filter_html`, unless it trusts their writer as it trusts an editor.
 
 use laravel::prelude::*;
 use laravel::view::Html;

@@ -759,3 +759,356 @@ async fn an_entry_a_person_is_not_shown_is_not_read_for_its_form(app: Applicatio
 
     Ok(())
 }
+
+/// The statements a request sends, in the order it sends them, in small letters and without
+/// the quotes each database puts round a name.
+fn statements() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let ran: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+    let seen = std::sync::Arc::clone(&ran);
+    laravel::db::listen(move |query| {
+        seen.lock()
+            .unwrap()
+            .push(query.sql.to_lowercase().replace(['`', '"'], ""));
+    });
+
+    ran
+}
+
+/// A statement that holds the rows it reads. SQLite holds no rows: one writer works at a time
+/// there, and the framework sends the read as it is.
+fn holds(sql: &str) -> bool {
+    sql.contains("for update")
+}
+
+/// The reading of ticked entries, with nothing held or to hold them: both read the same columns.
+fn reads_the_ticked(sql: &str) -> bool {
+    sql.starts_with("select id, status, trashed_status, author_id, published_at, created_at, parent_id")
+}
+
+/// What a statement asks for after its table: its conditions and its order, without the long
+/// list of what it reads.
+fn asked(sql: &str) -> String {
+    let conditions = sql.rsplit_once(" where ").map_or(sql, |(_, conditions)| conditions);
+
+    conditions.chars().take(300).collect()
+}
+
+/// How many entries a statement names by their keys.
+fn named(sql: &str) -> usize {
+    let Some((_, keys)) = asked(sql)
+        .split_once("id in (")
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    else {
+        return 0;
+    };
+
+    keys.split(')').next().unwrap_or_default().split(',').count()
+}
+
+/// What the second review showed on PostgreSQL: a contributor who ticked two hundred of the
+/// editor's hidden drafts, twenty requests at a time, changed nothing and kept the editor's own
+/// actions and a visitor's page waiting for seconds, because every ticked row was held before
+/// anyone asked whose it was. And bulk actions over the same posts ended each other, because the
+/// rows were held in whatever order the table gave them.
+///
+/// A row is held only once it is the person's to act on, and rows are asked for in the order of
+/// their keys. Both are read here from what is sent to the database: nothing that holds a row
+/// is sent for entries that aren't the person's, and whatever holds rows names their order.
+/// `tests/concurrency.py` sends the requests themselves, at once, on each server.
+#[laravel::test(app = create)]
+async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let people = people().await?;
+    let (eve, cy) = (&people.editor, &people.contributor);
+    let at = moment("2026-12-01T00:00:00Z");
+    let mut hidden = Vec::new();
+    for number in 0..5 {
+        hidden.push(
+            plant(Kind::Post, eve, &format!("Eve's {number}"), Status::Draft, at)
+                .await?
+                .id,
+        );
+    }
+    let public = plant(Kind::Post, eve, "Eve's public", Status::Publish, at).await?.id;
+    let mut own = Vec::new();
+    for number in 0..3 {
+        own.push(
+            plant(Kind::Post, cy, &format!("Cy's {number}"), Status::Draft, at)
+                .await?
+                .id,
+        );
+    }
+    let (eves, cys) = (enter(&app, "Eve").await, enter(&app, "Cy").await);
+    let ran = statements();
+    // What was sent about entries since the last asking.
+    let sent = || -> Vec<String> {
+        std::mem::take(&mut *ran.lock().unwrap())
+            .into_iter()
+            .filter(|sql| sql.contains("otw_content_entries"))
+            .collect()
+    };
+    let only_read = |sent: &[String]| sent.iter().all(|sql| sql.starts_with("select") && !holds(sql));
+    let on_a_server = driver() != "sqlite";
+
+    // Other people's hidden entries, and ids of nothing: read once, with nothing held, and
+    // nothing more is asked of them.
+    for (action, ids) in [
+        ("trash", hidden.clone()),
+        ("restore", hidden.clone()),
+        ("delete", hidden.clone()),
+        ("trash", vec![999_998, 999_999]),
+    ] {
+        sent();
+        let answer = bulk(&app, &cys, "posts", action, &ids).await;
+        answer.assert_redirect();
+        let now = sent();
+        let looks: Vec<&String> = now.iter().filter(|sql| reads_the_ticked(sql)).collect();
+        assert_eq!(looks.len(), 1, "{action}: one look at the ticked");
+        assert!(!looks[0].contains("order by"), "{action}: {}", asked(looks[0]));
+        assert!(only_read(&now), "{action}: nothing is held or written");
+        assert_eq!(notice(&app, &answer, "/admin/posts").await["kind"], "error", "{action}");
+    }
+    // The same through a save: a hidden entry's row is never asked for to hold.
+    sent();
+    save(
+        &app,
+        &cys,
+        "posts",
+        hidden[0],
+        &[("title", "Taken"), ("status", "draft")],
+    )
+    .await
+    .assert_not_found();
+    assert!(only_read(&sent()), "a save of a hidden entry holds nothing");
+    // One entry that is shown and not theirs to delete refuses the request before anything is
+    // held, their own entries beside it included.
+    sent();
+    bulk(&app, &cys, "posts", "trash", &[own[0], public, own[1]])
+        .await
+        .assert_forbidden();
+    assert!(only_read(&sent()), "a refused action holds nothing");
+    for id in &own {
+        assert_eq!(stored(*id).await?.unwrap().status, Status::Draft);
+    }
+
+    // Their own entries among other people's: only theirs are held, in the order of their keys,
+    // however they were ticked.
+    sent();
+    let ticked = [hidden[3], own[2], hidden[1], own[0], 999_999, own[1]];
+    bulk(&app, &cys, "posts", "trash", &ticked).await.assert_redirect();
+    let now = sent();
+    let reads: Vec<&String> = now.iter().filter(|sql| reads_the_ticked(sql)).collect();
+    assert_eq!(reads.len(), 2, "a look, then the hold");
+    let (look, hold) = (reads[0], reads[1]);
+    assert!(!look.contains("order by") && !holds(look), "{}", asked(look));
+    assert_eq!((named(look), named(hold)), (6, 3), "{} / {}", asked(look), asked(hold));
+    assert!(
+        asked(hold).contains("order by otw_content_entries.id asc"),
+        "{}",
+        asked(hold)
+    );
+    if on_a_server {
+        let (order, update) = (hold.find("order by"), hold.find("for update"));
+        assert!(
+            update.is_some() && order < update,
+            "the order comes before the hold: {}",
+            asked(hold)
+        );
+    }
+    let first_hold = now.iter().position(|sql| sql == hold).unwrap();
+    assert!(only_read(&now[..first_hold]), "what comes before the hold only reads");
+    for id in &own {
+        assert_eq!(stored(*id).await?.unwrap().status, Status::Trash);
+    }
+    for id in &hidden {
+        assert_eq!(stored(*id).await?.unwrap().status, Status::Draft);
+    }
+
+    // Every statement that holds rows names their order: a save's, a bulk action's, and a
+    // deletion of pages with the children it will move, which it holds with the pages.
+    let parent = plant(Kind::Page, eve, "Parent", Status::Draft, at).await?;
+    let mut child = plant(Kind::Page, eve, "Child", Status::Draft, at).await?;
+    laravel::model::update!(child { parent_id: parent.id }).await?;
+    sent();
+    save(
+        &app,
+        &eves,
+        "posts",
+        hidden[0],
+        &[("title", "Saved"), ("status", "draft")],
+    )
+    .await
+    .assert_redirect();
+    bulk(&app, &eves, "posts", "trash", &hidden).await.assert_redirect();
+    bulk(&app, &eves, "posts", "restore", &hidden).await.assert_redirect();
+    bulk(&app, &eves, "pages", "trash", &[parent.id])
+        .await
+        .assert_redirect();
+    bulk(&app, &eves, "pages", "delete", &[parent.id])
+        .await
+        .assert_redirect();
+    let all = sent();
+    let ordered: Vec<&String> = all
+        .iter()
+        .filter(|sql| sql.starts_with("select") && asked(sql).contains("order by otw_content_entries.id asc"))
+        .filter(|sql| reads_the_ticked(sql) || sql.contains(" body"))
+        .collect();
+    assert_eq!(ordered.len(), 5, "a save and four bulk actions each hold once");
+    // The deletion holds the page and its child: two rows, where the Trash held one.
+    assert_eq!((named(ordered[3]), named(ordered[4])), (1, 2));
+    if on_a_server {
+        let holding: Vec<&String> = all.iter().filter(|sql| holds(sql)).collect();
+        assert_eq!(holding.len(), 5);
+        for sql in holding {
+            let (order, update) = (sql.find("order by"), sql.find("for update"));
+            assert!(order.is_some() && order < update, "{}", asked(sql));
+        }
+    }
+    assert_eq!(stored(child.id).await?.unwrap().parent_id, None);
+    // MySQL and MariaDB hold every row a statement passes on its way, and choose the way
+    // themselves. There the read that holds rows, and every write of rows named by their keys,
+    // is told to go by the key: it then passes the rows it names and no others.
+    if ["mysql", "mariadb"].contains(&driver().as_str()) {
+        let by_many_keys: Vec<&String> = all
+            .iter()
+            .filter(|sql| holds(sql) || !sql.starts_with("select"))
+            .filter(|sql| asked(sql).contains("id in ("))
+            .collect();
+        // The four bulk actions' holds (a save's names one key, and is found by it alone), two
+        // moves to the Trash (posts, a page), a restore, a child given its parent's parent, and a
+        // page deleted.
+        assert_eq!(
+            by_many_keys.len(),
+            9,
+            "{:?}",
+            by_many_keys.iter().map(|sql| asked(sql)).collect::<Vec<_>>()
+        );
+        for sql in by_many_keys {
+            assert!(
+                sql.contains("force index (primary)"),
+                "{}",
+                sql.chars().take(120).collect::<String>()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// What the second review showed: someone who may delete other people's posts, and isn't shown
+/// their drafts, moved another person's published post to the Trash and could not bring it
+/// back. Whoever may move an entry to the Trash is shown it there, and may restore it.
+#[laravel::test(app = create)]
+async fn whoever_may_trash_an_entry_may_restore_it(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let people = people().await?;
+    let eve = &people.editor;
+    role_with(
+        "remover",
+        &[
+            "access_admin",
+            "edit_posts",
+            "delete_posts",
+            "delete_others_posts",
+            "delete_published_posts",
+        ],
+    )
+    .await?;
+    account_as("Rem", "remover").await?;
+    let rems = enter(&app, "Rem").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let public = plant(Kind::Post, eve, "Eve's public", Status::Publish, at).await?;
+    let draft = plant(Kind::Post, eve, "Eve's draft", Status::Draft, at).await?;
+    let scheduled = plant(
+        Kind::Post,
+        eve,
+        "Eve's scheduled",
+        Status::Publish,
+        moment("2026-12-25T00:00:00Z"),
+    )
+    .await?;
+    let binned = async |entry: i64| -> laravel::Result<()> {
+        let mut entry = stored(entry).await?.unwrap();
+        let was = entry.status;
+        laravel::model::update!(entry {
+            status: Status::Trash,
+            trashed_status: was
+        })
+        .await?;
+        Ok(())
+    };
+    binned(draft.id).await?;
+    binned(scheduled.id).await?;
+
+    // What Rem is shown: the public post, and nothing of the two that never were public, in
+    // the Trash or anywhere.
+    let list = page(&app, &rems, "/admin/posts").await;
+    assert_eq!(titles(&list), ["Eve's public"]);
+    assert_eq!(counts(&list)["trash"], 0);
+    let answer = bulk(&app, &rems, "posts", "trash", &[public.id]).await;
+    assert_eq!(
+        notice(&app, &answer, "/admin/posts").await["message"],
+        "1 post moved to the Trash."
+    );
+    // It is in Rem's Trash, shut: Rem may not edit it.
+    let trash = page(&app, &rems, "/admin/posts?view=trash").await;
+    assert_eq!(titles(&trash), ["Eve's public"]);
+    assert_eq!(locked(&trash), ["Eve's public"]);
+    assert_eq!(
+        (counts(&trash)["trash"], trash["shown"]["total"].as_u64()),
+        (1, Some(1))
+    );
+    // The two that never were public are passed over, ticked beside it or alone.
+    let answer = bulk(&app, &rems, "posts", "restore", &[draft.id, scheduled.id]).await;
+    assert_eq!(notice(&app, &answer, "/admin/posts").await["kind"], "error");
+    let answer = bulk(&app, &rems, "posts", "restore", &[public.id, draft.id, scheduled.id]).await;
+    assert_eq!(
+        notice(&app, &answer, "/admin/posts").await["message"],
+        "1 post restored from the Trash."
+    );
+    let restored = stored(public.id).await?.unwrap();
+    assert_eq!((restored.status, restored.trashed_status), (Status::Draft, None));
+    for id in [draft.id, scheduled.id] {
+        assert_eq!(stored(id).await?.unwrap().status, Status::Trash);
+    }
+    // Restored, it is a draft of Eve's, which Rem is not shown; and Rem's own form opens none of them.
+    assert!(titles(&page(&app, &rems, "/admin/posts").await).is_empty());
+    for id in [public.id, draft.id, scheduled.id] {
+        visit(&app, &rems, &format!("/admin/posts/{id}/edit"))
+            .await
+            .assert_not_found();
+    }
+
+    // Someone who may delete other people's and not what is published is shown it in the Trash,
+    // and is refused, as they would have been refused moving it there.
+    role_with(
+        "sweeper",
+        &["access_admin", "edit_posts", "delete_posts", "delete_others_posts"],
+    )
+    .await?;
+    account_as("Swe", "sweeper").await?;
+    let swes = enter(&app, "Swe").await;
+    binned(public.id).await?;
+    let mut again = stored(public.id).await?.unwrap();
+    laravel::model::update!(again {
+        trashed_status: Status::Publish
+    })
+    .await?;
+    assert_eq!(
+        titles(&page(&app, &swes, "/admin/posts?view=trash").await),
+        ["Eve's public"]
+    );
+    bulk(&app, &swes, "posts", "restore", &[public.id])
+        .await
+        .assert_forbidden();
+    // A contributor, who deletes only their own, is shown nothing of it.
+    let cys = enter(&app, "Cy").await;
+    assert!(titles(&page(&app, &cys, "/admin/posts?view=trash").await).is_empty());
+    let answer = bulk(&app, &cys, "posts", "restore", &[public.id]).await;
+    assert_eq!(notice(&app, &answer, "/admin/posts").await["kind"], "error");
+    assert_eq!(stored(public.id).await?.unwrap().status, Status::Trash);
+
+    Ok(())
+}

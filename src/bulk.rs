@@ -11,14 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use laravel::db::{self, Builder};
+use laravel::db::{self, AssertSqlSafe, Builder, Driver};
 use laravel::model::update;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Notice};
 
 use crate::actor::{self, Actor, Entered};
-use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
 use crate::form::entry_id;
 use crate::rules::{Deleting, Standing};
 use crate::when::Zone;
@@ -86,16 +86,137 @@ impl Held {
     }
 }
 
+/// Whether the entries are on MySQL or MariaDB, which hold every row a statement passes on its
+/// way to the rows it wants, in the order of the index it goes by.
+fn holds_what_it_passes() -> bool {
+    matches!(driver(), Some(Driver::MySql | Driver::MariaDb))
+}
+
+/// The table, for a read that holds the rows it names by their keys.
+///
+/// MySQL and MariaDB hold every row a statement passes, a write's as well as a locking read's,
+/// and choose the index it goes by from their own estimate. Left to it, a locking read of a
+/// kind's entries went by the index on the kind and the status, and an update of a hundred named
+/// rows read the whole table: each held rows that weren't its own, in an order that changes with
+/// every move to the Trash, and bulk actions over the same posts ended each other. Measured on 22
+/// December 2026 with eight people each ticking a hundred of two hundred posts fifteen times, the
+/// rows asked for in key order and nothing else done: 48 transactions ended on MySQL and 137 on
+/// MariaDB, with 5 and 22 of 120 actions answered by an error.
+///
+/// There every such statement is told to go by the key: the read here, and each write in the
+/// functions below. The rows named are then the rows held, in the order of their keys, and a
+/// write passes no row but the ones its transaction holds.
+/// PostgreSQL holds the rows a read returns, in the order it returns them, and a write holds the
+/// rows it writes: it needs no telling.
+fn by_key() -> Builder {
+    if holds_what_it_passes() {
+        // The table's own name and a hint: nothing here was typed by anyone.
+        db::table(db::raw!(AssertSqlSafe(format!("{TABLE} force index (primary)"))))
+    } else {
+        db::table(TABLE)
+    }
+}
+
+/// Moves the held entries `ids`, which were `was`, to the Trash. An entry in the Trash is not
+/// public, so it gives up the slug the public found it by.
+async fn write_trash(ids: Vec<i64>, was: Status, now: Timestamp) -> laravel::Result<()> {
+    if holds_what_it_passes() {
+        let (trash, was) = (Status::Trash.name(), was.name());
+        db::query!(
+            "update otw_content_entries force index (primary) \
+             set status = {trash}, trashed_status = {was}, public_slug = null, updated_at = {now} \
+             where id in ({...ids})"
+        )
+        .update()
+        .await?;
+    } else {
+        let entries = Entry::query().filter(Entry::id.is_in(ids));
+        update!(entries {
+            status: Status::Trash,
+            trashed_status: was,
+            public_slug: None::<String>,
+            updated_at: now,
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Restores the held entries `ids` from the Trash, as drafts.
+async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
+    if holds_what_it_passes() {
+        let draft = Status::Draft.name();
+        db::query!(
+            "update otw_content_entries force index (primary) \
+             set status = {draft}, trashed_status = null, updated_at = {now} \
+             where id in ({...ids})"
+        )
+        .update()
+        .await?;
+    } else {
+        let entries = Entry::query().filter(Entry::id.is_in(ids));
+        update!(entries {
+            status: Status::Draft,
+            trashed_status: None::<Status>,
+            updated_at: now,
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Puts the pages `ids` under `parent`, or at the top.
+async fn write_parent(ids: Vec<i64>, parent: Option<i64>, now: Timestamp) -> laravel::Result<()> {
+    if holds_what_it_passes() {
+        db::query!(
+            "update otw_content_entries force index (primary) \
+             set parent_id = {parent}, updated_at = {now} \
+             where id in ({...ids})"
+        )
+        .update()
+        .await?;
+    } else {
+        let pages = Entry::query().filter(Entry::id.is_in(ids));
+        update!(pages {
+            parent_id: parent,
+            updated_at: now,
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Deletes the held entries `ids`.
+async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
+    if holds_what_it_passes() {
+        // The one form of a delete in which these two take the telling.
+        db::query!(
+            "delete entries from otw_content_entries entries force index (primary) \
+             where entries.id in ({...ids})"
+        )
+        .delete()
+        .await?;
+    } else {
+        Entry::query().filter(Entry::id.is_in(ids)).delete().await?;
+    }
+
+    Ok(())
+}
+
 /// The ticked entries and the children of ticked pages, of `kind`, among the entries `ids`.
-/// `held` says whether the rows are to be held: then they are asked for in the order of their
-/// keys.
+/// `held` says whether the rows are to be held: then they are asked for by their keys alone, in
+/// the order of their keys.
 fn ticked(kind: Kind, ids: Vec<i64>, children_of: Vec<i64>, held: bool) -> Builder {
     let wanted = if children_of.is_empty() {
         Entry::id.is_in(ids)
     } else {
         Entry::id.is_in(ids) | Entry::parent_id.is_in(children_of)
     };
-    let rows = db::table(TABLE)
+    let table = if held { by_key() } else { db::table(TABLE) };
+    let rows = table
         .filter(of_kind(kind) & wanted)
         .select([
             "id",
@@ -113,8 +234,8 @@ fn ticked(kind: Kind, ids: Vec<i64>, children_of: Vec<i64>, held: bool) -> Build
         // ask for them in one order, and neither ever waits for a row while it has one the other
         // waits for. PostgreSQL holds rows in the order the read returns them, which without this
         // is the order they lie in the table, and that changes as they are written (review f2,
-        // F1: bulk actions over the same posts ended each other). MySQL and MariaDB read them by
-        // their key either way.
+        // F1: bulk actions over the same posts ended each other). For MySQL and MariaDB see
+        // `by_key`.
         rows.order_by(Entry::id.asc()).lock_for_update()
     } else {
         rows
@@ -252,9 +373,9 @@ async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> l
         moved.pages.push(child.id);
         taken_by.entry(to).or_default().push(child.id);
     }
+    let now = laravel::now().timestamp();
     for (parent, children) in taken_by {
-        let children = Entry::query().filter(Entry::id.is_in(children));
-        update!(children { parent_id: parent }).await?;
+        write_parent(children, parent, now).await?;
     }
 
     Ok(had)
@@ -336,13 +457,7 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, hold: &
         // the slug the public found it by, and another entry may be published under it.
         Act::Trash => {
             for (was, ids) in theirs {
-                let entries = Entry::query().filter(Entry::id.is_in(ids));
-                update!(entries {
-                    status: Status::Trash,
-                    trashed_status: was,
-                    public_slug: None::<String>,
-                })
-                .await?;
+                write_trash(ids, was, now).await?;
             }
             // A row this version doesn't know takes a statement of its own.
             for entry in unknown {
@@ -352,18 +467,13 @@ async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, hold: &
         // Restoring gives a draft, whatever the entry was, as WordPress does: so restoring is
         // never a way to publish.
         Act::Restore => {
-            let entries = Entry::query().filter(Entry::id.is_in(all.clone()));
-            update!(entries {
-                status: Status::Draft,
-                trashed_status: None::<Status>,
-            })
-            .await?;
+            write_restored(all.clone(), now).await?;
         }
         Act::Delete => {
             if kind == Kind::Page {
                 done.children = hand_up_children(kind, &parents).await?;
             }
-            Entry::query().filter(Entry::id.is_in(all.clone())).delete().await?;
+            delete_held(all.clone()).await?;
         }
     }
     done.changed = all;

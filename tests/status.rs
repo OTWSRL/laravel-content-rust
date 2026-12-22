@@ -580,6 +580,110 @@ fn in_rome() -> Application {
     bare().with_env("CONTENT_TIMEZONE", "Europe/Rome").create()
 }
 
+/// An entry's date lies between the first moment of the year 1000 and of 30 December 9999, in
+/// UTC: what every database's column holds and the framework reads. A date typed outside is
+/// refused with a message that says so, at the admin's door and at the resource's own. Stored, it
+/// would make the entry a row this version can't read, hidden from its own author. The two ends
+/// themselves are taken, and the entry stays its author's to see.
+#[laravel::test(app = in_rome)]
+async fn a_date_an_entry_cannot_carry_is_refused(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    account_as("Art", "author").await?;
+    let arts = enter(&app, "Art").await;
+    let said = "Publish on takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it.";
+
+    // Rome is an hour ahead of UTC in winter, and was fifty minutes ahead by its own sun in the
+    // year 1000: half past midnight there, that New Year, was still the year 999 in UTC.
+    for outside in ["1000-01-01T00:30", "9999-12-30T01:01", "9999-12-31T23:59"] {
+        let refused = add(
+            &app,
+            &arts,
+            "posts",
+            &[
+                ("title", "Out of time"),
+                ("status", "publish"),
+                ("published_at", outside),
+            ],
+        )
+        .await;
+        refused.assert_redirect_to("/admin/posts/new");
+        assert_eq!(
+            errors(&app, &refused, "/admin/posts/new").await["published_at"],
+            said,
+            "{outside}"
+        );
+        let direct = app
+            .post("/admin/direct/posts")
+            .with_cookies_from(&arts)
+            .form(form(&[
+                ("title", "Out of time"),
+                ("status", "publish"),
+                ("published_at", outside),
+            ]))
+            .await;
+        assert!(
+            direct.text().starts_with("refused") && direct.text().contains(said),
+            "{outside}: {}",
+            direct.text()
+        );
+    }
+    assert_eq!(Entry::query().count().await?, 0);
+
+    for (typed, no_earlier, no_later, cell) in [
+        (
+            "1000-01-01T01:00",
+            "1000-01-01T00:00:00Z",
+            "1000-01-01T00:59:59Z",
+            "Published 1000/01/01 at 1:00 am",
+        ),
+        // The last moment an entry's date may be, to the second.
+        (
+            "9999-12-30T01:00",
+            "9999-12-30T00:00:00Z",
+            "9999-12-30T00:00:00Z",
+            "Scheduled 9999/12/30 at 1:00 am",
+        ),
+    ] {
+        add(
+            &app,
+            &arts,
+            "posts",
+            &[("title", typed), ("status", "publish"), ("published_at", typed)],
+        )
+        .await
+        .assert_redirect_to("/admin/posts");
+        let entry = titled(typed).await?;
+        let stored_as = entry.published_at;
+        assert!(
+            (moment(no_earlier)..=moment(no_later)).contains(&stored_as),
+            "{typed}: {stored_as}"
+        );
+        // Its author is still shown it, which nobody is of a row this version doesn't know.
+        let list = page(&app, &arts, &format!("/admin/posts?s={typed}")).await;
+        assert_eq!(list["rows"][0]["cells"]["date"], cell, "{typed}");
+        let edit = format!("/admin/posts/{}/edit", entry.id);
+        assert_eq!(page(&app, &arts, &edit).await["values"]["published_at"], typed);
+        // And a save that types a date outside is refused, and leaves the date as it was.
+        let refused = save(
+            &app,
+            &arts,
+            "posts",
+            entry.id,
+            &[
+                ("title", typed),
+                ("status", "publish"),
+                ("published_at", "9999-12-31T00:00"),
+            ],
+        )
+        .await;
+        assert_eq!(errors(&app, &refused, &edit).await["published_at"], said, "{typed}");
+        assert_eq!(stored(entry.id).await?.unwrap().published_at, stored_as);
+    }
+    assert_eq!(otwdesign_content::published(Kind::Post).count().await?, 1);
+
+    Ok(())
+}
+
 /// A date is typed and shown in the application's time zone, and stored as the moment it names.
 #[laravel::test(app = in_rome)]
 async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Application) -> laravel::Result<()> {

@@ -1,8 +1,17 @@
-# The databases the tests run on besides SQLite: `./test-all.sh` starts them and removes them,
-# or uses them as they are when all three are already running. It names the project itself
-# (`-p content-tests`); the name below is for a person who starts them by hand.
+# The databases the tests run on besides SQLite. `./test-all.sh` asks for all three running and
+# healthy, says how to start them, and never starts, stops or removes one itself:
+#
+#   docker compose -p content-tests -f tests/databases.yml up -d --wait      start them
+#   docker compose -p content-tests -f tests/databases.yml down --volumes    remove them
+#
 # The ports are written here and nowhere else is asked: no variable moves them.
-# They hold nothing but test rows, take no password and listen on this machine only.
+#
+# They hold nothing but test rows and take no password. Each port is published on this machine's
+# own address, 127.0.0.1, so nothing on the network reaches it. That is not "this machine only":
+# another container on the same Docker engine reaches the port through the engine's gateway
+# (`host.docker.internal:54771` on Docker Desktop), as a superuser, with no password. Keep
+# nothing in these servers that a container you run shouldn't read, and remove them when the
+# tests are done.
 #
 # Each health check asks over the network, on 127.0.0.1. While an image sets itself up it runs a
 # server that answers on its socket only, and a check through the socket would say "ready" then.

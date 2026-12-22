@@ -85,8 +85,50 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
         post.text(),
         "<h1>&lt;i&gt;Plain slug&lt;/i&gt;</h1><p>Body <em>kept</em></p>"
     );
-    // A slug that is no slug's spelling finds nothing.
+    // A slug that no entry has finds nothing, and the one that something else planted has a
+    // page under its own spelling, printed as text like the rest.
     app.get("/blog/%22%3E%3Cscript%3E").await.assert_not_found();
+    let planted = app
+        .get("/blog/%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E%3Ca%20href%3D'")
+        .await;
+    planted.assert_ok();
+    assert!(
+        planted.text().starts_with("<h1>&lt;b&gt;Loud&lt;/b&gt;") && !planted.text().contains("<script>"),
+        "{}",
+        planted.text()
+    );
+
+    Ok(())
+}
+
+/// What the second review showed: one row without a date, which the table allows, answered every
+/// visitor of the home page and of its own page with an error. A row the package can't read is
+/// public nowhere, and the pages answer as if it weren't there.
+#[laravel::test(app = create)]
+async fn a_row_that_cannot_be_read_stops_no_page(app: Application) -> laravel::Result<()> {
+    row("Real", "real", "<p>Real</p>").await?;
+    for (number, column) in ["created_at", "updated_at", "public_slug"].into_iter().enumerate() {
+        let slug = format!("odd-{number}");
+        row(&format!("Odd {number}"), &slug, "<p>Odd</p>").await?;
+        let odd = db::table(TABLE).filter(db::col("slug").eq(slug));
+        match column {
+            "created_at" => odd.update(values! { created_at: None::<Timestamp> }).await?,
+            "updated_at" => odd.update(values! { updated_at: None::<Timestamp> }).await?,
+            _ => odd.update(values! { public_slug: None::<String> }).await?,
+        };
+    }
+
+    let home = app.get("/").await;
+    home.assert_ok();
+    assert!(
+        home.text().contains("Real") && !home.text().contains("Odd"),
+        "{}",
+        home.text()
+    );
+    app.get("/blog/real").await.assert_ok();
+    for number in 0..3 {
+        app.get(format!("/blog/odd-{number}")).await.assert_not_found();
+    }
 
     Ok(())
 }

@@ -34,6 +34,11 @@ impl Zone {
         at.to_zoned_datetime(self.0.clone())
     }
 
+    /// Whether `typed` is a date and a time of day as a form sends one, whatever moment it names.
+    pub(crate) fn is_typed(typed: &str) -> bool {
+        DateTime::strptime(TYPED, typed).is_ok()
+    }
+
     /// The moment a typed date and time names in this zone. Where the clocks go back and an
     /// hour comes twice, it is the first of the two; where they go forward and an hour is
     /// skipped, the time is read as if they hadn't yet.
@@ -134,7 +139,11 @@ mod tests {
 
         for wrong in ["", "tomorrow", "2026-12-22", "2026-13-01T00:00", "2026-12-22T14:30Z"] {
             assert_eq!(utc.moment(wrong), None, "{wrong:?}");
+            assert!(!Zone::is_typed(wrong), "{wrong:?}");
         }
+        // A date and a time that names no moment the clock reaches is still a date and a time.
+        assert!(Zone::is_typed("2026-12-22T14:30") && Zone::is_typed("9999-12-31T23:59"));
+        assert_eq!(utc.moment("9999-12-31T23:59"), None);
         assert!(Zone::named("Mars/Olympus").is_none());
         assert!(Zone::named("").is_none());
     }

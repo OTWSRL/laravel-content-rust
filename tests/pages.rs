@@ -609,3 +609,123 @@ async fn the_parents_offered_are_pages_the_person_is_shown(app: Application) -> 
 
     Ok(())
 }
+
+/// What the second review showed: a deleted page's children go to its parent, whoever they
+/// belong to, so a page can come to stand under a page its author isn't shown; its form then
+/// showed a parent that was none of its choices, and saved as shown it was refused.
+///
+/// A page keeps the parent it has among its choices. One its author isn't shown is offered to
+/// that page alone, without its title, and the form saves as it is shown.
+#[laravel::test(app = create)]
+async fn a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    role_with(
+        "page_writer",
+        &["access_admin", "edit_pages", "publish_pages", "delete_pages"],
+    )
+    .await?;
+    let pat = account_as("Pat", "page_writer").await?;
+    let (eves, pats) = (enter(&app, "Eve").await, enter(&app, "Pat").await);
+    let at = moment("2026-12-01T00:00:00Z");
+    // Eve's secret ─ Pat's middle ─ Pat's own. Pat was shown the middle page, their own.
+    let secret = plant(Kind::Page, &eve, "Eve's secret plan", Status::Draft, at).await?;
+    let middle = plant(Kind::Page, &pat, "Pat's middle", Status::Draft, at).await?;
+    let own = plant(Kind::Page, &pat, "Pat's own", Status::Draft, at).await?;
+    let other = plant(Kind::Page, &pat, "Pat's other", Status::Draft, at).await?;
+    set_parent(middle.id, Some(secret.id)).await?;
+    set_parent(own.id, Some(middle.id)).await?;
+    // Pat deletes the middle page: its child goes to its parent, which is Eve's.
+    bulk(&app, &pats, "pages", "trash", &[middle.id])
+        .await
+        .assert_redirect();
+    bulk(&app, &pats, "pages", "delete", &[middle.id])
+        .await
+        .assert_redirect();
+    assert_eq!(parent_of(own.id).await?, Some(secret.id));
+
+    let edit = format!("/admin/pages/{}/edit", own.id);
+    let form = page(&app, &pats, &edit).await;
+    assert_eq!(form["values"]["parent"], secret.id.to_string());
+    // The parent is among the choices, and its title is not: Pat is not shown that page.
+    assert_eq!(options(&form, "parent"), ["Pat's other", "(a page you are not shown)"]);
+    assert!(
+        !form.to_string().contains("secret plan"),
+        "nothing of the hidden page's title"
+    );
+    // Nobody else's page is offered it, and it isn't offered to a new page.
+    assert_eq!(
+        options(
+            &page(&app, &pats, &format!("/admin/pages/{}/edit", other.id)).await,
+            "parent"
+        ),
+        ["Pat's own"]
+    );
+    assert_eq!(
+        options(&page(&app, &pats, "/admin/pages/new").await, "parent"),
+        ["Pat's other", "Pat's own"]
+    );
+    // Saved as shown, through the admin's own look at the form, it is saved and stays where it is.
+    let mut sent = common::form(&[
+        ("title", "Pat's own, saved"),
+        ("status", "draft"),
+        ("parent", &secret.id.to_string()),
+        ("menu_order", "0"),
+    ]);
+    sent.push(("seen".to_owned(), form["seen"].as_str().unwrap().to_owned()));
+    let saved = app.put(&edit).with_cookies_from(&pats).form(sent).await;
+    saved.assert_redirect_to(&edit);
+    assert_eq!(notice(&app, &saved, &edit).await["kind"], "success");
+    let now = stored(own.id).await?.unwrap();
+    assert_eq!(
+        (now.title.as_str(), now.parent_id),
+        ("Pat's own, saved", Some(secret.id))
+    );
+    // The hidden page is still nobody's to choose: another page of Pat's is refused under it,
+    // and Pat's page, once moved away, is not let back.
+    let refused = save(
+        &app,
+        &pats,
+        "pages",
+        other.id,
+        &[
+            ("title", "Pat's other"),
+            ("status", "draft"),
+            ("parent", &secret.id.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        errors(&app, &refused, &format!("/admin/pages/{}/edit", other.id)).await["parent"],
+        "Choose one of the options for Parent."
+    );
+    save(
+        &app,
+        &pats,
+        "pages",
+        own.id,
+        &[("title", "Pat's own"), ("status", "draft"), ("parent", "")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(parent_of(own.id).await?, None);
+    let back = save(
+        &app,
+        &pats,
+        "pages",
+        own.id,
+        &[
+            ("title", "Pat's own"),
+            ("status", "draft"),
+            ("parent", &secret.id.to_string()),
+        ],
+    )
+    .await;
+    assert!(errors(&app, &back, &edit).await["parent"].is_string());
+    assert_eq!(parent_of(own.id).await?, None);
+    // The editor, who is shown the page, reads its title among the choices as ever.
+    set_parent(own.id, Some(secret.id)).await?;
+    assert!(options(&page(&app, &eves, &edit).await, "parent").contains(&"Eve's secret plan".to_owned()));
+
+    Ok(())
+}

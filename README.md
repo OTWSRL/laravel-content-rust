@@ -34,15 +34,21 @@ Register the provider beside the admin's own in `src/app.rs`, with the same user
 })
 ```
 
-The provider brings its migration and Spatie's sluggable provider along. The admin's provider is the application's
-to add, with whatever middleware it puts on its admin.
+The provider brings its migrations and Spatie's sluggable provider along. The admin's provider is the
+application's to add, with whatever middleware it puts on its admin.
 
 Then:
 
 ```sh
-cargo run -- migrate              # creates the table otw_content_entries
+cargo run -- migrate              # creates the table otw_content_entries, or brings it forward
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
+
+There are two migrations. The first makes the table as the first version had it, and is never edited. The second
+adds `public_slug`, gives every published and scheduled row its own, and moves the unique index to it (see
+"Slugs"). A database made by the first alone, with rows in it, is brought forward by `migrate`:
+`tests/upgrade.rs` runs exactly that on all four databases, and a run that stopped half way on MySQL or MariaDB,
+which can't undo a change to a table.
 
 `admin:install` can run any number of times, as the admin's README says. If the application already has Spatie
 permissions under one of the names below, such as `edit_posts`, it stops and names them: see "Installing" there.
@@ -85,7 +91,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `publish_posts` | publish, and choose the date | yes | yes | yes | | |
 | `edit_published_posts` | change posts that are published or scheduled | yes | yes | yes | | |
 | `delete_posts` | move their own posts to the Trash, restore and delete them | yes | yes | yes | yes | |
-| `delete_others_posts` | the same for other people's posts that they are shown: all of them with `edit_others_posts`, the published ones without | yes | yes | | | |
+| `delete_others_posts` | the same for other people's posts that they are shown: all of them with `edit_others_posts`; without it the published ones, and in the Trash the ones that were published | yes | yes | | | |
 | `delete_published_posts` | the same for posts that are published or scheduled | yes | yes | yes | | |
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
 
@@ -125,6 +131,17 @@ parent picker, and at the edit screen and in a bulk action they answer exactly a
 WordPress a contributor sees the titles of everyone's drafts in the list. Here a title that isn't public is shown
 only to those who may edit the entry.)
 
+Whoever may move an entry to the Trash may restore it. So someone who holds `delete_others_posts` without
+`edit_others_posts` is also shown, in the Trash, other people's entries that went there from public: ones that
+were published, with a date that has come. They could have moved them there. An entry that was scheduled when it
+went to the Trash is among them once its date has passed, though it was never public; a draft never is.
+(`whoever_may_trash_an_entry_may_restore_it` in `tests/roles.rs`.)
+
+Every answer about what a person is shown is taken from one condition, asked of the database: the page of rows,
+the counts above the list, the months of its filter and a search's total. A row is in all of them or in none
+(`tests/unknown.rs` and `nothing_comes_out_before_its_date_however_the_date_is_spelled` compare them, row by row,
+before and after a hidden row is written).
+
 Two things do say that an entry exists without showing it. Someone who publishes under a slug that a published or
 scheduled entry has is given a number, so a person who may publish can learn that someone else's scheduled entry
 has that slug; drafts, entries waiting for review and entries in the Trash say nothing this way. And ids count up,
@@ -141,7 +158,8 @@ taken away, or while their password was set anew, is refused. A request that onl
 it arrived.
 
 Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
-out, or a session row deleted or run out, while a save waits does not stop that save. And an account that the
+out, or a session row deleted or run out, while a save waits does not stop that save: the reviewer deleted every
+session row while a save and a bulk action waited, and both were carried out. And an account that the
 application leaves out of `AdminUser::admin_users()` is drawn its forms and refused every change, since a change
 reads the account again through that query: keep the accounts that work in the admin inside it.
 
@@ -155,10 +173,38 @@ date still to come is **Scheduled**: the list says so, it is in none of what the
 its time comes it is published. Nothing runs to make that happen: no scheduler, no queue, no cron. Every reading
 asks for what is public at that moment.
 
-A row that something else wrote under a status of its own, or with a remembered status of its own (the
-`trashed_status` column), is an error at no screen and in neither of the two functions. It is not public. In the admin it is a draft that only someone
-who may edit other people's entries is shown, its own author included among those who aren't; saved or moved to
-the Trash there, it becomes a row this version knows. `Entry` reads such a status as `Status::Unknown`.
+### Rows this version doesn't know
+
+The table can hold rows the package never writes: an import wrote them, or the application's own code, or a hand
+in a database client. A row is one this version doesn't know when any of these is true of it:
+
+- its status, or the status it remembers from before the Trash (`trashed_status`), is not one of the four, by its
+  own spelling: `Publish` and `publish ` are not `publish`, whatever MySQL makes of capitals;
+- it is published and has no `public_slug`;
+- one of its three dates (`published_at`, `created_at`, `updated_at`) is missing or is not a date this version
+  reads. An entry's date lies between 1 January 1000 and 30 December 9999, in UTC, which is what every database's
+  column holds and the framework reads. PostgreSQL's `infinity`, MySQL's and MariaDB's `0000-00-00`, a date with no
+  day (`2026-05-00`) and a day its month doesn't have (`2026-02-31`), which those two store when told not to refuse
+  them, are none;
+- on SQLite, which keeps a date as text and takes a value of any kind in any column: a date in another spelling
+  than the framework's (`2026-12-22T14:30:00+00:00`, with no fraction of a second or one of three, six or nine
+  digits), or text where a number belongs, and so on.
+
+Such a row is an error at no screen and in neither of the two functions. It is public nowhere. In the admin it is
+a draft that only someone who may edit other people's entries is shown, its own author included among those who
+aren't. Saved from its form, it becomes a row this version knows: the save writes every column the rule looks at.
+Moved to the Trash it becomes one too, with a date that couldn't be read set to the time of the move; on SQLite a
+value of the wrong kind in a column the Trash doesn't write (the title, say) keeps the row a draft until it is
+saved. `Entry` reads a status it doesn't know as `Status::Unknown`.
+
+`tests/unknown.rs` writes each such shape into each column it can stand in, on each database, and asks every door:
+the two functions, every list as an editor, as the row's own author and as a contributor, the edit screen, a save
+and the bulk actions. On SQLite it also writes three thousand dates broken at random, up to a megabyte long.
+
+One spelling of a date is what makes SQLite's comparison of the texts the comparison of the moments. It costs
+SQLite a pattern match and one call of its own date function for each date of each row a list or a count passes,
+and nothing on the other three: no query was added for it anywhere. On SQLite, write dates through the model, or
+as the framework spells them.
 
 The date:
 
@@ -169,6 +215,8 @@ The date:
 - A published entry keeps its date until someone types another.
 - A date still to come is kept through every save, published or not: that is the plan for the entry.
 - Only someone who may publish chooses the date. For anyone else the field is shown and not read.
+- "Publish on" takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it. One outside is
+  refused with a message that says so: stored, it would make the entry a row this version can't read.
 
 The Trash:
 
@@ -181,12 +229,25 @@ The Trash:
   are left as they are, and the message says how many.
 - Moving a published entry to the Trash frees its address at once, as in WordPress: another entry may be published
   under its slug, and the restored draft is given a number if it is published again.
-- A page deleted for good gives its child pages to its own parent, as in WordPress, whoever those pages belong to;
-  the log line of the deletion says how many there were.
+- A page deleted for good gives its child pages to its own parent, as in WordPress, whoever those pages belong to.
+  The log line of the deletion says how many there were, and the lines after it name every one by its key.
 
 A form opened before someone else's change saves nothing: the person is told, and gets the form again as the entry
 is now. The check is made again inside the save's transaction, where nothing can slip in between. As the admin's
 README says, a save that doesn't say what its form showed, from a script, is taken as it is.
+
+## Titles
+
+A title needs at least one letter, digit, punctuation mark or symbol, as Unicode files characters: `!!!` and `🎉`
+are titles. One made only of spaces, of marks that go on another character, or of control and format characters
+(the zero-width space and joiners, the soft hyphen) is refused, at an add and at a save. The admin itself refuses
+a line break, a NUL, and the marks that change the direction text is read in.
+
+That rule is Unicode's filing, and promises nothing about what a font draws. Unicode files a few characters that
+draw as nothing among the letters and the symbols (the Hangul fillers, the blank Braille pattern, the musical
+null notehead), and a title made of those is taken. A list of such characters was kept here once, and the next
+review found two it didn't have; none is kept now
+(`a_title_is_judged_by_unicodes_groups_and_nothing_else`, over every character there is).
 
 ## Slugs
 
@@ -197,6 +258,13 @@ kind share a slug: the table has a unique index on the kind and `public_slug`, a
 the entry is published or scheduled and nothing otherwise, on all four databases. A draft, an entry waiting for
 review and an entry in the Trash keep the slug their author asked for, whoever else has it: they take no slug away
 from anyone. A post and a page may share a slug.
+
+Whether two slugs are one is the database's to say, and it is asked: which slugs are taken, and which entry a slug
+finds, are comparisons the database makes, the way its unique index makes them. For the slugs the package writes
+(lowercase letters, digits and hyphens) every database agrees. For a slug that something else stored with a
+capital or an accent they don't: PostgreSQL and SQLite hold `Hello`, `héllo` and `hello` for three slugs, MySQL
+and MariaDB for one. So on those two an entry published as `hello` beside a stored `Hello` is given `hello-2`, at
+its first save (`a_slug_another_spelling_holds_is_taken_where_the_database_says_so`).
 
 - Left empty, the slug is made from the title, by Spatie's sluggable package: `Crème brûlée` is `creme-brulee`,
   `Привет, мир` is `privet-mir`, punctuation is dropped. A title that leaves nothing, such as `!!!`, gives `post` or
@@ -214,6 +282,11 @@ isn't being published. Twenty numbers are tried; past those the slug ends in a f
 the save. When two saves at the same moment choose the same slug, the index refuses the second: that person is
 told, and saves again.
 
+Left as it is: scheduled entries hold their slugs, so whoever may publish can use the numbers up. The reviewer had
+an author schedule twenty-one posts called "Summer Sale" for 2031; the editor's "Summer Sale", published that day,
+came out as `summer-sale-hpb10e2i4o`. The editor can type another slug. Nothing here limits how many entries one
+person schedules under one title.
+
 A row written through `Entry` gets its `public_slug` from its status and its slug as it is written. A row that an
 import writes straight into the table is public once its status is `publish` and its `public_slug` is set.
 
@@ -223,11 +296,25 @@ A page has a parent and an order among its siblings. Pages go ten levels deep: a
 eleventh level is refused with a message that says so, and the parent picker offers the pages that have room.
 
 A move holds the moved page's own row and no other, as a save of anything does: nothing locks the tree. So two
-moves at the same moment can, rarely, each put a page under the other, or make an eleventh level, as they can in
-WordPress. That is harmless here: the package reads the tree in one pass over the pages, goes no deeper than the
-limit and passes each page once, so a screen takes time in step with the number of pages whatever shape the rows
-are in; the pages of a loop are offered in the picker like any top page, and each can be moved again. A parent that isn't there, or isn't a page, is read as no
-parent: the page is a top page, and saving its form makes it one in the table.
+moves at the same moment can each put a page under the other, or make an eleventh level, as they can in
+WordPress, and whoever sends two moves at once can do it at will. The reviewer measured it (review f2, debug
+build): two pages each moved under the other in the same moment were left in a loop in 13, 14 and 13 of 20 tries
+on PostgreSQL, MySQL and MariaDB; three pages in 19 or 20 of 20; twelve levels in 16 of 20. Someone who holds
+`edit_pages` and `delete_pages` alone looped two of their own pages in three tries, and deleting one of them left
+the other as its own parent with an editor's published page under it.
+
+What that costs is the shape of the tree, and nothing else: the package reads the tree in one pass over the pages,
+goes no deeper than the limit and passes each page once, so a screen takes time in step with the number of pages
+whatever shape the rows are in (`a_tree_in_any_shape_opens_and_can_be_mended`,
+`a_walk_costs_no_more_for_the_worst_shape_of_tree`); the pages of a loop are offered in the picker like any top
+page, and each can be moved again. A parent that isn't there, or isn't a page, is read as no parent: the page is a
+top page, and saving its form makes it one in the table.
+
+A page keeps the parent it has among its choices, so its form saves as it is shown. A page can stand under a
+parent that would not be offered to it: one its author isn't shown (a deleted page's children go to its parent,
+whoever they belong to), one in the Trash, or one that two moves at once left it too deep under. Such a parent is
+offered to that page alone, and one the person isn't shown is offered without its title, as "(a page you are not
+shown)" (`a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown`).
 
 An application that builds a menu from `parent_id` reads rows that may be in any of those shapes, and should walk
 them the same way: stop at a depth, and at a page already passed.
@@ -259,22 +346,36 @@ let latest = published(Kind::Post).limit(10).get().await?;
 `text` there is the application's own escaping (`&`, `<`, `>`, `"`, `'`), or its template engine's.
 
 **Escape everything but the body.** The title, the excerpt, the slug and whatever else a page prints of an entry
-are text, and a row that something else wrote can hold anything in them: `site/src/pages.rs` shows it. The body is
-HTML, and it is clean only when it was written through the admin, which cleans what its editor saves (see
-"Formatted text" in the admin's README for what is kept). An entry written to the table by anything else, such as
-an import or the application's own code, is stored as written: clean its body with `otwdesign_admin::clean_html`
-before printing it.
+are text, and a row that something else wrote can hold anything in them: `site/src/pages.rs` shows it, and
+`site/tests/pages.rs` plants such a row.
+
+**The body is HTML, printed as it is stored, and it is not always filtered.** As in WordPress, whoever holds the
+admin's `unfiltered_html` capability saves the HTML they wrote, scripts and styles included: as installed, an
+administrator and an editor. They are trusted with the site's pages, and what they write runs in every visitor's
+browser. Everyone else's body (an author's, a contributor's) is filtered by the admin before this package is handed
+it, by `otwdesign_admin::filter_html`: see "Formatted text" in the admin's README for what is kept.
+`ADMIN_UNFILTERED_HTML=false` filters everyone's. So a stored body was written by someone trusted with the site,
+or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_text`). Two things follow:
+
+- Give `unfiltered_html` only to people you would hand the site's templates to. Taking it away from a role
+  filters what that role saves from then on, and changes nothing already stored.
+- An entry written to the table by anything else, such as an import or the application's own code, is stored as
+  written. Filter its body with `otwdesign_admin::filter_html` first, unless its writer is trusted as an editor is.
 
 - `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
   `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Don't `.get()` every entry with
   its body to show ten titles.
-- `find_published(kind, slug)` is one entry or `None`. An entry is found by its public slug's exact spelling:
-  capitals, an accent or a space find nothing, on every database.
-- Neither hands out an entry before its date, whatever wrote the row and however its date is spelled. PostgreSQL,
-  MySQL and MariaDB keep a date as a moment. SQLite keeps it as text and compares it as text, so each entry's date
-  is read again as a moment before the entry is handed out. A row that something else wrote on SQLite in another
-  spelling than the framework's is therefore not handed out early. It can be counted by `.count()`, sorted by its
-  text, or held back past its date: write dates through the model there, or as the framework spells them.
+- `find_published(kind, slug)` is one entry or `None`. The database compares the slug, as its unique index does:
+  see "Slugs". On PostgreSQL and SQLite an entry is found under its public slug's exact spelling and no other. On
+  MySQL and MariaDB it is also found under the spellings those two hold for the same slug (`Summer-Sale`,
+  `summér-sale`), so one entry there can answer at more than one address; no two entries can answer at one. A
+  slug that something else stored with a capital or an accent has a page under its own spelling everywhere
+  (`an_entry_is_found_under_its_slug_as_the_database_compares_it`).
+- Neither hands out an entry before its date, whatever wrote the row and however its date is spelled, and
+  `.count()` counts what `.get()` hands out. PostgreSQL, MySQL and MariaDB keep a date as a moment. SQLite keeps
+  it as text and compares it as text: there a date in another spelling than the framework's makes the row one
+  this version doesn't know, which is public never (see "Rows this version doesn't know").
+- Neither is ever an error for what a row holds: a row the package can't read is left out.
 - A route that shows entries is the application's, with the application's rules. These functions check no
   permission: what they hand out is public.
 - A page that caches what it shows should remember that a scheduled entry appears by the clock, with no event to
@@ -304,20 +405,27 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Saving a post | 8; 9 when it is published under a slug it didn't have; and one more when the form says what it showed |
 | Adding a page under another | 6 (7 on MySQL) |
 | Moving a page under another | 11 |
-| Moving entries to the Trash | 9 at most: one statement for each status among them |
-| Restoring entries, or deleting posts for good | 7 |
-| Deleting pages for good | 8, and one more for each page that takes their children: 9 when they had one parent |
+| Moving entries to the Trash | 10 at most: one statement for each status among them |
+| Restoring entries, or deleting posts for good | 8 |
+| Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
 The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
 number. A save's count includes what the admin itself reads of the form before it hands the save on, and the
 account and its grants read again inside the transaction.
+
+A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:
+once with nothing held, to find the entries that are the person's to act on, and once to hold those. A row this
+version doesn't know, moved to the Trash, takes a statement of its own.
 
 Three costs do grow, each inside one query:
 
 - The counts above a list are one grouped query over the entries of the kind that the person is shown.
 - A page's form reads the id, title and parent of every page, to offer the parents and to keep a page from being put
   under itself or too deep. A save that moves a page under another reads them once more, after it holds the page.
-  Neither holds them: see "Pages". What is then done with them takes time in step with their number.
+  Neither holds them: see "Pages". What is then done with them takes time in step with their number. Left as it
+  is: every page form carries every page's title, and whoever can add pages can make that large. The reviewer
+  measured a release build with 100,000 pages of 200-character titles: one form is 22 MB and takes 0.27 s, and
+  sixteen asked for at once took the process from 29 MB to 1.17 GB and a visitor's home page to 1.3 s.
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
@@ -329,15 +437,18 @@ about the four capabilities for editing, and a bulk action about the three for d
 ## What is logged
 
 Adding, saving, trashing, restoring and deleting an entry each leave a line through `tracing`, at `info`, with the
-actor's id, the entry's id, the kind and the status or action, and nothing that was typed; a deleted page's line
-also says how many child pages went to its parent. A change runs to its end and leaves its line whatever becomes of
-the request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A
-change that is refused leaves no line.
+actor's id, the entry's id, the kind and the status or action, and nothing that was typed. A deleted page's line
+also says how many child pages went to its parent, and lines after it name each of them by its key, with the page
+they went to, a hundred keys to a line. A change runs to its end and leaves its line whatever becomes of the
+request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
+that is refused leaves no line (`tests/record.rs`).
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
-two leaves the change without its line. And since a change is carried out after its sender has left, a client that
-sends many and leaves has them all carried out one after the other: nothing here bounds how many wait. A limit on
-requests in front of the admin is the application's to set.
+two leaves the change without its line: the reviewer killed the process eight times under load, and 14 of 7,244
+adds that were kept had no line. And since a change is carried out after its sender has left, a client that sends
+many and leaves has them all carried out one after the other: nothing here bounds how many wait (the reviewer sent
+3,000 abandoned saves of one entry; 406 were carried out, and a visitor's page was never slower than 0.05 s). A
+limit on requests in front of the admin is the application's to set.
 
 ## Databases
 
@@ -346,11 +457,35 @@ Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run
 something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
 row under a kind of its own is in neither screen. On SQLite one writer works at a time, whatever the rows.
 
-A change holds the rows of the entries it changes: the entry a form saves, the entries a bulk action has ticked,
-and the children of a page as it is deleted. Two changes at the same moment can still each wait for a row the
-other has, as two that publish under one slug do on MySQL. The database then ends one of them, undone whole, and
-that change is run again from the start, reading again everything that decides it. A change the database goes on
-ending is answered with an error and has changed nothing.
+### What a change holds
+
+A change holds the rows of the entries it changes: the entry a form saves; the ticked entries that are the
+person's to act on; and, when pages are deleted, the child pages that were under them when the action began.
+
+- **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
+  held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
+  held row and of what the person holds now. Before, every ticked row was held first: a contributor ticking two
+  hundred of an editor's hidden drafts, twenty requests at a time, changed nothing and kept the editor's actions
+  waiting up to 5.1 s and a visitor's page 3.0 s on PostgreSQL (measured here, debug build, the reviewer's probe);
+  now 0.2 s and 0.07 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
+  the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
+  it: the answers come back while it is still held.
+- **Rows are held in the order of their keys, on every database**, so two changes over the same entries never
+  each wait for a row the other has. PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
+  every row a statement passes on its way, a write's as well as a read's, and choose that way themselves: there the
+  read that holds rows and every write of rows named by their keys is told to go by the key, and then passes the
+  rows it names and no others. Without either, bulk actions over the same posts ended each other: with eight
+  people each ticking a hundred of two hundred posts, the server ended 78 transactions on PostgreSQL with the
+  order left out, and 48 on MySQL and 137 on MariaDB with the order asked for and the way left to them, and
+  answered 12, 5 and 22 of 120 actions with an error. With both, none on any of the three. That load is a round
+  of `tests/concurrency.py`, which reads the server's own count of deadlocks.
+- **A change the database ends is run again**, up to three times, from the start, reading again everything that
+  decides it. That is a second line, and no round above needs it. What is left for it is what a unique index does
+  on MySQL and MariaDB when several changes publish under one slug in the same moment and one of them is taken
+  back. A change the database goes on ending is answered with an error and has changed nothing.
+
+Left as it is: a page put under a page that is deleted in the same moment keeps that parent, and is read from
+then on as a top page.
 
 ## Deleting users
 
@@ -374,17 +509,29 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 The admin is a path dependency, expected beside this folder as `laravel-admin-rust-next` (its branch
 `content-fields`) until that branch is merged; then the path in `Cargo.toml` becomes `../laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `ffe301c` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
+against, `52d1e4f` of that branch. Left as it is: that pin is moved by hand, to the admin's merge commit when the
 branch is merged, and the job can't run until the commit is on GitHub and the secret it reads the admin with
-exists.
+exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script, `cargo fmt`, `cargo clippy`, the Rust
-tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of two requests at the same moment
+tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers. The servers are
-containers from `tests/databases.yml`, so Docker has to be running. They are the script's own: the Compose project
-`content-tests`, on ports 54771, 33771 and 33772 of this machine. No variable names another project or port. When
-none of the three is running the script starts them and removes them again; when all three are, it uses them as
-they are and removes nothing but its databases; with one or two running it stops and says so.
+containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
+this machine. No variable names another project or port.
+
+The script never starts, stops or removes a container. It asks for all three running and healthy, and otherwise
+prints how to start them and stops:
+
+```sh
+docker compose -p content-tests -f tests/databases.yml up -d --wait      # before
+./test-all.sh
+docker compose -p content-tests -f tests/databases.yml down --volumes    # when you are done
+```
+
+Those servers take no password. Their ports are published on this machine's own address, 127.0.0.1, so nothing
+on the network reaches them. Another container on the same Docker engine does: while the tests ran, the reviewer
+reached the PostgreSQL server from a container at `host.docker.internal:54771`, as a superuser. Keep nothing in
+them that a container you run shouldn't read, and remove them when the tests are done.
 
 The script makes and drops the databases `content_tests` and `content_e2e`, and the copies of the first that the
 framework makes (`content_tests_<number>` and `content_tests_unit_<number>`). It touches no other, and two runs at
@@ -409,10 +556,19 @@ Then open http://127.0.0.1:8771/admin and sign in as `admin@example.test`, `edit
 `author@example.test`, `contributor@example.test` or `subscriber@example.test` with that password. The script
 empties the database it runs on. So it runs on its own SQLite file, or, with `E2E_DATABASE` set to `postgres`,
 `mysql` or `mariadb`, on the database named `content_e2e` on that server of `tests/databases.yml`, and on nothing
-else: it takes no address and no port. It starts the binary that cargo reports it built.
+else: it takes no address and no port, and stops when `E2E_DATABASE_URL` is set. It starts the binary that cargo
+reports it built.
 
 There are no browser tests in this version: the screens are the admin's own pages, which its browser tests cover.
 
 ## License
 
-Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright 2026 OTW SRL.
+GNU General Public License, version 2 or (at your option) any later version; see [LICENSE](LICENSE) and
+[NOTICE](NOTICE). Copyright 2026 OTW SRL.
+
+This package is built with OTW Admin, which is under that licence because the editor it ships for formatted
+text, TinyMCE, is; so this package is too. Two things follow for an application, as the admin's README says.
+Built with these crates and handed to someone else, the application's program is under the GPL too; running it on
+your own servers hands it to nobody. And some crates the framework itself is built with are under the Apache
+License 2.0 alone, which goes with version 3 of the GPL and not with version 2, so such a program is distributed
+under version 3 or later.

@@ -2,15 +2,14 @@
 # Everything CI runs, in one command: ./test-all.sh
 # It stops at the first failure and exits with that step's status.
 #
-# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of two requests at
-# once on the three servers. The servers come from tests/databases.yml, so Docker has to be
-# running: this starts them and removes them again, or uses them as they are when all three are
-# already running.
+# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at
+# once on the three servers. The servers come from tests/databases.yml and have to be running:
+# this script says how to start them, and never starts, stops or removes them itself.
 #
-# They are this script's own: the Compose project `content-tests`, listening on 54771
-# (PostgreSQL), 33771 (MySQL) and 33772 (MariaDB), on this machine only. No variable names
-# another project or another port: this script makes and drops databases, and they are on these
-# servers and no others.
+# They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 33771 (MySQL)
+# and 33772 (MariaDB), on this machine's own address. No variable names another project or
+# another port: this script makes and drops databases, and they are on these servers and no
+# others.
 #
 # The databases it makes and drops are `content_tests`, `content_e2e` and the copies of the first
 # that the framework makes for tests running at once, `content_tests_<number>` and
@@ -18,6 +17,13 @@
 set -eu
 # A shell that sets this would send `cd` to another folder of the same name.
 unset CDPATH
+# The start script is told its database by this script, each time it is run. What a shell
+# exported for it earlier plays no part.
+unset E2E_DATABASE E2E_DATABASE_URL
+# Nothing here runs Compose, and what a shell set for it reaches nothing this script starts.
+for name in $(env | sed -n 's/^\(COMPOSE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$name"
+done
 cd "$(dirname "$0")"
 # The application this script starts, once it has started one. Nothing a shell exported under
 # this name is ever stopped by the script.
@@ -25,10 +31,6 @@ site=
 
 step() { printf '\n== %s\n' "$1"; }
 
-# The project and the file are named here, and what a shell may have set for either is put
-# aside: this script starts, empties and removes containers, and they are these and no others.
-unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
-DATABASES="docker compose -p content-tests -f tests/databases.yml"
 postgres() { docker exec content-tests-postgres-1 psql -U postgres "$@"; }
 mysql() { docker exec content-tests-mysql-1 mysql -uroot "$@"; }
 mariadb() { docker exec content-tests-mariadb-1 mariadb -uroot "$@"; }
@@ -53,6 +55,18 @@ for asked in 'postgres://postgres@127.0.0.1:54771/content_e2e' 'mysql${E2E_PASSW
             ;;
     esac
 done
+# An address is refused out loud, not passed over: whoever sets one expects it to be used.
+if said=$(E2E_DATABASE_URL='postgres://postgres@127.0.0.1:54771/content_e2e' E2E_PASSWORD=x ./e2e/serve.sh 2>&1); then
+    echo "e2e/serve.sh ran with E2E_DATABASE_URL set" >&2
+    exit 1
+fi
+case "$said" in
+    "E2E_DATABASE_URL is not read"*) ;;
+    *)
+        echo "e2e/serve.sh did not refuse E2E_DATABASE_URL: $said" >&2
+        exit 1
+        ;;
+esac
 ./tests/built.sh
 
 step "Rust: format, lint"
@@ -64,19 +78,20 @@ if ! docker info >/dev/null 2>&1; then
     echo "Docker isn't running, and the tests need it for PostgreSQL, MySQL and MariaDB. Start Docker and run this again." >&2
     exit 1
 fi
-# The three servers are this script's to start when none of them is running, and then to remove.
-# Running already, they are someone's who is using them: they are used as they are, never
-# started again, since Compose replaces a running container, data and all, when the file or the
-# settings it is started from differ by a line from the ones it was made from.
-running=$($DATABASES ps -q --status running | wc -l | tr -d ' ')
-case "$running" in
-    0) already_up= ;;
-    3) already_up=yes ;;
-    *)
-        echo "$running of the three database containers are running. Start all three or stop them, and run this again." >&2
+# The three servers are not this script's to start, stop or remove. Five versions of it and of
+# the admin's tried to tell their own containers from someone else's, and each got it wrong once,
+# with someone's databases gone. So it asks for all three, running and healthy, and touches
+# nothing of theirs but its own two databases and the copies the tests make of one of them.
+START="docker compose -p content-tests -f tests/databases.yml up -d --wait"
+for server in postgres mysql mariadb; do
+    state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "content-tests-$server-1" 2>/dev/null || true)
+    if [ "$state" != "running healthy" ]; then
+        echo "The test database content-tests-$server-1 isn't running and healthy (it is: ${state:-not there})." >&2
+        echo "Start the three with:  $START" >&2
+        echo "and remove them when you are done with:  docker compose -p content-tests -f tests/databases.yml down --volumes" >&2
         exit 1
-        ;;
-esac
+    fi
+done
 # Drops a database of this script's own and no other: one of the two it makes, or a copy of the
 # tests' database by the exact names the framework gives its copies. Anything else is refused
 # here, whatever the list it came from holds.
@@ -107,23 +122,18 @@ drop_copies() {
     done
 }
 made_databases=
-clean_up() {
+tidy_up() {
     if [ -n "$site" ]; then kill "$site" 2>/dev/null || true; fi
-    if [ -z "$already_up" ]; then
-        $DATABASES down --volumes >/dev/null 2>&1 || true
-    elif [ -n "$made_databases" ]; then
+    if [ -n "$made_databases" ]; then
         drop_copies
         for server in postgres mysql mariadb; do
             for database in content_tests content_e2e; do drop "$server" "$database"; done
         done
     fi
 }
-trap clean_up EXIT
+trap tidy_up EXIT
 # An interrupt ends the script through the same door, so nothing it started is left running.
 trap 'exit 130' INT TERM
-if [ -z "$already_up" ]; then
-    $DATABASES up -d --wait
-fi
 # The tests reach the servers by their ports, and this script by their containers' names. Where
 # the two don't meet (containers of this name made some other way), the tests would run on
 # whatever else listens there: so each container is asked where it listens.
@@ -131,7 +141,9 @@ for server in "postgres 5432 54771" "mysql 3306 33771" "mariadb 3306 33772"; do
     set -- $server
     listens=$(docker port "content-tests-$1-1" "$2" 2>/dev/null || true)
     if [ "$listens" != "127.0.0.1:$3" ]; then
-        echo "content-tests-$1-1 listens on '$listens' and not on 127.0.0.1:$3. Remove the three containers and run this again." >&2
+        echo "content-tests-$1-1 listens on '$listens' and not on 127.0.0.1:$3: it wasn't made from tests/databases.yml." >&2
+        echo "Remove the three with:  docker compose -p content-tests -f tests/databases.yml down --volumes" >&2
+        echo "and start them with:  $START" >&2
         exit 1
     fi
 done
@@ -167,7 +179,7 @@ LIST
 # site's own, and gone with the database it is in.
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 while IFS='|' read -r name url sql <&3; do
-    step "Two requests at once on $name"
+    step "Requests at once on $name"
     if ! port_is_free; then
         echo "Something is listening on port $PORT, and it isn't this script's site." >&2
         exit 1

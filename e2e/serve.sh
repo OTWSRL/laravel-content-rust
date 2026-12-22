@@ -18,6 +18,14 @@ cd "$(dirname "$0")"
 here=$(pwd)
 run="$here/.run"
 
+# The admin's start script once read an address from this variable. Whoever sets it here expects
+# it to be used, and would have their tables dropped somewhere else: say so, and stop.
+if [ -n "${E2E_DATABASE_URL:-}" ]; then
+    echo "E2E_DATABASE_URL is not read: this script empties its database, so it takes no address." >&2
+    echo "Set E2E_DATABASE to sqlite, postgres, mysql or mariadb, and unset E2E_DATABASE_URL." >&2
+    exit 1
+fi
+
 case "${E2E_DATABASE:-sqlite}" in
     sqlite)
         connection=sqlite

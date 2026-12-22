@@ -250,10 +250,15 @@ fn spelled(column: &'static str, status: Status) -> Condition {
     db::col(column).eq(status.name()) & db::col(column).like_case_sensitive(status.name())
 }
 
+/// The database the entries are on.
+pub(crate) fn driver() -> Option<Driver> {
+    db::default_connection().ok().map(|connection| connection.driver())
+}
+
 /// Whether the entries are on SQLite, which keeps a date as text, compares it as text, and takes
 /// any kind of value in any column.
 fn on_sqlite() -> bool {
-    db::default_connection().is_ok_and(|connection| connection.driver() == Driver::Sqlite)
+    driver() == Some(Driver::Sqlite)
 }
 
 /// The spellings of a date that the framework writes on SQLite: `2026-12-22T14:30:00+00:00`,
@@ -283,14 +288,30 @@ fn written(column: &'static str) -> Condition {
     ))))
 }
 
+/// On MySQL and MariaDB: rows whose date in `column` names a day there is. Both store, when told
+/// not to refuse them, a date with no month or no day (`2026-00-00`) and a day its month doesn't
+/// have (`2026-02-31`), and the framework reads neither. The day has to be one of its month's,
+/// by the server's own calendar.
+fn on_the_calendar(column: &'static str) -> Condition {
+    // A column name of this table: nothing here was typed by anyone.
+    Condition::from(db::raw!(AssertSqlSafe(format!(
+        "(coalesce(dayofmonth({column}) between 1 and dayofmonth(last_day({column})), 0) = 1)"
+    ))))
+}
+
 /// Rows whose date in `column` is one this version reads: there is one, and it lies between
 /// [`earliest`] and [`latest`]. A column without a date, PostgreSQL's `infinity`, a date before
-/// the year 1000 and MySQL's `0000-00-00` are none; nor, on SQLite, is a date in another
-/// spelling than the framework's.
+/// the year 1000 and MySQL's `0000-00-00` are none; nor is a day no calendar has, nor, on
+/// SQLite, a date in another spelling than the framework's.
 fn dated(column: &'static str) -> Condition {
     let within = db::col(column).is_not_null() & db::col(column).ge(earliest()) & db::col(column).le(latest());
 
-    if on_sqlite() { written(column) & within } else { within }
+    match driver() {
+        Some(Driver::Postgres) => within,
+        Some(Driver::MySql | Driver::MariaDb) => on_the_calendar(column) & within,
+        // SQLite, and the safe side for a database nobody has named.
+        _ => written(column) & within,
+    }
 }
 
 /// On SQLite, where a column takes a value of any kind: rows whose columns each hold the kind
@@ -483,8 +504,9 @@ pub fn published(kind: Kind) -> Published {
 ///
 /// Returns the database's error when the query fails.
 pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<Entry>> {
-    // No stored slug is longer than its column, and PostgreSQL takes no text with a NUL in it.
-    if slug.is_empty() || slug.chars().count() > crate::slug::MAX || slug.contains('\0') {
+    // PostgreSQL takes no text with a NUL in it, as a value or to compare with: no slug stored
+    // there has one, and asking for one would be an error instead of an answer.
+    if slug.contains('\0') {
         return Ok(None);
     }
     let found = published(kind)
