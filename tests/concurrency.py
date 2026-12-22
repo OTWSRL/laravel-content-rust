@@ -500,7 +500,11 @@ def nobody_holds_a_row_by_ticking_it(number):
     draft, ticks it beside a post of their own, saves to it, and asks to delete it. A row is held only
     once it is the person's to act on, so none of the three waits for the held row: all are answered while
     it is still held, and the contributor's own post is moved. (Before, each of them took the row first and
-    asked afterwards: the lowest role could keep anyone's rows held. The second review's F1.)"""
+    asked afterwards: the lowest role could keep anyone's rows held. The second review's F1.)
+
+    The contributor then ticks forty posts of their own and nothing else. The rows named are the rows held,
+    on every server: MySQL, left to choose its own way to forty of a kind's rows, goes by the index on the
+    kind and waits for the held row, which nobody ticked (4.4 s where it now takes 0.06 s)."""
     scenario = "a row that isn't the person's to act on"
     eves, cys = login("editor@example.test"), login("contributor@example.test")
     hidden = add(eves, f"{RUN} hidden {number}")
@@ -515,11 +519,15 @@ def nobody_holds_a_row_by_ticking_it(number):
         call(cys, "PUT", f"/admin/posts/{hidden}/edit", fields("Taken")),
         call(cys, "POST", "/admin/posts/bulk", {"action": "delete", "ids[]": [str(hidden)]}),
     ]
+    many = planted(f"{RUN} many {number}", 40, CY)
+    answers.append(call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry) for entry in many]}))
     waited = time.monotonic() - started
     still_held = holder.is_alive()
     holder.join()
-    expect(scenario, "the answers", [status for status, _ in answers], [302, 404, 302])
-    expect(scenario, f"all three were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    expect(scenario, "the answers", [status for status, _ in answers], [302, 404, 302, 302])
+    expect(scenario, f"all four were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    in_the_trash = sql(f"select count(*) from {TABLE} where title like '{RUN} many {number} %' and status = 'trash'")
+    expect(scenario, "the contributor's forty posts, moved to the Trash", in_the_trash, ["40"])
     expect(scenario, "the contributor's own post", row(own), (f"{RUN} mine {number}", "trash", 0))
     expect(scenario, "the editor's draft", row(hidden), (f"{RUN} hidden {number}", "draft", 0))
     # The control: the editor, whose row it is to act on, does wait for it.

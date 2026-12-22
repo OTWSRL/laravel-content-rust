@@ -485,7 +485,7 @@ person's to act on; and, when pages are deleted, the child pages that were under
   waiting up to 5.1 s and a visitor's page 3.0 s on PostgreSQL (measured here, debug build, the reviewer's probe);
   now 0.06 s and 0.02 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
   the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
-  it: the answers come back while it is still held.
+  it, and then ticks forty posts of their own: the answers come back while it is still held.
 - **Rows are held in the order of their keys, on every database**, so two changes over the same entries never
   each wait for a row the other has. PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
   every row a statement passes on its way, a write's as well as a read's, and choose that way themselves: there the
