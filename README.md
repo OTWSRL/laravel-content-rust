@@ -60,7 +60,10 @@ cargo run -- admin:install        # creates the capabilities below and gives the
 Where the application runs as production, which is what it does when `APP_ENV` is not set, `migrate` asks before
 it runs: `migrate --force` is the command for a deployment. The application needs its `APP_KEY` there too (`cargo
 run -- key:generate --show` prints one to set): without it every admin page is an error, though the application
-starts. Every copy of the application that serves the same site has the same key.
+starts. Every copy of the application that serves the same site has the same key. It also needs the framework's
+`APP_URL`, the address the site is reached at (in production a request under another host name is answered with a
+bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
+what each does when it is left out.
 
 There are two migrations. The first makes the one table, `content_entries`, and is never edited: a change to the
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
