@@ -502,9 +502,14 @@ async fn a_stored_text_longer_than_its_field_takes_opens_and_is_saved_as_it_is(
     refused.assert_redirect_to(&edit);
     assert_eq!(
         errors(&app, &refused, &edit).await,
+        // The words name the rule that refused each: the entry holds more than the field takes.
         json!({
-            "body": "Body can be at most 500000 characters.",
-            "excerpt": "Excerpt can be at most 16000 characters.",
+            "body": "Body is already longer than the 500000 characters this field takes. It can be saved shorter \
+                     than it is now, in characters and in bytes, and not longer: a letter with an accent or an emoji \
+                     takes more bytes than a plain letter.",
+            "excerpt": "Excerpt is already longer than the 16000 characters this field takes. It can be saved \
+                        shorter than it is now, in characters and in bytes, and not longer: a letter with an accent \
+                        or an emoji takes more bytes than a plain letter.",
         })
     );
     let now = stored(entry.id).await?.unwrap();

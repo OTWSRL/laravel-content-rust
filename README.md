@@ -149,37 +149,59 @@ whatever they may do in the admin, can have a body read up to the raised limit b
 admin's README, "The application's own rules", says the same; `a_raised_limit_is_for_the_forms_that_carry_a_body`
 sends both.)
 
-### A filtered body is stored whole or not at all
+### A filtered body is kept only as it was written
 
 A body from someone whose HTML is filtered (an Author or a Contributor as installed) is made of tags the admin's
 filter wrote and closed. Cut short inside a tag it is no longer safe: the tag is left open, and the same person's
-next text can finish it with a handler of their own, a script on the site. MySQL and MariaDB outside strict mode
-cut a text that doesn't fit its column or its connection's character set, and store the rest.
+next text can finish it with a handler of their own, a script on the site. A database can store something else
+than it was sent. MySQL and MariaDB cut a text that doesn't fit its column or its connection's character set,
+outside strict mode and, for a statement with `IGNORE`, in it; a column in the character set `tis620` stores
+another character in place of one above U+FFFF, and that character can be a `<`.
 
-The table as this package makes it holds every body the form takes, and both servers start in strict mode. Neither
-is this package's to keep that way: the table is its owner's to change, and the mode is each connection's own. So
-an add and a save whose body the filter wrote ask the connection they write on, inside their own transaction and
-just before the row is written, with one statement (`select @@SESSION.sql_mode`). Outside strict mode
-(`STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES`) the body is not stored, nothing else of the save is, and the form
-comes back with the body's own error: "Body can't be saved as formatted text on this site yet: its database
-shortens a text that doesn't fit, and formatted text that is cut short isn't safe to show. The site's owner has to
-switch the database's strict mode on." In strict mode the body is stored, and one that doesn't fit is the server's
-error with nothing stored.
+The table as this package makes it holds every body the form takes, in `utf8mb4`, and both servers start in strict
+mode. Neither is this package's to keep that way: the table is its owner's to change, and a connection is the
+application's. No setting answers for one text. So an add and a save whose body the filter wrote read the body
+back from the row, inside their own transaction and right after the row is written, with one statement: the
+server's SHA-256 of what the row holds, held in the application against the SHA-256 of the body that was sent
+(`otwdesign_admin::stored_as_written`). Where the two differ the change is undone, nothing of the save is kept,
+and the form comes back with the body's own error: "Body was not saved: the database could not store this text as
+it was written. It is too long for where it is kept, or has a character that can't be kept there, and formatted
+text that is cut short or changed isn't safe to show." A body that fits is stored, in strict mode and outside it.
+In strict mode a body that doesn't fit is the server's own refusal before anything is read back: an error,
+with nothing stored.
 
-- **Who is asked, and what it costs:** one statement more on MySQL and MariaDB for such a save, and none on
-  PostgreSQL or SQLite, which don't cut. Nothing is asked for a body from someone who writes any HTML (an Editor
-  or an Administrator as installed), a body sent back as it is stored, or no body
-  (`a_filtered_body_costs_one_statement_where_the_server_can_shorten_it`).
-- **Nothing is remembered.** The next save may write on another connection of the pool, in another mode, so each
-  one asks its own. There is nothing here to fill, and nothing that holds.
-- **The screens tell the admin that they ask** (`Resource::asks_its_own_connection`), and the admin's own look,
-  on a connection that may not be the one that writes, is then not taken.
-- **Who it turns away:** only people whose HTML is filtered, on a site whose owner switched strict mode off, until
-  the owner switches it on. What they wrote comes back in the form.
+- **Who is read back, and what it costs:** one statement more on MySQL, MariaDB and PostgreSQL for such a save,
+  and none on SQLite, which keeps what it is handed. Nothing is read back for a body from someone who writes any
+  HTML (an Editor or an Administrator as installed), a body sent back as it is stored, or no body
+  (`a_filtered_body_costs_one_statement_where_it_is_read_back`).
+- **Nothing is remembered, and nothing is asked of a server's settings.** The body is read on the connection
+  that wrote it, so the rest of the pool plays no part. There is nothing here to fill, and nothing that holds.
+- **The screens tell the admin that they check** (`Resource::checks_what_it_stored`). A screen that didn't would
+  be handed no filtered text at all.
+- **Who it turns away:** only someone whose HTML is filtered, for a body the database did not hold as written.
+  What they wrote comes back in the form.
+- **A table whose engine undoes nothing.** The package makes its table in the server's default engine, InnoDB on
+  both servers, and its changes count on transactions. Should the owner have made it MyISAM, an add that is
+  undone removes its row first, and a save writes back the body the row held; the other columns of that save
+  stay as written, as everything does on such a table.
 
-`a_filtered_body_is_not_stored_on_a_connection_that_would_shorten_it` puts every connection of the tests' pool
-outside strict mode and has an author add and save a body: refused, nothing stored, the entry as it was, on MySQL
-and on MariaDB; `in_strict_mode_a_filtered_body_is_stored_and_the_connection_asked_once` is the other half.
+`a_filtered_body_is_read_back_where_it_was_written` puts every connection of the tests' pool outside strict mode
+and has an author add and save a body that fits: stored, and read back once. In
+`a_body_the_row_does_not_hold_as_written_is_not_kept` the connections say they speak `latin1`, in strict mode, and
+the server stores other characters for an accented letter without an error: refused, nothing stored, the entry as
+it was, on MySQL (MariaDB refuses the package's own comparisons on such a connection, and nothing of it works
+there). In `a_body_the_connection_cannot_carry_is_not_kept` they speak `utf8mb3` outside strict mode: MariaDB
+stores an editor's body with `????` where its emoji stood, and an author's is refused; MySQL refuses the
+statement.
+
+### Bodies that were stored before 0.1.1
+
+Under 0.1.0, on MySQL or MariaDB outside strict mode, a body that didn't fit was stored cut, and it is still in
+the table. `content:cut-bodies` lists the entries whose body ends inside a tag, an attribute or a comment: their
+id, type, status and title, one a line on standard output. It reads every entry, twenty at a time by key,
+changes nothing, and ends with 1 when it lists any and with 0 when there are none. Open each entry it lists and
+save it, or move it to the Trash. Saved by someone whose HTML is filtered, such a body is filtered again, which
+leaves the unfinished tag out, even when it is sent back as stored.
 
 ## Upgrading from 0.1.0
 
@@ -191,8 +213,9 @@ What changes for a site that ran 0.1.0. Everything else works as it did.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
-- **One change costs a statement more than in 0.1.0, on MySQL and MariaDB:** an add or a save whose body the admin's filter wrote (someone whose HTML is filtered typed or changed it) asks its connection whether it stores a text whole. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
-- **On MySQL and MariaDB outside strict mode, a body from someone whose HTML is filtered is no longer saved.** The form comes back with the body's own error until the site's owner switches strict mode on (`STRICT_TRANS_TABLES`, which both servers start with). 0.1.0 stored what fitted, cut where the column or the connection's character set ended. Editors' and Administrators' bodies are saved as before.
+- **One change costs a statement more than in 0.1.0, on MySQL, MariaDB and PostgreSQL:** an add or a save whose body the admin's filter wrote (someone whose HTML is filtered typed or changed it) reads the body back from the row it wrote. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
+- **A body from someone whose HTML is filtered is kept only as it was written.** After the row is written the body is read back, and where the database holds anything else (a body cut because it didn't fit its column or its connection's character set, or a character stored as another) the save is undone and the form comes back with the body's own error. 0.1.0 stored what the database made of it. Nothing changes for a body that fits, in strict mode or outside it, nor for Editors and Administrators.
+- **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body ends inside a tag, which is what 0.1.0 left where a server outside strict mode cut a body. It changes nothing; open and save what it lists, or move it to the Trash.
 - **A page of a loop can be moved under another page.** Where 0.1.0, an import or two moves at once left pages in a loop, a page of it is moved out to the top or under any page that has room; two moves at once no longer make such a loop.
 - **A save that sends a body back as it is stored is refused as out of date when the body was changed meanwhile**, for someone whose own HTML is filtered. 0.1.0 stored the old body again.
 - **A draft whose stored slug is empty is published under a slug made from its title.** 0.1.0 published it at no address.
@@ -671,7 +694,10 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
 - Give `unfiltered_html` only to people you would hand the site's templates to. Taking it away from a role
   filters what that role saves from then on, and changes nothing already stored.
 - An entry written to the table by anything else, such as an import or the application's own code, is stored as
-  written. Filter its body with `otwdesign_admin::filter_html` first, unless its writer is trusted as an editor is.
+  written. Filter its body with `otwdesign_admin::filter_html` first, unless its writer is trusted as an editor
+  is, and check what the row then holds, in the transaction that wrote it:
+  `otwdesign_admin::stored_as_written(tx, otwdesign_content::TABLE, "body", "id", id, &body)`. A filtered body is
+  safe only as it was written ("A filtered body is kept only as it was written").
 
 - `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
   `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Every entry it gives comes
@@ -732,9 +758,9 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
 The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
-number. One of them is above 0.1.0's, on two of the four databases: an add or a save whose body the admin's filter
-wrote runs one statement more on MySQL and MariaDB, the question whether the connection stores a text whole
-("A filtered body is stored whole or not at all"). Every other number is 0.1.0's or below it. A save's count includes what the admin itself reads of the form before it hands the save on, and the
+number. One of them is above 0.1.0's, on three of the four databases: an add or a save whose body the admin's filter
+wrote runs one statement more on MySQL, MariaDB and PostgreSQL, which reads the body back from the row
+("A filtered body is kept only as it was written"). Every other number is 0.1.0's or below it. A save's count includes what the admin itself reads of the form before it hands the save on, and the
 account and its grants read again inside the transaction.
 
 A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:

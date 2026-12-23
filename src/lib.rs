@@ -17,6 +17,7 @@ mod actor;
 mod bulk;
 pub mod capability;
 mod config;
+mod cut;
 mod entry;
 mod form;
 mod rules;
@@ -71,6 +72,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.resource(Entries::<U>::posts()).icon("post").order(5);
         admin.resource(Entries::<U>::pages()).icon("page").order(20);
         app.migrations().add(migrations());
+        app.commands().add::<cut::CutBodies>();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

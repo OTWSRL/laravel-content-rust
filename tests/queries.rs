@@ -390,20 +390,26 @@ fn changes() -> [(&'static str, usize); 17] {
     ]
 }
 
-/// One number is above 0.1.0's, on two of the four databases and for one kind of save: a body
-/// the admin's filter wrote (someone whose HTML is filtered typed or changed it, and it says
-/// something) costs one statement more on MySQL and MariaDB, at an add and at a save.
+/// One number is above 0.1.0's, on three of the four databases and for one kind of save: a
+/// body the admin's filter wrote (someone whose HTML is filtered typed or changed it, and it
+/// says something) costs one statement more on MySQL, MariaDB and PostgreSQL, at an add and at
+/// a save.
 ///
-/// The statement asks the connection the change writes on for its `sql_mode`, inside the
-/// change's own transaction. Outside strict mode those two servers shorten a text that doesn't
-/// fit and store the rest, and a filtered body cut inside a tag is finished by the same
-/// person's next text with a handler of their own: a script on the site (the fifth review ran
-/// it through the admin's own form). The mode is a connection's own, so it is asked on the
-/// connection that writes, each time, and nothing is remembered. PostgreSQL and SQLite are
-/// asked nothing, and neither is any server for a body from someone who writes any HTML, a
-/// body sent back as it is stored, or no body.
+/// The statement reads the body back from the row, inside the change's own transaction, as a
+/// checksum the server makes of what it stored (`otwdesign_admin::stored_as_written`). A
+/// database can store something else than it was sent: MySQL and MariaDB a text cut where it
+/// doesn't fit, outside strict mode and for some statements in it, or another character where a
+/// column's character set holds none for it; PostgreSQL another character in a database of a
+/// Japanese encoding. A filtered body cut inside a tag is finished by the same person's next
+/// text with a handler of their own: a script on the site (the fifth review ran it through the
+/// admin's own form). Until the review after it, MySQL and MariaDB were asked for the
+/// connection's `sql_mode` there instead, one statement too: that statement is gone, and this
+/// one stands where it stood, so the count on those two servers is what it was. On PostgreSQL
+/// it is ONE STATEMENT MORE than before (an add 5 to 6, a save 8 to 9). SQLite is asked nothing:
+/// it keeps what it is handed. Nor is any server for a body from someone who writes any HTML,
+/// a body sent back as it is stored, or no body.
 #[laravel::test(app = create)]
-async fn a_filtered_body_costs_one_statement_where_the_server_can_shorten_it(app: Application) -> laravel::Result<()> {
+async fn a_filtered_body_costs_one_statement_where_it_is_read_back(app: Application) -> laravel::Result<()> {
     let people = people().await?;
     let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
     let own = plant(
@@ -416,7 +422,7 @@ async fn a_filtered_body_costs_one_statement_where_the_server_can_shorten_it(app
     .await?;
     let edit = format!("/admin/posts/{}/edit", own.id);
     let queries = Queries::listen();
-    let asks = usize::from(["mysql", "mariadb"].contains(&driver().as_str()));
+    let asks = usize::from(driver() != "sqlite");
     let read_back = usize::from(driver() == "mysql");
     let count = async |request: laravel::testing::TestRequest, session: &TestResponse| {
         queries.take();

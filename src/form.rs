@@ -1204,11 +1204,6 @@ async fn add<U: AdminUser>(
         Ok(slugs) => slugs.slug,
         Err(invalid) => return Ok(Err(invalid)),
     };
-    // The last thing asked before the row is written, so that a request refused for anything
-    // else has not cost its statement.
-    if !entered.body_is_stored_whole(tx).await? {
-        return Ok(Err(Invalid::shortened(BODY, BODY_LABEL)));
-    }
     // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
     let entry = create!(Entry {
         kind: kind,
@@ -1225,6 +1220,13 @@ async fn add<U: AdminUser>(
         month: zone.month(date),
     })
     .await?;
+    // A body the filter wrote is read back where it was written. Where the row holds anything
+    // else the add is undone: the error ends the transaction. A table whose engine undoes
+    // nothing would keep the row, so it is removed first, by its key.
+    if !entered.body_is_as_written(tx, entry.id, value(values, BODY)).await? {
+        db::table(TABLE).filter(db::col("id").eq(entry.id)).delete().await?;
+        return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
+    }
 
     Ok(Ok(entry))
 }
@@ -1431,10 +1433,6 @@ async fn save<U: AdminUser>(
         Ok(slugs) => slugs,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    // The last thing asked before the row is written, as at an add.
-    if !entered.body_is_stored_whole(tx).await? {
-        return Ok(Saved::Refused(Invalid::shortened(BODY, BODY_LABEL)));
-    }
     // The row is written by its key: it is held. Every column a row this version knows depends
     // on is written, so a row that something else wrote in some other shape is from here on one
     // this version knows: its public slug follows the status and the slug, or stays the address
@@ -1458,6 +1456,16 @@ async fn save<U: AdminUser>(
         created_at: dated(entry.created_at.0).unwrap_or(now),
     })
     .await?;
+    // A body the filter wrote is read back where it was written, as at an add. Where the row
+    // holds anything else the save is undone: the error ends the transaction. A table whose
+    // engine undoes nothing would keep the body, so the one the row held is put back first.
+    if !entered.body_is_as_written(tx, entry.id, value(values, BODY)).await? {
+        db::table(TABLE)
+            .filter(db::col("id").eq(entry.id))
+            .update(db::values! { body: entry.body.0.clone() })
+            .await?;
+        return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
+    }
 
     Ok(Saved::Done {
         actor: actor.id,

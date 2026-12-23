@@ -416,11 +416,10 @@ impl<U: AdminUser> Resource for Entries<U> {
         Ok(self.kind == Kind::Page && key == form::PARENT)
     }
 
-    /// Yes: an add and a save ask the transaction they write in whether a body the admin's
-    /// filter wrote is stored whole there, and are refused where it isn't
-    /// (`Entered::body_is_stored_whole`). The admin's own look, on a connection that may not be
-    /// the one that writes, is then not taken.
-    fn asks_its_own_connection(&self) -> bool {
+    /// Yes: an add and a save read a body the admin's filter wrote back from the row, inside
+    /// the transaction that wrote it, and are undone where the row holds anything else
+    /// (`Entered::body_is_as_written`). A screen that didn't would be handed no filtered text.
+    fn checks_what_it_stored(&self) -> bool {
         true
     }
 

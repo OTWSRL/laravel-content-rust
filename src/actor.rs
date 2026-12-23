@@ -6,7 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, filtered, kept_as_stored, stores_text_whole};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, filtered, kept_as_stored, stored_as_written};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -151,25 +151,30 @@ impl Entered {
         }
     }
 
-    /// Whether the body this request carries is stored whole, or not at all, by the connection
-    /// the change writes on: asked of `tx`, the change's own transaction, before the body is
-    /// written.
+    /// Whether the entry `id` holds `body`, the body this request carried, as it was written:
+    /// asked of `tx`, the change's own transaction, AFTER the row is written.
     ///
-    /// A body the admin's filter wrote is made of tags the filter closed. MySQL and MariaDB
-    /// outside strict mode shorten a text that doesn't fit its column, or its connection's
-    /// character set, and store the rest: a body cut inside a tag leaves it open, and whatever
-    /// a page prints next is read as part of it, which the same person's next text can finish
-    /// with a handler of their own. The column here holds every body the form takes; the
-    /// table's owner may have changed it, and the connection is the application's. So the
-    /// connection is asked, here and each time: one statement on MySQL and MariaDB
-    /// ([`stores_text_whole`]), none on PostgreSQL and SQLite, and none anywhere for a body the
-    /// filter did not write (from someone who writes any HTML, sent back as it is stored, or
-    /// empty). It is asked on the transaction that writes, since the mode is a connection's
-    /// own and another connection of the pool may be in another; the screens tell the admin so
-    /// ([`asks_its_own_connection`](otwdesign_admin::Resource::asks_its_own_connection)), and
-    /// the admin then asks nothing of its own.
-    pub(crate) async fn body_is_stored_whole(&self, tx: &mut Transaction<'_>) -> laravel::Result<bool> {
-        Ok(!self.filter_wrote_the_body || stores_text_whole(tx).await?)
+    /// A body the admin's filter wrote is made of tags the filter closed, and is safe only as
+    /// the filter wrote it. A database can store something else. MySQL and MariaDB shorten a
+    /// text that doesn't fit its column or its character set, outside strict mode and for some
+    /// statements in it; a column in some character sets keeps another character in place of
+    /// one it can't hold, and that character can be a `<`. A body cut inside a tag leaves it
+    /// open, and whatever a page prints next is read as part of it. The column here holds
+    /// every body the form takes, in `utf8mb4`; the table's owner may have changed it, and the
+    /// connection is the application's. No setting of a server answers for one text, so the
+    /// row is read back (`otwdesign_admin::stored_as_written`): one statement on MySQL, MariaDB
+    /// and PostgreSQL, none on SQLite, and none anywhere for a body the filter did not write
+    /// (from someone who writes any HTML, sent back as it is stored, or empty). It is read on
+    /// the transaction that wrote it, so no other connection's ways play a part; the screens
+    /// tell the admin that they check
+    /// ([`checks_what_it_stored`](otwdesign_admin::Resource::checks_what_it_stored)).
+    pub(crate) async fn body_is_as_written(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: i64,
+        body: &str,
+    ) -> laravel::Result<bool> {
+        Ok(!self.filter_wrote_the_body || stored_as_written(tx, crate::TABLE, "body", "id", id, body).await?)
     }
 }
 
