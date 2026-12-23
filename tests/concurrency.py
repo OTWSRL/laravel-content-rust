@@ -674,6 +674,23 @@ def a_line_that_changes_while_it_is_waited_for_is_not_taken(number):
     expect(scenario, "the move waited for the held parent", waited, True)
     expect(scenario, "where the second move was sent back to", answer[1].rsplit("/admin/", 1)[-1], f"pages/{other}/edit")
     expect(scenario, "the page that was to go under a parent that went to the Trash", row(other)[2], 0)
+    # What is under the moved page, grown while its move waited. A page with three levels under it goes
+    # under the bottom of a line of five, where it fits: nine levels. While the move waits for the top of
+    # that line, a page with a child of its own is put under the moved page's deepest page. No row the
+    # move holds has changed, so nothing sends it back to its look: it is the count of the levels under
+    # the page, taken again behind the hold, that refuses what would now be an eleventh level. (With the
+    # count of the look alone, the move was made: a removal run here showed it.)
+    name = f"{RUN} grown {number}"
+    short = a_line(eves, f"{name} line", 5)
+    heavy = a_line(eves, f"{name} heavy", 4)
+    late = a_line(eves, f"{name} late", 2)
+    answer, waited = answered_after(
+        Holder().take(short[0]),
+        lambda: call(eves, "PUT", f"/admin/pages/{heavy[0]}/edit", fields(f"{name} heavy 0", "publish", parent=str(short[4]))),
+        f"update {TABLE} set parent_id = {heavy[3]} where id = {late[0]}")
+    expect(scenario, "the move waited for the held top of the short line", waited, True)
+    expect(scenario, "the page whose levels grew while its move waited", row(heavy[0])[2], 0)
+    expect(scenario, "how deep the deepest page under it stands", len(above(late[1])) + 1, 6)
 
 
 # Sixteen senders of refused adds, a dozen each, beside one editor's ten bulk actions.

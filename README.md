@@ -519,8 +519,8 @@ enough to hold a site up (the numbers are under "What a page costs"). Now:
   `pages_moved_under_each_other` of `tests/concurrency.py` run adds, moves, bulk actions and moves that cross
   beside each other and read the server's own count of deadlocks, which stays where it was;
   `a_parent_that_is_refused_holds_nothing` holds the top of a line while refused requests are answered, and
-  `a_line_that_changes_while_it_is_waited_for_is_not_taken` changes the line, and then the parent, while a
-  move waits for it.
+  `a_line_that_changes_while_it_is_waited_for_is_not_taken` changes the line, then the parent, and then what
+  is under the moved page, while a move waits for it.
 
   Why not one lock for the whole tree, which would be simpler to reason about: there is no row of this
   package's to hold for a kind without a new table; a named lock on MySQL and MariaDB belongs to a session
