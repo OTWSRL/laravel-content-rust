@@ -369,6 +369,29 @@ def published_while_a_save_waits(number):
     expect(scenario, "the entry made unknown, after the bulk action", row(own), (other, "archived", 0))
 
 
+def a_body_cleaned_while_a_save_waits(number):
+    """An author's own published post holds a script that an editor once saved into it. A formatted text
+    sent back exactly as it is stored is passed on as it is, whoever sends it, and the admin decides
+    that when the request arrives. Here the author's save of that body waits for the entry's row while
+    the body is cleaned: the save is refused as out of date, and the script is not stored again by
+    someone who may write none. (A review put it back this way in 13 to 17 of 20 tries a server.)
+
+    The control: with nothing changing, the same save keeps the body as it is stored."""
+    scenario = "a body cleaned while its author's save waits"
+    arts = login("author@example.test")
+    title = f"{RUN} script {number}"
+    entry = add(arts, title, "publish")
+    script, clean = "<p>Kept</p><script>run()</script>", "<p>Kept</p>"
+    sql(f"update {TABLE} set body = '{script}' where id = {entry}")
+    body = lambda: one(f"select body from {TABLE} where id = {entry}")
+    save = lambda: call(arts, "PUT", f"/admin/posts/{entry}/edit", fields(title, "publish", body=script))
+    expect(scenario, "the save of the body as it is stored", (save()[0], body()), (302, script))
+    answer, waited = answered_after(Holder().take(entry), save, f"update {TABLE} set body = '{clean}' where id = {entry}")
+    expect(scenario, "the save waited for the entry's row", waited, True)
+    expect(scenario, "the save's answer", answer[0], 302)
+    expect(scenario, "the body after the save that waited", body(), clean)
+
+
 def changed_while_a_form_was_open(number):
     """An editor's save comes from a form that showed the entry as it was. While the save waits, the entry
     is changed. The admin's own look at the form, before the lock, still found it as shown: only the look
@@ -1021,6 +1044,7 @@ SCENARIOS = [
     a_page_deleted_while_its_child_pages_are_changed,
     nobody_holds_a_row_by_ticking_it,
     published_while_a_save_waits,
+    a_body_cleaned_while_a_save_waits,
     changed_while_a_form_was_open,
     standing_lost_while_a_save_waits,
     many_adds_of_one_title,
