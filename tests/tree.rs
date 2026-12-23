@@ -355,6 +355,44 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
     assert_eq!(stored(own.id).await?.unwrap().parent_id, None);
     assert_eq!(Entry::query().filter(Entry::title.eq("Under it")).count().await?, 0);
 
+    // The admin asks the package whether a parent is a choice before it saves, and the package
+    // passes a page's parent on to its own look behind the rows. So that look is the one that
+    // refuses, also what is no page's key at all, and a key in another spelling.
+    let public = plant(Kind::Page, &eve, "Eve's public page", Status::Publish, at).await?;
+    for parent in [
+        "abc",
+        &format!("0{}", public.id),
+        &format!("+{}", public.id),
+        "1 or 1=1",
+    ] {
+        let refused = save(
+            &app,
+            &pats,
+            "pages",
+            own.id,
+            &[("title", "Pat's own"), ("status", "draft"), ("parent", parent)],
+        )
+        .await;
+        refused.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &refused, &edit).await["parent"], answers[0].0, "{parent}");
+        assert_eq!(stored(own.id).await?.unwrap().parent_id, None, "{parent}");
+    }
+    // The control: the page Pat is offered is taken.
+    save(
+        &app,
+        &pats,
+        "pages",
+        own.id,
+        &[
+            ("title", "Pat's own"),
+            ("status", "draft"),
+            ("parent", &public.id.to_string()),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(stored(own.id).await?.unwrap().parent_id, Some(public.id));
+
     Ok(())
 }
 

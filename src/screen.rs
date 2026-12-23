@@ -389,6 +389,21 @@ impl<U: AdminUser> Resource for Entries<U> {
         form::find::<U>(self.kind, request, id).await
     }
 
+    /// The admin's question about the one lookup here, a page's parent: is the value a choice
+    /// of this person's?
+    ///
+    /// The answer that counts is given where it holds: inside the change, by `form`'s own look
+    /// at the line above the chosen parent, with those rows held and read as they are when the
+    /// page is written. It asks whether this person is offered that page, whether it is the
+    /// page itself or one under it, and whether the page fits. A look here would answer for a
+    /// moment before the rows are held, which two moves at once get past, and would be one
+    /// more statement on every move. So for a page's parent this passes the value on to that
+    /// look, which `create` and `update` both reach before anything is written, and for any
+    /// other key it says no.
+    async fn allows_choice(&self, _: &Request, _: Option<&str>, key: &str, _: &str) -> laravel::Result<bool> {
+        Ok(self.kind == Kind::Page && key == form::PARENT)
+    }
+
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
         form::create::<U>(self.kind, request, values).await
     }

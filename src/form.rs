@@ -27,7 +27,7 @@ const BODY: &str = "body";
 const EXCERPT: &str = "excerpt";
 const STATUS: &str = "status";
 const DATE: &str = "published_at";
-const PARENT: &str = "parent";
+pub(crate) const PARENT: &str = "parent";
 const ORDER: &str = "menu_order";
 const AUTHOR: &str = "author";
 
