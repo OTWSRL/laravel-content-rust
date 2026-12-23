@@ -427,6 +427,74 @@ async fn a_title_needs_something_written(app: Application) -> laravel::Result<()
     Ok(())
 }
 
+/// A body and an excerpt that are already stored and longer than their fields take, as an
+/// import leaves them: the form opens with all of each, and a save that sends them back as they
+/// are stored keeps them to the character, for an author whose own HTML is filtered too. A
+/// changed one is typed text: held to its field's limit, with the limit said.
+#[laravel::test(app = roomy)]
+async fn a_stored_text_longer_than_its_field_takes_opens_and_is_saved_as_it_is(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let ann = account_as("Ann", "author").await?;
+    let anns = enter(&app, "Ann").await;
+    let entry = plant(
+        Kind::Post,
+        &ann,
+        "Imported",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let body = format!("<p onclick=\"x()\">{}</p>", "a".repeat(500_100));
+    let excerpt = "e".repeat(16_100);
+    laravel::db::table(TABLE)
+        .filter(laravel::db::col("id").eq(entry.id))
+        .update(laravel::db::values! { body: body.as_str(), excerpt: excerpt.as_str() })
+        .await?;
+    let edit = format!("/admin/posts/{}/edit", entry.id);
+
+    let shown = page(&app, &anns, &edit).await;
+    assert_eq!(shown["values"]["body"], body.as_str());
+    assert_eq!(shown["values"]["excerpt"], excerpt.as_str());
+
+    let kept = [
+        ("title", "Imported, renamed"),
+        ("body", body.as_str()),
+        ("excerpt", excerpt.as_str()),
+        ("status", "draft"),
+    ];
+    save(&app, &anns, "posts", entry.id, &kept)
+        .await
+        .assert_redirect_to(&edit);
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!(now.title, "Imported, renamed");
+    assert_eq!(now.body, body);
+    assert_eq!(now.excerpt, excerpt);
+
+    let longer_body = format!("{body}<p>more</p>");
+    let longer_excerpt = format!("{excerpt} and more");
+    let changed = [
+        ("title", "Imported, again"),
+        ("body", longer_body.as_str()),
+        ("excerpt", longer_excerpt.as_str()),
+        ("status", "draft"),
+    ];
+    let refused = save(&app, &anns, "posts", entry.id, &changed).await;
+    refused.assert_redirect_to(&edit);
+    assert_eq!(
+        errors(&app, &refused, &edit).await,
+        json!({
+            "body": "Body can be at most 500000 characters.",
+            "excerpt": "Excerpt can be at most 16000 characters.",
+        })
+    );
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!((now.title.as_str(), now.body.len()), ("Imported, renamed", body.len()));
+
+    Ok(())
+}
+
 /// One row written by something else, straight into the table.
 async fn odd_row(
     author: &Account,
