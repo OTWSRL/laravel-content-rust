@@ -265,6 +265,31 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         assert_eq!(stored(child.id).await?.unwrap().parent_id, None);
     }
 
+    // A child that is deleted with its parent is not handed on, and not counted as one that
+    // was: the line counts the pages that were given a new parent.
+    let mut family = Vec::new();
+    for title in ["Deleted parent", "Deleted with it", "Handed on"] {
+        family.push(plant(Kind::Page, &eve, title, Status::Draft, at).await?);
+    }
+    let above = family[0].id;
+    for child in &mut family[1..3] {
+        laravel::model::update!(child { parent_id: above }).await?;
+    }
+    bulk(&app, &eves, "pages", "trash", &[family[0].id, family[1].id]).await;
+    logged();
+    bulk(&app, &eves, "pages", "delete", &[family[0].id, family[1].id])
+        .await
+        .assert_redirect();
+    let said = logged();
+    let moved: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains("child pages of deleted pages were given those pages' parent"))
+        .collect();
+    assert_eq!(moved.len(), 1, "{said:?}");
+    assert!(format!("{} ", moved[0]).contains("children=1 "), "{}", moved[0]);
+    assert_eq!(stored(family[2].id).await?.unwrap().parent_id, None);
+    assert!(stored(family[1].id).await?.is_none());
+
     // What is refused, or changes nothing, leaves no line.
     let third = plant(Kind::Post, &eve, "Third", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
     account_as("Cy", "contributor").await?;

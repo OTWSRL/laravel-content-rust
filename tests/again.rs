@@ -33,6 +33,9 @@ static WRITER: Mutex<Option<db::Transaction<'static>>> = Mutex::new(None);
 /// to one file of its own. The first writes inside a transaction that is kept open, so it has
 /// the right to write; the second asks for it, and is refused.
 async fn ended_by_the_database() -> laravel::Error {
+    if driver() == "postgres" {
+        return a_lock_given_up_on().await;
+    }
     let held = WRITER.lock().unwrap().is_some();
     if !held {
         let mut writer = db::connection("writes")
@@ -56,6 +59,54 @@ async fn ended_by_the_database() -> laravel::Error {
         .expect_err("the second connection is refused the right to write")
 }
 
+/// A lock two sessions of PostgreSQL ask for by this number, and nothing else does.
+const A_LOCK: i64 = 7_231_223_001;
+
+/// The error PostgreSQL gives a statement that waited for a lock longer than `lock_timeout`
+/// allows, which is its "not now" where an operator set that limit (SQLSTATE `55P03`).
+///
+/// It is the server's own error. The host has two more connections to the server's `postgres`
+/// database. The first takes a lock by a number, in a transaction that is kept open; the
+/// second allows itself fifty milliseconds to get the same lock, and is refused.
+async fn a_lock_given_up_on() -> laravel::Error {
+    let held = WRITER.lock().unwrap().is_some();
+    if !held {
+        let mut holder = db::connection("writes")
+            .expect("the host has the connection")
+            .begin()
+            .await
+            .expect("a transaction begins");
+        holder
+            .query("select pg_advisory_xact_lock($1)")
+            .bind(A_LOCK)
+            .select()
+            .await
+            .expect("the first session takes the lock");
+        *WRITER.lock().unwrap() = Some(holder);
+    }
+    let mut waiter = db::connection("waits")
+        .expect("the host has the connection")
+        .begin()
+        .await
+        .expect("a transaction begins");
+    waiter
+        .query("set local lock_timeout = '50ms'")
+        .statement()
+        .await
+        .expect("the second session sets its limit");
+
+    let refused = waiter
+        .query("select pg_advisory_xact_lock($1)")
+        .bind(A_LOCK)
+        .select()
+        .await
+        .expect_err("the second session gives up waiting for the lock");
+    // Given back at once, for the next time it is asked.
+    waiter.rollback().await.expect("the second session's transaction ends");
+
+    refused
+}
+
 /// A host whose Spatie registrar has a `before` callback that decides nothing, and that the
 /// database can be made to end: the callback runs inside a change, when the change asks what
 /// the account holds, and hands the change the database's refusal as many times as it is told.
@@ -67,11 +118,17 @@ fn with_a_database_that_ends_changes() -> Application {
     bare()
         .with_config(move |config, _| {
             let database = config.section_mut::<Database>();
+            // On PostgreSQL the two extra connections go to the server's own `postgres`
+            // database: the same server the tests run on, and none of their tables.
+            let address = match std::env::var("CONTENT_TEST_DATABASE_URL") {
+                Ok(tests) if driver() == "postgres" => match tests.rsplit_once('/') {
+                    Some((server, _)) => format!("{server}/postgres"),
+                    None => tests,
+                },
+                _ => format!("sqlite://{file}?mode=rwc&busy_timeout=1"),
+            };
             for name in ["writes", "waits"] {
-                database.add_connection(
-                    name,
-                    ConnectionConfig::new(format!("sqlite://{file}?mode=rwc&busy_timeout=1")),
-                );
+                database.add_connection(name, ConnectionConfig::new(address.clone()));
             }
         })
         .with_services(|app| {
@@ -101,9 +158,10 @@ fn with_a_database_that_ends_changes() -> Application {
 /// answer, and nothing was changed.
 #[laravel::test(app = with_a_database_that_ends_changes)]
 async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Application) -> laravel::Result<()> {
-    if driver() != "sqlite" {
-        // The refusal handed over is SQLite's. On a server the database ends changes by itself:
-        // `tests/concurrency.py` has it end a save and two bulk actions there.
+    if !["sqlite", "postgres"].contains(&driver().as_str()) {
+        // The refusals handed over are SQLite's and PostgreSQL's. On MySQL and MariaDB the
+        // database ends changes by itself: `tests/concurrency.py` has it end a save and two
+        // bulk actions there.
         return Ok(());
     }
     let eve = account_as("Eve", "editor").await?;
@@ -150,6 +208,31 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         (answered, more, left)
     };
 
+    let in_the_way = "Other changes to the same entries were in the way, and this one was not made. Nothing was \
+                      changed: send it again.";
+    if driver() == "postgres" {
+        // PostgreSQL's word for a lock it gave up waiting for, which it says only where an
+        // operator set `lock_timeout`. It is told as the "not now" it is, at each door, where a
+        // review was answered with an error page; and it is not tried again, since the wait
+        // the operator allowed has been spent once.
+        let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
+        answered.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
+        assert_eq!((left, more), (0, 0), "one try was made, and no second");
+        assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
+        let (answered, _, _) = ended(1, added("Added before"), added("Never added")).await;
+        answered.assert_redirect_to("/admin/posts/new");
+        assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
+        assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
+        let (answered, _, _) = ended(1, binned(other.id), binned(entry.id)).await;
+        answered.assert_redirect_to("/admin/posts");
+        assert_eq!(notice(&app, &answered, "/admin/posts").await["message"], in_the_way);
+        assert_eq!(stored(entry.id).await?.unwrap().status, Status::Draft);
+        WRITER.lock().unwrap().take();
+
+        return Ok(());
+    }
+
     // Ended once, and ended twice: the change is run again each time, and the last try is kept.
     for times in [1, 2] {
         let title = format!("Kept after {times}");
@@ -162,8 +245,6 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
     // Ended three times: there is no fourth try, and nothing was changed. The database said
     // "not now" each time, which is no error of the site's: the person is sent back to the form
     // and told so, in the words every door uses.
-    let in_the_way = "Other changes to the same entries were in the way, and this one was not made. Nothing was \
-                      changed: send it again.";
     let (answered, more, left) = ended(3, saved("Saved at once"), saved("Never kept")).await;
     answered.assert_redirect_to(&edit);
     assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);

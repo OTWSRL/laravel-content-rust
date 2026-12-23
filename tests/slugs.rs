@@ -883,3 +883,78 @@ async fn a_published_entry_keeps_its_address_until_its_slug_is_changed(app: Appl
 
     Ok(())
 }
+
+/// A stored slug that is empty, which an import can leave, is made from the title when the
+/// entry is saved, as a slug left empty is everywhere. Kept as it was, it published a draft at
+/// no address at all: the public slug was empty too, and the example's home page linked to
+/// nothing (the fourth review).
+#[laravel::test(app = create)]
+async fn a_stored_slug_that_is_empty_is_made_from_the_title(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let address = async |id: i64| -> laravel::Result<(String, Option<String>)> {
+        let now = stored(id).await?.unwrap();
+        Ok((now.slug, now.public_slug))
+    };
+    let left_with = async |id: i64, public: Option<&str>| {
+        db::table(TABLE)
+            .filter(db::col("id").eq(id))
+            .update(values! { slug: "", public_slug: public })
+            .await
+    };
+    let saved_as_shown = async |id: i64, title: &str, status: &str| {
+        save(
+            &app,
+            &eves,
+            "posts",
+            id,
+            &[("title", title), ("slug", ""), ("status", status)],
+        )
+        .await
+        .assert_redirect_to(format!("/admin/posts/{id}/edit"));
+    };
+
+    // An import's draft with no slug, published with its form as it is shown.
+    let first = plant(Kind::Post, &eve, "An imported draft", Status::Draft, at).await?;
+    left_with(first.id, None).await?;
+    saved_as_shown(first.id, "An imported draft", "publish").await;
+    let made = "an-imported-draft".to_owned();
+    assert_eq!(address(first.id).await?, (made.clone(), Some(made.clone())));
+    assert!(otwdesign_content::find_published(Kind::Post, &made).await?.is_some());
+    assert!(otwdesign_content::find_published(Kind::Post, "").await?.is_none());
+    // The second such entry of the same title gets the next address, and not the empty one's
+    // number.
+    let second = plant(Kind::Post, &eve, "An imported draft", Status::Draft, at).await?;
+    left_with(second.id, None).await?;
+    saved_as_shown(second.id, "An imported draft", "publish").await;
+    assert_eq!(
+        address(second.id).await?,
+        (format!("{made}-2"), Some(format!("{made}-2")))
+    );
+    // Saved as a draft it gets its slug too, and no address.
+    let third = plant(Kind::Post, &eve, "Still a draft", Status::Draft, at).await?;
+    left_with(third.id, None).await?;
+    saved_as_shown(third.id, "Still a draft", "draft").await;
+    assert_eq!(address(third.id).await?, ("still-a-draft".to_owned(), None));
+    // An entry that was published at no address, as 0.1.0 left one, is given one by its save.
+    let nowhere = plant(Kind::Post, &eve, "Published nowhere", Status::Publish, at).await?;
+    left_with(nowhere.id, Some("")).await?;
+    saved_as_shown(nowhere.id, "Published nowhere", "publish").await;
+    assert_eq!(
+        address(nowhere.id).await?,
+        ("published-nowhere".to_owned(), Some("published-nowhere".to_owned()))
+    );
+    // The one empty slug that is kept: a published row whose address is not its slug, which an
+    // import can store, stays at its address when its form is saved as shown.
+    let elsewhere = plant(Kind::Post, &eve, "Published elsewhere", Status::Publish, at).await?;
+    left_with(elsewhere.id, Some("given-address")).await?;
+    saved_as_shown(elsewhere.id, "Published elsewhere", "publish").await;
+    assert_eq!(
+        address(elsewhere.id).await?,
+        (String::new(), Some("given-address".to_owned()))
+    );
+
+    Ok(())
+}
