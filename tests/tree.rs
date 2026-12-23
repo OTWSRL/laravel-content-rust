@@ -370,7 +370,12 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
         // Of the pages, a refused add reads the line above the parent it names, once, and
         // nothing more: it never comes to the statement that holds that line.
         let of_the_pages = ran.iter().filter(|sql| sql.contains(TABLE)).count();
-        assert_eq!(of_the_pages, 1, "a refused add under {parent} ran:\n  {}", ran.join("\n  "));
+        assert_eq!(
+            of_the_pages,
+            1,
+            "a refused add under {parent} ran:\n  {}",
+            ran.join("\n  ")
+        );
         answers.push((said["parent"].clone(), ran.len(), holds(&ran)));
     }
     assert_eq!(answers[0].0, "Choose one of the options for Parent.");
