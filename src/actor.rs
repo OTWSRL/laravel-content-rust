@@ -1,6 +1,7 @@
 //! Who is asking, and what they hold.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
@@ -74,11 +75,28 @@ impl Actor {
     }
 }
 
+/// The password an account had when a request was let in as it: its hash, kept to be held
+/// against the hash the account has later, and for nothing else.
+///
+/// It is printed as whether there was one. A hash in a log line or an error's text can be
+/// guessed at by whoever reads it, away from the server and at their own pace.
+#[derive(Clone, PartialEq, Eq)]
+struct Kept(Option<String>);
+
+impl fmt::Debug for Kept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            Some(_) => "a password, not shown",
+            None => "no password",
+        })
+    }
+}
+
 /// The account a request was let in as: who it is, what it held then, and the password it had.
 #[derive(Debug, Clone)]
 pub(crate) struct Entered {
     actor: Actor,
-    password: Option<String>,
+    password: Kept,
 }
 
 /// The account behind this request, as it was when the request arrived.
@@ -90,7 +108,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<
 
     Ok(Entered {
         actor: Actor::of(request)?,
-        password: user.auth_password().map(|hash| hash.as_str().to_owned()),
+        password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
     })
 }
 
@@ -108,7 +126,7 @@ pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Acto
     let Some(user) = user else {
         laravel::abort!(403);
     };
-    if user.auth_password().map(|hash| hash.as_str()) != entered.password.as_deref() {
+    if user.auth_password().map(|hash| hash.as_str()) != entered.password.0.as_deref() {
         laravel::abort!(403);
     }
 
@@ -168,5 +186,34 @@ where
         Err(stopped) => Err(laravel::Error::msg(format!(
             "a change to content stopped before its end: {stopped}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_password_is_compared_and_never_printed() {
+        let hash = "$argon2id$v=19$m=65536,t=4,p=1$c2FsdHNhbHRzYWx0$dGhlLWhhc2gtaXRzZWxm";
+        let kept = Kept(Some(hash.to_owned()));
+
+        assert_eq!(kept, Kept(Some(hash.to_owned())));
+        assert_ne!(kept, Kept(Some(format!("{hash}x"))));
+        assert_ne!(kept, Kept(None));
+        // However it is formatted, and inside whatever holds it.
+        for printed in [
+            format!("{kept:?}"),
+            format!("{kept:#?}"),
+            format!("{:?}", Some(&kept)),
+            format!("{:?}", (1, kept.clone())),
+            format!("{:?}", Kept(None)),
+        ] {
+            for part in [hash, "argon2", "c2FsdHNhbHRzYWx0", "dGhlLWhhc2gtaXRzZWxm"] {
+                assert!(!printed.contains(part), "{printed}");
+            }
+        }
+        // It still says whether there was one: an account without a password is told apart.
+        assert_ne!(format!("{kept:?}"), format!("{:?}", Kept(None)));
     }
 }
