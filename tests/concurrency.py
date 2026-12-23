@@ -443,11 +443,13 @@ def a_move_waits_for_the_line_above_its_parent_and_for_no_other_page(number):
     under = at_once(2, lambda which: (
         call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))) if which == 0
         else call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held)))))
-    let_go = not holder.is_alive()
+    waited_under = time.monotonic() - started
     holder.join()
     expect(scenario, "the answers of a move and an add under the held page", sorted(status for status, _ in under),
            [302, 302])
-    expect(scenario, f"they were answered once the row was let go ({time.monotonic() - started:.2f}s)", let_go, True)
+    # The row is held for four seconds from its taking, and the two were sent well inside the first of
+    # them: answers that took two seconds waited for it, and answers that took a moment did not.
+    expect(scenario, f"they waited for the row to be let go ({waited_under:.2f}s)", waited_under > 2, True)
     expect(scenario, "the moved page's parent, then", row(moved_page)[2], held)
     expect(scenario, "the new page's parent",
            one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{RUN} tree {number} new'"), str(held))
@@ -785,6 +787,7 @@ if ONLY is not None:
 # those sent at once, the cut changes that were made, and those cut inside a commit.
 told = {scenario.__name__: [] for scenario in SCENARIOS}
 ran = 0
+ended_before = deadlocks()
 for number in range(ROUNDS):
     for scenario in SCENARIOS:
         if ONLY is None or scenario.__name__ in ONLY:
@@ -797,6 +800,7 @@ cut_and_made = sum(told["a_client_that_hangs_up"])
 cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
 ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
 kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
+ended_in_all = deadlocks() - ended_before
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
@@ -806,7 +810,8 @@ print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rou
       f"entries, the slowest answered in {slowest_bulk:.2f}s; {move_rounds * MOVES_AT_ONCE * 2} sets of pages "
       f"moved under each other at once, {moved_at_once} of the moves made and no page left above itself; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
       f"{cut_in_commit} of those cut inside a commit; {kin_rounds} pages with {KIN} child pages deleted while "
-      f"their children were changed, the server ending {ended_for_kin} transactions that were then run again"
+      f"their children were changed, the server ending {ended_for_kin} transactions that were then run again; "
+      f"{ended_in_all} transactions ended by the server in the whole run"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
     print(f"{len(wrong)} wrong:")

@@ -706,3 +706,53 @@ async fn a_permission_the_application_already_has_stops_the_install(_app: Applic
 
     Ok(())
 }
+
+/// What a review showed: the limit this package's README says to raise for long bodies was
+/// raised for every route of the admin, the sign-in page included, and a stranger's 7 MB
+/// "password" was read whole. The admin now keeps its small forms small and takes a long change
+/// only from someone signed in; the raised limit is for the forms that carry a body. This holds
+/// the README's sentences on a host set up as it says.
+#[laravel::test(app = roomy)]
+async fn a_raised_limit_is_for_the_forms_that_carry_a_body(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let long = "p".repeat(7_000_000);
+
+    // A stranger: at the sign-in page, and at the forms the limit was raised for.
+    let stranger = app
+        .post("/admin/login")
+        .form([("email", "eve@example.test"), ("password", long.as_str())])
+        .await;
+    stranger.assert_status(413);
+    for path in ["/admin/posts", "/admin/pages", "/admin/posts/bulk"] {
+        app.post(path)
+            .form(form(&[("title", "From nobody"), ("status", "draft"), ("body", &long)]))
+            .await
+            .assert_status(413);
+    }
+    // Someone signed in: the small forms stay small for them too.
+    app.post("/admin/logout")
+        .with_cookies_from(&eves)
+        .form([("padding", long.as_str())])
+        .await
+        .assert_status(413);
+    // And the form the limit was raised for takes a body of the full length in a script whose
+    // characters take three bytes each, which is more than four megabytes as a form sends it.
+    let body = format!("<p>{}</p>", "あ".repeat(499_990));
+    let added = add(
+        &app,
+        &eves,
+        "posts",
+        &[("title", "A long one"), ("status", "draft"), ("body", &body)],
+    )
+    .await;
+    added.assert_redirect_to("/admin/posts");
+    let kept = titled("A long one").await?;
+    assert_eq!(
+        (kept.author_id, kept.body.chars().count()),
+        (eve.id, body.chars().count())
+    );
+    assert_eq!(Entry::query().filter(Entry::title.eq("From nobody")).count().await?, 0);
+
+    Ok(())
+}

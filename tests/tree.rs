@@ -41,6 +41,11 @@ fn names(props: &Value) -> Vec<String> {
 /// Plants `count` pages of `author`, a few hundred rows to a statement: `Bulk 0000`, `Bulk
 /// 0001` and so on, each with a title two hundred characters long, as the review's were.
 async fn many_pages(author: &Account, count: usize, status: &str) -> laravel::Result<()> {
+    many_pages_named(author, count, status, "Bulk").await
+}
+
+/// The same, with titles that begin with `name`.
+async fn many_pages_named(author: &Account, count: usize, status: &str, name: &str) -> laravel::Result<()> {
     let at = moment("2026-12-01T00:00:00Z");
     let numbers: Vec<usize> = (0..count).collect();
     for some in numbers.chunks(500) {
@@ -48,14 +53,16 @@ async fn many_pages(author: &Account, count: usize, status: &str) -> laravel::Re
             .iter()
             .map(|number| {
                 let public = (status == "publish").then(|| format!("bulk-{number}"));
+                let remembered = (status == "trash").then_some("draft");
                 values! {
                     "type": "page",
-                    title: format!("Bulk {number:04} {}", "x".repeat(190)),
+                    title: format!("{name} {number:04} {}", "x".repeat(190)),
                     slug: format!("bulk-{number}"),
                     public_slug: public,
                     body: "",
                     excerpt: "",
                     status: status,
+                    trashed_status: remembered,
                     author_id: author.id,
                     menu_order: 0,
                     published_at: at,
@@ -218,6 +225,10 @@ async fn the_parent_picker_is_searched_by_title(app: Application) -> laravel::Re
     assert_eq!(found("a_b").await, ["a_b"]);
     assert_eq!(found("%").await, ["100% wool"]);
     assert!(found("no such page anywhere").await.is_empty());
+    // Pages in the Trash take none of the hundred places: a hundred and fifty of them, each
+    // before "Another needle" by its title and each with the word in it, and the two are found.
+    many_pages_named(&eve, 150, "trash", "A needle long gone").await?;
+    assert_eq!(found("needle").await, ["Another needle", "Needle in the hay"]);
     // A search for another field, and one too long to have been typed, are no search.
     assert_eq!(
         names(&page(&app, &eves, "/admin/pages/new?lookup=title&s=needle").await),
