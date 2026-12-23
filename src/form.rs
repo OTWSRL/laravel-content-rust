@@ -15,7 +15,7 @@ use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, shown};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use crate::actor::{self, Actor, Entered};
+use crate::actor::{self, Actor, Door, Entered};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind, public_slug, shown_to};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
@@ -780,7 +780,7 @@ fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result
 
 /// Adds an entry, inside a transaction.
 async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> laravel::Result<Result<Entry, Invalid>> {
-    let actor = actor::now::<U>(entered).await?;
+    let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
         laravel::abort!(403);
@@ -886,7 +886,7 @@ async fn save<U: AdminUser>(
         return Ok(Saved::Gone);
     };
     // Who is asking, read again now that the entry is held.
-    let actor = actor::now::<U>(entered).await?;
+    let actor = actor::now::<U>(entered, kind, Door::Save).await?;
     let editing = actor.editing(kind).await?;
     let (zone, now) = (Zone::of_application(), laravel::now().timestamp());
     let standing = entry.standing();

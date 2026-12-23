@@ -5,7 +5,8 @@ use std::fmt;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
-use otwdesign_admin::{Access, AdminUser};
+use otwdesign_admin::capability::ACCESS_ADMIN;
+use otwdesign_admin::{Access, Action, AdminUser};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -112,13 +113,54 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<
     })
 }
 
+/// The door a change came in by: what the admin asked of the request before it handed it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door<'a> {
+    /// An add.
+    Add,
+    /// A save of an entry's form.
+    Save,
+    /// The bulk action with this key.
+    Bulk(&'a str),
+}
+
+impl Door<'_> {
+    /// The capabilities that let a request of `kind` in by this door: the one for the admin
+    /// itself, and the screen's own, as [`let_in`] names them for the admin to ask. A bulk
+    /// action's controls sit on the list, so the admin asks the list's capability of it too.
+    fn asks(self, kind: Kind) -> Vec<&'static str> {
+        let screen = match self {
+            Self::Add => vec![let_in(kind, Action::Create)],
+            Self::Save => vec![let_in(kind, Action::Edit)],
+            Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
+        };
+
+        [vec![ACCESS_ADMIN], screen].concat()
+    }
+}
+
+/// What lets a person onto a screen of `kind` at all: the capability the admin asks before it
+/// hands a request on. Which entries they may then touch is asked of each entry, by the rules
+/// in `rules`.
+pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
+    let names = kind.capabilities();
+    match action {
+        Action::List | Action::Create | Action::Edit => names.edit,
+        Action::Bulk(_) => names.delete,
+    }
+}
+
 /// The person as they are now, read again: themselves, and what they hold.
 ///
 /// A request carries what was true when it arrived. A change asks again inside its transaction,
 /// once it holds the rows it changes: while it waited for them, the person may have lost a
 /// role, or the account may have been taken back from whoever held its session by a new
 /// password. Such a change is refused.
-pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Actor> {
+///
+/// What is asked again is everything the request was asked on its way in by `door`: that the
+/// account may enter the admin, and that it may use the screen. What the entry asks of its
+/// writer is the caller's to ask next, of the same reading.
+pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     let user = match key::<U>(entered.actor.id) {
         Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
         None => None,
@@ -129,10 +171,16 @@ pub(crate) async fn now<U: AdminUser>(entered: &Entered) -> laravel::Result<Acto
     if user.auth_password().map(|hash| hash.as_str()) != entered.password.0.as_deref() {
         laravel::abort!(403);
     }
+    let access = Access::for_user(&user).await?;
+    for capability in door.asks(kind) {
+        if !access.can(capability).await? {
+            laravel::abort!(403);
+        }
+    }
 
     Ok(Actor {
         id: entered.actor.id,
-        access: Access::for_user(&user).await?,
+        access,
     })
 }
 

@@ -155,8 +155,12 @@ there takes, however long its body is.
 
 The admin reads a person's grants when their request arrives. A change to an entry reads the account and its
 grants again inside its transaction, once it holds the entry: a save that was waiting while the person's role was
-taken away, or while their password was set anew, is refused. A request that only reads goes by what was read when
-it arrived.
+taken away, or while their password was set anew, is refused. What it asks again is all that the request was
+asked on its way in: that the account may enter the admin (`access_admin`), the screen's own capability
+(`edit_posts` for an add and a save; `edit_posts` and `delete_posts` for a bulk action, whose controls sit on the
+list), and then what the entry asks of whoever changes it
+(`a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen` takes each from a role while a change
+waits). A request that only reads goes by what was read when it arrived.
 
 Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
 out, or a session row deleted or run out, while a save waits does not stop that save: the reviewer deleted every
@@ -451,7 +455,9 @@ Nothing is cached or kept between requests.
 
 With a `before` callback on Spatie's registrar, or wildcard permissions, the admin asks Spatie about each
 capability by itself (see "What a request costs" in its README), once in a request. A list and a form then ask
-about the four capabilities for editing, and a bulk action about the three for deleting and one for editing.
+about the four capabilities for editing, and a bulk action about the three for deleting and one for editing. A
+change asks again inside its transaction, of the account as it is then: the same ones, `access_admin`, and for a
+bulk action the list's capability.
 
 ## What is logged
 

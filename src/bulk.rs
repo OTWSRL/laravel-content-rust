@@ -17,7 +17,7 @@ use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Notice};
 
-use crate::actor::{self, Actor, Entered};
+use crate::actor::{self, Actor, Door, Entered};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
 use crate::form::entry_id;
 use crate::rules::{Deleting, Standing};
@@ -47,6 +47,15 @@ impl Act {
             RESTORE => Some(Self::Restore),
             DELETE => Some(Self::Delete),
             _ => None,
+        }
+    }
+
+    /// The key that names the action.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Trash => TRASH,
+            Self::Restore => RESTORE,
+            Self::Delete => DELETE,
         }
     }
 
@@ -416,7 +425,7 @@ async fn trash_unknown(entry: &Held, now: Timestamp) -> laravel::Result<()> {
 async fn run_held<U: AdminUser>(kind: Kind, act: Act, entered: &Entered, hold: &Hold) -> laravel::Result<Done> {
     let held: Vec<Held> = ticked(kind, hold.all(), Vec::new(), true).get().await?;
     // Who is asking, read again now that the entries are held.
-    let actor = actor::now::<U>(entered).await?;
+    let actor = actor::now::<U>(entered, kind, Door::Bulk(act.key())).await?;
     let deleting = actor.deleting(kind).await?;
     let now = laravel::now().timestamp();
     let mut done = Done {
@@ -604,6 +613,9 @@ mod tests {
         assert_eq!(Act::named("trash"), Some(Act::Trash));
         assert_eq!(Act::named("restore"), Some(Act::Restore));
         assert_eq!(Act::named("delete"), Some(Act::Delete));
+        for act in [Act::Trash, Act::Restore, Act::Delete] {
+            assert_eq!(Act::named(act.key()), Some(act));
+        }
         for unknown in ["", "publish", "Trash", "delete ", "destroy", "trash\0"] {
             assert_eq!(Act::named(unknown), None, "{unknown:?}");
         }

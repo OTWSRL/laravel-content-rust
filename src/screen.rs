@@ -253,11 +253,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// What lets a person onto the screen at all. Which entries they may then touch is asked
     /// of each entry, by the rules in `rules`.
     fn capability(&self, action: Action<'_>) -> &str {
-        let names = self.kind.capabilities();
-        match action {
-            Action::List | Action::Create | Action::Edit => names.edit,
-            Action::Bulk(_) => names.delete,
-        }
+        actor::let_in(self.kind, action)
     }
 
     fn columns(&self) -> Vec<Column> {
