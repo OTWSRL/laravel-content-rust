@@ -44,9 +44,28 @@ cargo run -- migrate              # creates the table content_entries
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
-There is one migration, and it makes the one table, `content_entries`. Nothing was released before it, so it
-brings no earlier table forward. From the first release on the migration is never edited: a change to the table is
-a migration of its own, with a test that runs it on a database the earlier ones made, rows included.
+There are two migrations. The first makes the one table, `content_entries`, and is never edited: a change to the
+table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
+
+The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
+in, and the first migration named none: in a database whose set is `utf8mb3` or `latin1`, a title or a body with
+an emoji in it was answered with an error (or, on a server told not to be strict, stored as `?`). The second
+migration converts the table to `utf8mb4` when the table or one of its text columns is in another set:
+
+- every row reads afterwards as it did before, and the table then takes any character;
+- the columns get the collation the server gives `utf8mb4`, and the body and the excerpt the next size of
+  column up (`LONGTEXT` and `MEDIUMTEXT`), as these servers do when they convert;
+- the table is rewritten, which on a large table takes as long as copying it;
+- a table that is in `utf8mb4` already is left exactly as it is, and so is every table on PostgreSQL and SQLite,
+  where the migration sends nothing.
+
+`the_table_holds_any_character_whatever_set_its_database_has` runs the migration's own function on a table put back
+into each of the two sets, with a row in it. `migrate` itself was run by hand on MySQL 8.4 and MariaDB 11.4, on
+databases created `utf8mb3` and `latin1`, in strict mode: the emoji that was refused before is stored after, the
+row from before reads the same, and a second `migrate` finds nothing to do. If the table holds two public slugs
+that the old collation told apart and the new one doesn't (`hello` and `Hello` under a `_bin` collation), the
+server refuses the conversion with its duplicate-entry error and leaves the table as it was: change one of the
+two, and run `migrate` again.
 
 Neither the table, its indexes nor the migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
@@ -70,7 +89,8 @@ database's own, so the odd names it holds, such as `Factory`, pass.
 ### The size of a body
 
 A body may be 500,000 characters of HTML, and the table holds that many on SQLite, PostgreSQL, MySQL and MariaDB
-whatever the characters are. Laravel reads a request of up to 2 MB, which is room for half a million plain letters
+whatever the characters are: on MySQL and MariaDB that is the second migration's doing where the database is not
+`utf8mb4` (see "Installing"). Laravel reads a request of up to 2 MB, which is room for half a million plain letters
 and for fewer in a script whose characters take three or four bytes: a larger request is answered `413` by the
 framework before the admin sees it. To take the full length in any script, raise the limit on the admin:
 
