@@ -561,9 +561,14 @@ pub(crate) async fn run<U: AdminUser>(
         // entries is read after it holds them, on every database.
         let theirs = theirs_to_hold(kind, &asking, &ids).await?;
         if theirs.is_empty() {
-            return Ok(Done::default());
+            return Ok(Some(Done::default()));
         }
-        let done = actor::change(async |_| run_held::<U>(kind, act, &entered, &theirs).await).await?;
+        let done = match actor::change(async |_| run_held::<U>(kind, act, &entered, &theirs).await).await {
+            Ok(done) => done,
+            // Ended by the database on every try, to let other changes through: undone whole.
+            Err(error) if actor::ended_by_the_database(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         // Said once the change is kept, and by the task that made it.
         for entry in &done.changed {
             tracing::info!(
@@ -588,11 +593,14 @@ pub(crate) async fn run<U: AdminUser>(
             );
         }
 
-        Ok(done)
+        Ok(Some(done))
     })
     .await?;
 
-    Ok(notice(act, noun, &done))
+    Ok(match done {
+        Some(done) => notice(act, noun, &done),
+        None => Notice::error(actor::IN_THE_WAY),
+    })
 }
 
 #[cfg(test)]

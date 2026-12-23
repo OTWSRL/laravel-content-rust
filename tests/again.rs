@@ -1,5 +1,5 @@
 //! A change the database ends is run again from the start, up to three times, and a change the
-//! database goes on ending is answered with an error and has changed nothing.
+//! database goes on ending has changed nothing, and its sender is told to send it again.
 
 mod common;
 
@@ -159,16 +159,21 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         assert_eq!(more, times, "each try reads the account again");
         assert_eq!(stored(entry.id).await?.unwrap().title, title);
     }
-    // Ended three times: the third refusal is the answer, there is no fourth try, and nothing
-    // was changed.
+    // Ended three times: there is no fourth try, and nothing was changed. The database said
+    // "not now" each time, which is no error of the site's: the person is sent back to the form
+    // and told so, in the words every door uses.
+    let in_the_way = "Other changes to the same entries were in the way, and this one was not made. Nothing was \
+                      changed: send it again.";
     let (answered, more, left) = ended(3, saved("Saved at once"), saved("Never kept")).await;
-    answered.assert_status(500);
+    answered.assert_redirect_to(&edit);
+    assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
     assert_eq!((left, more), (0, 2), "three tries were made, and no fourth");
     assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
     // And four would have been ended: the change gave up with one end still to come.
     let (answered, _, left) = ended(4, saved("Saved at once"), saved("Never kept")).await;
-    answered.assert_status(500);
+    answered.assert_redirect_to(&edit);
     assert_eq!(left, 1);
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
 
     // The same for an add and for a bulk action, which are run by the same rule.
     let (answered, more, left) = ended(2, added("Added at once"), added("Added on the third try")).await;
@@ -186,8 +191,18 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
     assert_eq!((left, more), (0, 2));
     assert_eq!(stored(entry.id).await?.unwrap().status, Status::Trash);
     let (answered, _, _) = ended(3, added("Added before"), added("Never added")).await;
-    answered.assert_status(500);
+    answered.assert_redirect_to("/admin/posts/new");
+    assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
     assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
+    // A bulk action says it where its notices are said, and has moved nothing.
+    let another = plant(Kind::Post, &eve, "Not moved", Status::Draft, at).await?;
+    let (answered, more, left) = ended(3, binned(other.id), binned(another.id)).await;
+    answered.assert_redirect_to("/admin/posts");
+    assert_eq!((left, more), (0, 2));
+    let said = notice(&app, &answered, "/admin/posts").await;
+    assert_eq!(said["message"], in_the_way);
+    assert_eq!(said["kind"], "error");
+    assert_eq!(stored(another.id).await?.unwrap().status, Status::Draft);
 
     Ok(())
 }
