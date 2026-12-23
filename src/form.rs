@@ -5,18 +5,18 @@
 //! still what the form showed. What the request carried when it arrived, and what the admin
 //! checked before calling in here, decide nothing by themselves.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use laravel::db::{self, Builder, Condition};
+use laravel::db::{self, Builder, Condition, Driver};
+use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
-use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, shown};
+use otwdesign_admin::{AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, searched, seen, shown};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
-use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind, shown_to};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, of_kind, shown_to};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -154,12 +154,11 @@ fn open_to(editing: &Editing, standing: &Standing, now: Timestamp) -> laravel::R
     Ok(!standing.in_trash())
 }
 
-/// One page of the tree of pages: what the parent picker and its check need of each, and
-/// nothing of its body.
+/// One page a parent picker may name, or a move's statement holds: what the rules ask of it,
+/// and nothing of its body.
 #[derive(db::FromRow)]
-struct Node {
+struct Choice {
     id: i64,
-    parent_id: Loose<Option<i64>>,
     title: Loose<String>,
     status: Loose<String>,
     trashed_status: Loose<Option<String>>,
@@ -168,7 +167,7 @@ struct Node {
     known: Loose<bool>,
 }
 
-impl Node {
+impl Choice {
     fn standing(&self) -> Standing {
         Standing::read(
             self.author_id.0,
@@ -178,6 +177,151 @@ impl Node {
             self.known.0,
         )
     }
+
+    /// Whether this is a page `editing` could choose as a parent at all: one they are shown,
+    /// that isn't in the Trash.
+    fn offered(&self, editing: &Editing, now: Timestamp) -> bool {
+        let standing = self.standing();
+
+        !standing.in_trash() && editing.sees(&standing, now)
+    }
+}
+
+/// What the picker says of a parent the person isn't shown.
+const HIDDEN_PARENT: &str = "(a page you are not shown)";
+
+/// The pages a parent picker may name for one request: the parent the page has now (`under`),
+/// when it is a page that is there, and at most a form's worth of the pages someone with
+/// `sight` may put the page `moved` under (`None` for a new one), by title, narrowed to the
+/// titles that hold `typed` when the picker's search box sent it.
+///
+/// One statement, and one bounded answer, however many pages there are: no form reads the tree
+/// of pages. Three reviews showed what reading it cost: every title of every page in every
+/// form, 21 MB a form with a hundred thousand pages, and a few forms asked at once held the
+/// site up for everyone.
+///
+/// What is asked of the database is what a person is shown on the list ([`shown_to`]), so a
+/// title they aren't shown elsewhere is no choice here and is found by no search. The page's
+/// own parent is asked for by its key whoever it belongs to: a page can be under one its
+/// author isn't shown, and its form has to show where it is. [`parent_options`] names it.
+///
+/// A page under the moved page may be among them, and a page with no room under it: the save
+/// refuses those. Leaving them out would mean reading what is under the page for every form.
+#[laravel::once]
+async fn parents_on_offer(
+    kind: Kind,
+    sight: Sight,
+    moved: Option<i64>,
+    under: Option<i64>,
+    typed: Option<String>,
+) -> laravel::Result<Arc<Vec<Choice>>> {
+    let offered = !binned();
+    let offered = match shown_to(sight, laravel::now().timestamp()) {
+        Some(theirs) => offered & theirs,
+        None => offered,
+    };
+    let offered = match moved {
+        Some(moved) => offered & Entry::id.ne(moved),
+        None => offered,
+    };
+    let offered = match &typed {
+        // The framework escapes `%`, `_` and its escape character: what was typed is text.
+        Some(typed) => offered & Entry::title.contains(typed),
+        None => offered,
+    };
+    let mut pages = db::table(TABLE)
+        .filter(of_kind(kind))
+        .select(["id", "title", "status", "trashed_status", "author_id", "published_at"])
+        .add_select([known_as()]);
+    pages = match under {
+        // Its own parent first, so that it is in the answer whatever else there is.
+        Some(under) => pages.filter(Entry::id.eq(under) | offered).in_order_of("id", [under]),
+        None => pages.filter(offered),
+    };
+    // A count of choices: it is a hundred.
+    let most = u64::try_from(MAX_LOOKUP_OPTIONS).unwrap_or(100);
+    let pages = pages
+        .order_by(Entry::title.asc())
+        .order_by(Entry::id.asc())
+        .limit(most)
+        .get()
+        .await?;
+
+    Ok(Arc::new(pages))
+}
+
+/// The parent picker's choices: the parent the page has now (`under`) first, then the pages
+/// on offer, by title.
+///
+/// The page's own parent is always among them, so that its form can be saved as it is shown.
+/// A page can be under a parent that wouldn't be offered to it: one its author isn't shown (a
+/// deleted page's children go to its parent, whoever they belong to), or one in the Trash. Such
+/// a parent is offered to that page alone, and one the person isn't shown is offered without
+/// its title.
+fn parent_options(
+    pages: &[Choice],
+    editing: &Editing,
+    now: Timestamp,
+    moved: Option<i64>,
+    under: Option<i64>,
+) -> Vec<(String, String)> {
+    let kept = pages.iter().find(|page| Some(page.id) == under).map(|page| {
+        let title = if editing.sees(&page.standing(), now) {
+            page.title.0.clone()
+        } else {
+            HIDDEN_PARENT.to_owned()
+        };
+
+        (page.id.to_string(), title)
+    });
+    // The rule is asked again of each row in hand: the database was asked it in its own words.
+    let others = pages
+        .iter()
+        .filter(|page| Some(page.id) != under && Some(page.id) != moved && page.offered(editing, now))
+        .map(|page| (page.id.to_string(), page.title.0.clone()));
+
+    kept.into_iter().chain(others).collect()
+}
+
+/// Whether the request asks for a form, and not to save one. Only a form shows the picker's
+/// choices. A save is handed the value the person chose, which is checked for what it is
+/// ([`line_above`]), not against a page of choices it was sent some time before.
+fn asks_for_a_form(request: &Request) -> bool {
+    matches!(*request.method(), Method::GET | Method::HEAD)
+}
+
+/// Whether `id` is a page that is there, asked once for a request.
+#[laravel::once]
+async fn page_there(kind: Kind, id: i64) -> laravel::Result<bool> {
+    there(kind, id).await
+}
+
+/// Whether `id` is an entry of `kind` that is there.
+async fn there(kind: Kind, id: i64) -> laravel::Result<bool> {
+    Ok(db::table(TABLE).filter(one_entry(kind, id)).count().await? > 0)
+}
+
+/// The parent a page's form shows: the page's parent, when that is a page that is there. A
+/// parent that isn't there, or isn't a page, is no parent: its page is a top page.
+///
+/// A form's own request has already asked for the parent, with the picker's choices; a save's
+/// asks for it by its key.
+async fn shown_parent(kind: Kind, request: &Request, sight: Sight, entry: &Stored) -> laravel::Result<Option<i64>> {
+    let Some(under) = entry.parent_id.0.filter(|_| kind == Kind::Page) else {
+        return Ok(None);
+    };
+    let is_there = if asks_for_a_form(request) {
+        let typed = searched(request, PARENT);
+
+        parents_on_offer(kind, sight, Some(entry.id), Some(under), typed)
+            .await?
+            .iter()
+            .any(|page| page.id == under)
+    } else {
+        page_there(kind, under).await?
+    };
+
+    Ok(is_there.then_some(under))
 }
 
 /// Why a page can't go under another.
@@ -187,227 +331,219 @@ enum Misfit {
     Itself,
     /// The page, with what is under it, would reach below the tenth level.
     TooDeep,
+    /// A page above the parent was moved between the reading of the line and the holding of
+    /// its rows: what was read is no longer the line.
+    Moved,
 }
 
-/// Every entry of one kind with its parent: the tree a parent is chosen from.
+/// One page of the line above a chosen parent, as a move's statement gives it: the row as it
+/// is held, and the parent the statement's walk went on to from it.
+#[derive(db::FromRow)]
+struct Above {
+    id: i64,
+    /// The page above this one as the row says now, held.
+    parent_id: Loose<Option<i64>>,
+    /// The page above this one as the walk read it.
+    line_above: Loose<Option<i64>>,
+    title: Loose<String>,
+    status: Loose<String>,
+    trashed_status: Loose<Option<String>>,
+    author_id: Loose<i64>,
+    published_at: Loose<Option<Timestamp>>,
+    known: Loose<bool>,
+    /// How many levels of pages are under the page that is moved.
+    below: i64,
+}
+
+impl Above {
+    fn choice(&self) -> Choice {
+        Choice {
+            id: self.id,
+            title: Loose(self.title.0.clone()),
+            status: Loose(self.status.0.clone()),
+            trashed_status: Loose(self.trashed_status.0.clone()),
+            author_id: Loose(self.author_id.0),
+            published_at: Loose(self.published_at.0),
+            known: Loose(self.known.0),
+        }
+    }
+}
+
+/// The page `parent` and the pages above it, as they are and held, with how many levels of
+/// pages are under the page `moved` (none for a new page): everything a move is judged by, in
+/// one statement, whose answer has eleven rows at most however many pages there are.
 ///
-/// Nothing holds the tree while it is read or changed, so two moves at the same moment can
-/// leave a loop among the parents, or a chain deeper than [`MAX_DEPTH`], and so can whatever
-/// else writes the table. Every walk here is therefore bounded whatever the rows say: it visits
-/// a page once, and goes no further than the depth limit.
-struct Tree {
-    nodes: Vec<Node>,
-    /// Where each page is in `nodes`, by its key.
-    place: HashMap<i64, usize>,
-    /// The pages directly under each page.
-    children: HashMap<i64, Vec<i64>>,
+/// The statement walks up from the parent, a page at a time and no further than one level past
+/// [`MAX_DEPTH`], and holds the rows it passed. A page is moved by writing its own row, which
+/// the move holds first. So once a move holds the line above its new parent, no page of that
+/// line can go anywhere, and in particular not under the page being moved: of two moves that
+/// would each put a page under the other, the second waits for the first and then finds its own
+/// page in the line, or the database ends one of the two and [`actor::change`] runs it again.
+/// Two moves at once can no longer leave a loop among the pages, which they could while the
+/// tree was read and held by nothing.
+///
+/// The walk reads the rows as the statement finds them, and the rows are held as they are
+/// then: on MySQL and MariaDB, and where PostgreSQL waited for a row, those can be two readings.
+/// The answer carries both pointers of each row, and [`fits`] refuses a line in which they
+/// differ.
+///
+/// The levels under the moved page are counted by the database, going down no further than
+/// [`MAX_DEPTH`], and come back as one number.
+///
+/// MySQL and MariaDB hold every row a statement passes, so there the walk's answer drives the
+/// reading and each row of the line is fetched by its key, as every held row is.
+async fn line_above(kind: Kind, parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Above>> {
+    let (kind, last, deepest) = (kind.name(), i64::try_from(MAX_DEPTH + 1)?, i64::try_from(MAX_DEPTH)?);
+    let by_the_key = matches!(driver(), Some(Driver::MySql | Driver::MariaDb));
+    // The kind is asked for by its own spelling, as everywhere: MySQL and MariaDB read `Page`
+    // and `page` as one text.
+    let line = if by_the_key {
+        db::raw!(
+            "(with recursive line (id, above, step) as (\
+                 select id, parent_id, 1 from content_entries \
+                 where id = {parent} and type = {kind} and cast(type as binary) = cast({kind} as binary) \
+                 union all \
+                 select higher.id, higher.parent_id, line.step + 1 \
+                 from content_entries higher join line on higher.id = line.above \
+                 where line.step < {last} and higher.type = {kind} \
+                 and cast(higher.type as binary) = cast({kind} as binary)\
+             ) select id as line_id, above as line_above from line) line \
+             straight_join content_entries force index (primary) on content_entries.id = line.line_id"
+        )
+    } else {
+        db::raw!(
+            "(with recursive line (id, above, step) as (\
+                 select id, parent_id, 1 from content_entries where id = {parent} and type = {kind} \
+                 union all \
+                 select higher.id, higher.parent_id, line.step + 1 \
+                 from content_entries higher join line on higher.id = line.above \
+                 where line.step < {last} and higher.type = {kind}\
+             ) select id as line_id, above as line_above from line) line \
+             join content_entries on content_entries.id = line.line_id"
+        )
+    };
+    let below = match (moved, by_the_key) {
+        (None, true) => db::raw!("cast(0 as signed)"),
+        (None, false) => db::raw!("cast(0 as bigint)"),
+        (Some(moved), true) => db::raw!(
+            "(with recursive under (id, step) as (\
+                 select id, 1 from content_entries force index (content_entries_parent_id_index) \
+                 where parent_id = {moved} and type = {kind} and cast(type as binary) = cast({kind} as binary) \
+                 union all \
+                 select lower.id, under.step + 1 \
+                 from under straight_join content_entries lower force index (content_entries_parent_id_index) \
+                 on lower.parent_id = under.id \
+                 where under.step < {deepest} and lower.type = {kind} \
+                 and cast(lower.type as binary) = cast({kind} as binary)\
+             ) select cast(coalesce(max(step), 0) as signed) from under)"
+        ),
+        (Some(moved), false) => db::raw!(
+            "(with recursive under (id, step) as (\
+                 select id, 1 from content_entries where parent_id = {moved} and type = {kind} \
+                 union all \
+                 select lower.id, under.step + 1 \
+                 from content_entries lower join under on lower.parent_id = under.id \
+                 where under.step < {deepest} and lower.type = {kind}\
+             ) select cast(coalesce(max(step), 0) as bigint) from under)"
+        ),
+    };
+
+    db::table(line)
+        .select([
+            "content_entries.id",
+            "content_entries.parent_id",
+            "line_above",
+            "title",
+            "status",
+            "trashed_status",
+            "author_id",
+            "published_at",
+        ])
+        .add_select([known_as(), below.alias("below")])
+        .lock_for_update()
+        .get()
+        .await
 }
 
-impl Tree {
-    fn of(nodes: Vec<Node>) -> Self {
-        let place = nodes.iter().enumerate().map(|(place, node)| (node.id, place)).collect();
-        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
-        for node in &nodes {
-            if let Some(parent) = node.parent_id.0 {
-                children.entry(parent).or_default().push(node.id);
-            }
-        }
-
-        Self { nodes, place, children }
+/// Whether a page that takes `levels` levels, the page `moved` or a new one, can go under
+/// `parent`, whose line `above` holds.
+///
+/// The line is followed from the parent by the pointers of the held rows. It ends at a top
+/// page, at a parent that isn't there or isn't a page, at a page it has already passed (rows
+/// written by something else can hold a loop), and one level past [`MAX_DEPTH`], which is
+/// already more than any page has room under.
+fn fits(above: &[Above], parent: i64, moved: Option<i64>, levels: usize) -> Result<(), Misfit> {
+    if above.iter().any(|page| page.parent_id.0 != page.line_above.0) {
+        return Err(Misfit::Moved);
     }
-
-    /// Reads the tree, and holds none of it.
-    async fn read(kind: Kind) -> laravel::Result<Self> {
-        let nodes = db::table(TABLE)
-            .filter(of_kind(kind))
-            .select([
-                "id",
-                "parent_id",
-                "title",
-                "status",
-                "trashed_status",
-                "author_id",
-                "published_at",
-            ])
-            .add_select([known_as()])
-            .order_by(Entry::id.asc())
-            .get()
-            .await?;
-
-        Ok(Self::of(nodes))
+    if moved.is_some_and(|moved| above.iter().any(|page| page.id == moved)) {
+        return Err(Misfit::Itself);
     }
-
-    /// `parent` when it is a page that is there. A parent that isn't there, or isn't a page, is
-    /// no parent: its page is a top page.
-    fn existing(&self, parent: Option<i64>) -> Option<i64> {
-        parent.filter(|parent| self.place.contains_key(parent))
-    }
-
-    /// The page above `id`, when there is one.
-    fn parent(&self, id: i64) -> Option<i64> {
-        let node = self.nodes.get(*self.place.get(&id)?)?;
-
-        self.existing(node.parent_id.0)
-    }
-
-    /// `id` and the pages above it, nearest first. The walk ends at a top page, at a page it
-    /// has already passed, and after [`MAX_DEPTH`] steps: a line longer than `MAX_DEPTH` is one
-    /// that is already too deep.
-    fn line(&self, id: i64) -> Vec<i64> {
-        let mut line = vec![id];
-        let mut at = id;
-        while line.len() <= MAX_DEPTH {
-            match self.parent(at) {
-                Some(parent) if !line.contains(&parent) => {
-                    line.push(parent);
-                    at = parent;
-                }
-                _ => break,
-            }
-        }
-
-        line
-    }
-
-    /// How many levels `id` and the pages under it take: 1 for a page with none under it. The
-    /// walk passes each page once and stops one level past [`MAX_DEPTH`], which is already more
-    /// than any parent has room for.
-    fn levels(&self, id: i64) -> usize {
-        let mut passed = HashSet::from([id]);
-        let mut level = vec![id];
-        let mut levels = 1;
-        while levels <= MAX_DEPTH {
-            let below: Vec<i64> = level
-                .iter()
-                .filter_map(|page| self.children.get(page))
-                .flatten()
-                .copied()
-                .filter(|child| passed.insert(*child))
-                .collect();
-            if below.is_empty() {
-                break;
-            }
-            level = below;
-            levels += 1;
-        }
-
-        levels
-    }
-
-    /// Whether a page that takes `levels` levels, the page `moved` or a new one, can go under
-    /// `parent`. The check walks up from the new parent: it meets the page itself when the
-    /// parent is under it, and counts the levels above.
-    fn fits(&self, parent: i64, moved: Option<i64>, levels: usize) -> Result<(), Misfit> {
-        let line = self.line(parent);
-        if moved.is_some_and(|moved| line.contains(&moved)) {
-            return Err(Misfit::Itself);
-        }
-        if line.len() + levels > MAX_DEPTH {
-            return Err(Misfit::TooDeep);
-        }
-
-        Ok(())
-    }
-
-    /// The pages `editing` may put the entry `moved` under (`None` for a new one): pages they
-    /// are shown, that aren't in the Trash, that aren't the entry itself or under it, and that
-    /// have room under them for it.
-    fn parents(&self, editing: &Editing, now: Timestamp, moved: Option<i64>) -> Vec<&Node> {
-        let levels = moved.map_or(1, |moved| self.levels(moved));
-
-        self.nodes
+    let over = |id: i64| {
+        above
             .iter()
-            .filter(|node| self.offered(node, editing, now) && self.fits(node.id, moved, levels).is_ok())
-            .collect()
-    }
-
-    /// Whether `node` is a page `editing` could choose as a parent at all.
-    fn offered(&self, node: &Node, editing: &Editing, now: Timestamp) -> bool {
-        let standing = node.standing();
-
-        !standing.in_trash() && editing.sees(&standing, now)
-    }
-
-    /// Whether `editing` may put the entry `moved` (`None` for a new one) under the page
-    /// `parent`, as a save asks it.
-    fn takes(&self, editing: &Editing, now: Timestamp, moved: Option<i64>, parent: i64) -> Result<(), Invalid> {
-        let offered = self
-            .place
-            .get(&parent)
-            .and_then(|place| self.nodes.get(*place))
-            .is_some_and(|node| self.offered(node, editing, now));
-        let levels = moved.map_or(1, |moved| self.levels(moved));
-        match self.fits(parent, moved, levels) {
-            Ok(()) if offered => Ok(()),
-            Err(Misfit::TooDeep) if offered => Err(Invalid::field(
-                PARENT,
-                format!(
-                    "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
-                ),
-            )),
-            _ => Err(no_such_parent()),
+            .find(|page| page.id == id)
+            .and_then(|page| page.parent_id.0)
+    };
+    let mut line = vec![parent];
+    let mut at = parent;
+    while line.len() <= MAX_DEPTH {
+        match over(at) {
+            Some(higher) if !line.contains(&higher) && above.iter().any(|page| page.id == higher) => {
+                line.push(higher);
+                at = higher;
+            }
+            _ => break,
         }
     }
+    if line.len() + levels > MAX_DEPTH {
+        return Err(Misfit::TooDeep);
+    }
+
+    Ok(())
 }
 
 fn no_such_parent() -> Invalid {
     Invalid::field(PARENT, "Choose one of the options for Parent.")
 }
 
-/// The tree of pages as it stands, read once for a request however many parts of a form ask:
-/// the parent picker, and the check of a new page's parent. A save that moves a page reads the
-/// tree again, once it holds the page.
-#[laravel::once]
-async fn tree_as_it_stands(kind: Kind) -> laravel::Result<Arc<Tree>> {
-    Ok(Arc::new(Tree::read(kind).await?))
-}
-
-/// What the picker says of a parent the person isn't shown.
-const HIDDEN_PARENT: &str = "(a page you are not shown)";
-
-/// The parent picker's choices, by title. `under` is the parent the page has now.
+/// Whether `editing` may put the page `moved` (`None` for a new one) under the page `parent`:
+/// the parent is a page they could choose, as it is now, and the page fits under it with what
+/// is under it.
 ///
-/// The page's own parent is always among them, so that its form can be saved as it is shown.
-/// A page can be under a parent that wouldn't be offered to it: one its author isn't shown (a
-/// deleted page's children go to its parent, whoever they belong to), one in the Trash, or one
-/// two moves at once left it too deep under. Such a parent is offered to that page alone, and
-/// one the person isn't shown is offered without its title.
-fn parent_options(
-    tree: &Tree,
+/// A parent the person isn't shown, one in the Trash, one that isn't there, a post's key, and
+/// the page itself or one under it all get one answer, and all cost this one statement.
+async fn takes(
+    kind: Kind,
     editing: &Editing,
     now: Timestamp,
     moved: Option<i64>,
-    under: Option<i64>,
-) -> Vec<(String, String)> {
-    let mut parents = tree.parents(editing, now, moved);
-    parents.sort_by(|a, b| a.title.0.cmp(&b.title.0).then(a.id.cmp(&b.id)));
-    let mut options: Vec<(String, String)> = parents
+    parent: i64,
+) -> laravel::Result<Result<(), Invalid>> {
+    let above = line_above(kind, parent, moved).await?;
+    let offered = above
         .iter()
-        .map(|node| (node.id.to_string(), node.title.0.clone()))
-        .collect();
-    let kept = under
-        .filter(|under| !parents.iter().any(|node| node.id == *under))
-        .and_then(|under| tree.place.get(&under))
-        .and_then(|place| tree.nodes.get(*place));
-    if let Some(node) = kept {
-        let title = if editing.sees(&node.standing(), now) {
-            node.title.0.clone()
-        } else {
-            HIDDEN_PARENT.to_owned()
-        };
-        options.push((node.id.to_string(), title));
-    }
+        .find(|page| page.id == parent)
+        .is_some_and(|page| page.choice().offered(editing, now));
+    // The page itself, and the levels of pages under it.
+    let levels = 1 + above
+        .first()
+        .map_or(0, |page| usize::try_from(page.below).unwrap_or(MAX_DEPTH));
 
-    options
-}
-
-/// The parent a page's form shows: the page's parent, when that is a page that is there.
-async fn shown_parent(kind: Kind, entry: &Stored) -> laravel::Result<Option<i64>> {
-    if kind != Kind::Page {
-        return Ok(None);
-    }
-
-    Ok(tree_as_it_stands(kind).await?.existing(entry.parent_id.0))
+    Ok(match fits(&above, parent, moved, levels) {
+        Ok(()) if offered => Ok(()),
+        Err(Misfit::TooDeep) if offered => Err(Invalid::field(
+            PARENT,
+            format!(
+                "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
+            ),
+        )),
+        Err(Misfit::Moved) if offered => Err(Invalid::field(
+            PARENT,
+            "A page above that parent was moved while this was saved. Nothing was changed: save again.",
+        )),
+        _ => Err(no_such_parent()),
+    })
 }
 
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
@@ -455,7 +591,14 @@ fn form_fields(
         date,
     ];
     if kind == Kind::Page {
-        fields.push(Field::select(PARENT, "Parent", parents).side("Page Attributes"));
+        fields.push(
+            Field::lookup(PARENT, "Parent", parents)
+                .max(20)
+                .side("Page Attributes")
+                .help(
+                    "Search for a page by its title. A page can't go under itself, or under a page that is under it.",
+                ),
+        );
         fields.push(
             Field::text(ORDER, "Order")
                 .max(11)
@@ -541,15 +684,14 @@ pub(crate) async fn fields<U: AdminUser>(
         Some(id) => loaded(kind, id, editing.sight()).await?,
         None => None,
     };
-    let parents = if kind == Kind::Page {
-        let tree = tree_as_it_stands(kind).await?;
-        parent_options(
-            &tree,
-            &editing,
-            laravel::now().timestamp(),
-            entry.as_ref().map(|entry| entry.id),
-            entry.as_ref().and_then(|entry| tree.existing(entry.parent_id.0)),
-        )
+    // A form is sent the picker's choices. A save is sent none: the value it carries is checked
+    // for what it is, inside the change.
+    let parents = if kind == Kind::Page && asks_for_a_form(request) {
+        let moved = entry.as_ref().map(|entry| entry.id);
+        let under = entry.as_ref().and_then(|entry| entry.parent_id.0);
+        let pages = parents_on_offer(kind, editing.sight(), moved, under, searched(request, PARENT)).await?;
+
+        parent_options(&pages, &editing, laravel::now().timestamp(), moved, under)
     } else {
         Vec::new()
     };
@@ -591,7 +733,7 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
         return Ok(None);
     }
     let author = author_of::<U>(&entry).await?;
-    let parent = shown_parent(kind, &entry).await?;
+    let parent = shown_parent(kind, request, editing.sight(), &entry).await?;
 
     Ok(Some(values_of(
         kind,
@@ -788,40 +930,42 @@ async fn slug_for(
 
 /// A page's parent and its place among its siblings, as the form asks for them.
 ///
-/// `tree` is the tree of pages, read when the page is to go under another page than it is
-/// under. Without it, the parent stays what `current` has, or becomes none.
-fn place(
+/// A form that asks for the parent the page has, or for none, is answered from the form and
+/// the page's own row: nothing is read of any other page. One that asks for another parent is
+/// a move, and is judged by [`takes`].
+async fn place(
     kind: Kind,
     editing: &Editing,
     current: Option<&Stored>,
-    tree: Option<&Tree>,
     values: &Values,
     now: Timestamp,
-) -> Result<(Option<i64>, i32), Invalid> {
+) -> laravel::Result<Result<(Option<i64>, i32), Invalid>> {
     if kind != Kind::Page {
-        return Ok((None, 0));
+        return Ok(Ok((None, 0)));
     }
     let order = match value(values, ORDER) {
         "" => 0,
-        typed => typed
-            .parse::<i32>()
-            .map_err(|_| Invalid::field(ORDER, "Order is a whole number, such as 0 or 10."))?,
+        typed => match typed.parse::<i32>() {
+            Ok(order) => order,
+            Err(_) => {
+                return Ok(Err(Invalid::field(ORDER, "Order is a whole number, such as 0 or 10.")));
+            }
+        },
     };
     let stored = current.and_then(|entry| entry.parent_id.0);
-    let asked = asked_parent(values);
-    if asked == Ok(stored) {
-        return Ok((stored, order));
-    }
-    let parent = match (asked.map_err(|()| no_such_parent())?, tree) {
-        (None, _) => None,
-        (Some(parent), Some(tree)) => {
-            tree.takes(editing, now, current.map(|entry| entry.id), parent)?;
+    let parent = match asked_parent(values) {
+        Ok(asked) if asked == stored => stored,
+        Ok(None) => None,
+        Ok(Some(parent)) => {
+            if let Err(invalid) = takes(kind, editing, now, current.map(|entry| entry.id), parent).await? {
+                return Ok(Err(invalid));
+            }
             Some(parent)
         }
-        (Some(_), None) => return Err(no_such_parent()),
+        Err(()) => return Ok(Err(no_such_parent())),
     };
 
-    Ok((parent, order))
+    Ok(Ok((parent, order)))
 }
 
 /// The parent a form asks for: `Ok(None)` for none, `Err` for what is no page's key.
@@ -832,19 +976,17 @@ fn asked_parent(values: &Values) -> Result<Option<i64>, ()> {
     }
 }
 
-/// Whether a form asks to put a page under another page than `stored`: the one case the tree
-/// of pages is read for.
-fn goes_under_another(kind: Kind, values: &Values, stored: Option<i64>) -> bool {
-    kind == Kind::Page && matches!(asked_parent(values), Ok(Some(asked)) if Some(asked) != stored)
-}
-
-/// A failed write, as a message beside the slug when another save took it in the same moment.
+/// A change the database refused, as something to tell the person: a message beside the slug
+/// when another save took it in the same moment, and one above the form when the database ended
+/// the change on every try to let others through. Neither changed anything, and neither is an
+/// error of the site's.
 fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result<Result<T, Invalid>> {
     match result {
         Err(error) if db::is_unique_violation(&error) => Ok(Err(Invalid::field(
             SLUG,
             "Another published entry has that slug. Save again to be given the next one that is free, or type another.",
         ))),
+        Err(error) if actor::ended_by_the_database(&error) => Ok(Err(Invalid::form(actor::IN_THE_WAY))),
         other => other,
     }
 }
@@ -869,12 +1011,7 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
         Err(invalid) => return Ok(Err(invalid)),
     };
     let date = date_after_save(now, None, chosen, false, asked == Status::Publish);
-    let tree = if goes_under_another(kind, values, None) {
-        Some(tree_as_it_stands(kind).await?)
-    } else {
-        None
-    };
-    let (parent_id, menu_order) = match place(kind, &editing, None, tree.as_deref(), values, now) {
+    let (parent_id, menu_order) = match place(kind, &editing, None, values, now).await? {
         Ok(place) => place,
         Err(invalid) => return Ok(Err(invalid)),
     };
@@ -929,6 +1066,31 @@ pub(crate) async fn create<U: AdminUser>(
     .await
 }
 
+/// The parent a page's form shows, as a save's request read it before it held anything: the
+/// parent the row named then, and that parent when it was a page that was there.
+#[derive(Debug, Clone, Copy)]
+struct Showed {
+    named: Option<i64>,
+    shown: Option<i64>,
+}
+
+impl Showed {
+    /// The parent the form of the held `entry` shows. Where the row still names the parent it
+    /// named when the request arrived, that reading stands, and nothing more is asked. Where it
+    /// names another, the page was moved meanwhile, and that parent is asked for by its key.
+    async fn for_held(self, kind: Kind, entry: &Stored) -> laravel::Result<Option<i64>> {
+        let named = entry.parent_id.0.filter(|_| kind == Kind::Page);
+        if named == self.named {
+            return Ok(self.shown);
+        }
+
+        Ok(match named {
+            Some(parent) if there(kind, parent).await? => Some(parent),
+            _ => None,
+        })
+    }
+}
+
 /// What a save found once it held the entry and had read everything again.
 enum Saved {
     Done { actor: i64, entry: i64, status: Status },
@@ -938,14 +1100,17 @@ enum Saved {
 
 /// Saves an entry, inside a transaction.
 ///
-/// The entry's own row is the one row a save holds, a save that moves a page included: the tree
-/// of pages is read after that, and held by nothing.
+/// The entry's own row is the one row a save holds, unless it moves a page: a move then holds
+/// the line of pages above the parent it asks for, a handful of rows ([`line_above`]).
+///
+/// `showed` is the parent the page's form shows, as this request read it on its way in.
 async fn save<U: AdminUser>(
     kind: Kind,
     id: i64,
     entered: &Entered,
     values: &Values,
     drawn: Option<&str>,
+    showed: Showed,
 ) -> laravel::Result<Saved> {
     // One row, asked for as every held row is: in the order of the keys.
     let entry: Vec<Stored> = stored(kind, id)
@@ -969,7 +1134,7 @@ async fn save<U: AdminUser>(
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
         let fields = form_fields(kind, &editing, Some(standing.status), Vec::new(), None);
-        let parent = shown_parent(kind, &entry).await?;
+        let parent = showed.for_held(kind, &entry).await?;
         if drawn
             != fingerprint(&shown(
                 &fields,
@@ -992,12 +1157,7 @@ async fn save<U: AdminUser>(
     };
     let was_published = standing.status == Status::Publish;
     let date = date_after_save(now, entry.date(), chosen, was_published, asked == Status::Publish);
-    let tree = if goes_under_another(kind, values, entry.parent_id.0) {
-        Some(Tree::read(kind).await?)
-    } else {
-        None
-    };
-    let (parent_id, menu_order) = match place(kind, &editing, Some(&entry), tree.as_ref(), values, now) {
+    let (parent_id, menu_order) = match place(kind, &editing, Some(&entry), values, now).await? {
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
@@ -1059,14 +1219,20 @@ pub(crate) async fn update<U: AdminUser>(
     if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
         return Ok(None);
     }
+    let showed = Showed {
+        named: entry.parent_id.0.filter(|_| kind == Kind::Page),
+        shown: shown_parent(kind, request, editing.sight(), &entry).await?,
+    };
     let (values, drawn) = (values.clone(), seen(request).map(str::to_owned));
 
     let saved = actor::to_the_end(async move {
         let saved = actor::change(async |_| {
-            Ok(match save::<U>(kind, id, &entered, &values, drawn.as_deref()).await? {
-                Saved::Refused(invalid) => Err(invalid),
-                saved => Ok(saved),
-            })
+            Ok(
+                match save::<U>(kind, id, &entered, &values, drawn.as_deref(), showed).await? {
+                    Saved::Refused(invalid) => Err(invalid),
+                    saved => Ok(saved),
+                },
+            )
         })
         .await;
         let saved = slug_taken(saved)?;
@@ -1155,10 +1321,44 @@ mod tests {
         assert_eq!(last_resort(at(36)), "10");
     }
 
-    fn node(id: i64, parent_id: Option<i64>, status: &str, author_id: i64) -> Node {
-        Node {
+    /// A page of a line as a move's statement gives it: held as the walk read it.
+    fn above(id: i64, parent_id: Option<i64>) -> Above {
+        Above {
             id,
             parent_id: Loose(parent_id),
+            line_above: Loose(parent_id),
+            title: Loose(format!("Page {id}")),
+            status: Loose("draft".to_owned()),
+            trashed_status: Loose(None),
+            author_id: Loose(7),
+            published_at: Loose(Timestamp::from_second(100).ok()),
+            known: Loose(true),
+            below: 0,
+        }
+    }
+
+    /// The line a statement would give for `parent` in a tree of `(page, parent)` pairs: the
+    /// parent and the pages above it, one level past the limit at most.
+    fn line_of(pages: &[(i64, Option<i64>)], parent: i64) -> Vec<Above> {
+        let mut line = Vec::new();
+        let mut at = Some(parent);
+        while let Some(id) = at {
+            let Some((_, over)) = pages.iter().find(|(page, _)| *page == id) else {
+                break;
+            };
+            line.push(above(id, *over));
+            if line.len() > MAX_DEPTH {
+                break;
+            }
+            at = *over;
+        }
+
+        line
+    }
+
+    fn page(id: i64, status: &str, author_id: i64) -> Choice {
+        Choice {
+            id,
             title: Loose(format!("Page {id}")),
             status: Loose(status.to_owned()),
             trashed_status: Loose(None),
@@ -1168,19 +1368,9 @@ mod tests {
         }
     }
 
-    /// A tree of drafts by one author, from `(page, parent)` pairs.
-    fn tree_of(pages: &[(i64, Option<i64>)]) -> Tree {
-        Tree::of(
-            pages
-                .iter()
-                .map(|(id, parent)| node(*id, *parent, "draft", 1))
-                .collect(),
-        )
-    }
-
     fn editor() -> Editing {
         Editing {
-            me: 1,
+            me: 7,
             own: true,
             others: true,
             published: true,
@@ -1190,193 +1380,161 @@ mod tests {
     }
 
     fn now() -> Timestamp {
-        Timestamp::from_second(200).unwrap()
-    }
-
-    fn ids(nodes: Vec<&Node>) -> Vec<i64> {
-        nodes.into_iter().map(|node| node.id).collect()
-    }
-
-    /// The parents offered to the page `moved`, by their keys.
-    fn offered(tree: &Tree, moved: Option<i64>) -> Vec<i64> {
-        ids(tree.parents(&editor(), now(), moved))
+        Timestamp::from_second(1_000).unwrap()
     }
 
     #[test]
     fn a_page_goes_under_any_page_but_itself_and_what_is_under_it() {
-        // 1 ─ 2 ─ 3, and 4 beside them.
-        let tree = tree_of(&[(1, None), (2, Some(1)), (3, Some(2)), (4, None)]);
+        // 1 > 2 > 3, and 4 alone.
+        let pages = [(1, None), (2, Some(1)), (3, Some(2)), (4, None)];
+        let fits_under =
+            |parent: i64, moved: Option<i64>, levels: usize| fits(&line_of(&pages, parent), parent, moved, levels);
 
-        assert_eq!(offered(&tree, None), [1, 2, 3, 4]);
-        assert_eq!(offered(&tree, Some(1)), [4]);
-        assert_eq!(offered(&tree, Some(2)), [1, 4]);
-        assert_eq!(offered(&tree, Some(4)), [1, 2, 3]);
-        assert_eq!(tree.line(3), [3, 2, 1]);
-        assert_eq!(tree.line(4), [4]);
-        assert_eq!((tree.levels(1), tree.levels(2), tree.levels(4)), (3, 2, 1));
-        assert_eq!(tree.fits(3, Some(1), 3), Err(Misfit::Itself));
-        assert_eq!(tree.fits(1, Some(1), 3), Err(Misfit::Itself));
-        assert_eq!(tree.fits(4, Some(1), 3), Ok(()));
+        assert_eq!(fits_under(3, Some(1), 3), Err(Misfit::Itself));
+        assert_eq!(fits_under(2, Some(1), 3), Err(Misfit::Itself));
+        assert_eq!(fits_under(1, Some(1), 3), Err(Misfit::Itself));
+        assert_eq!(fits_under(4, Some(1), 3), Ok(()));
+        assert_eq!(fits_under(1, Some(4), 1), Ok(()));
+        assert_eq!(fits_under(3, Some(4), 1), Ok(()));
+        assert_eq!(fits_under(3, None, 1), Ok(()));
     }
 
     #[test]
-    fn a_parent_that_is_not_there_is_no_parent() {
-        // 2 is under a page that is gone, and 3 under 2.
-        let tree = tree_of(&[(2, Some(99)), (3, Some(2)), (4, None)]);
+    fn a_parent_that_is_not_there_ends_the_line() {
+        // 2 names a parent that isn't there: it is a top page, and so the line above 3 is two long.
+        let pages = [(2, Some(99)), (3, Some(2)), (4, None)];
+        let line = line_of(&pages, 3);
 
-        assert_eq!(tree.parent(2), None);
-        assert_eq!(tree.line(3), [3, 2]);
-        assert_eq!(tree.existing(Some(99)), None);
-        assert_eq!(tree.existing(Some(2)), Some(2));
-        assert_eq!(tree.existing(None), None);
-        // It is offered as any top page is, and takes pages under it.
-        assert_eq!(offered(&tree, Some(4)), [2, 3]);
-        assert!(tree.takes(&editor(), now(), Some(4), 2).is_ok());
-        // A parent that is no page of the tree is refused.
-        assert!(tree.takes(&editor(), now(), Some(4), 99).is_err());
+        assert_eq!(line.len(), 2);
+        assert_eq!(fits(&line, 3, Some(4), MAX_DEPTH - 2), Ok(()));
+        assert_eq!(fits(&line, 3, Some(4), MAX_DEPTH - 1), Err(Misfit::TooDeep));
+        // No row at all: a parent that is no page. The caller says so; the line itself is empty.
+        assert!(line_of(&pages, 99).is_empty());
     }
 
     #[test]
     fn a_loop_among_the_parents_ends_every_walk() {
-        // Left by two moves at the same moment, or written by something else: 1 under 2, 2
-        // under 3 and 3 under 1, with 4 under 3 and 5 beside them.
-        let tree = tree_of(&[(1, Some(2)), (2, Some(3)), (3, Some(1)), (4, Some(3)), (5, None)]);
+        // 1 > 2 > 3 > 1, as rows written by something else can be, 4 under 3, and 5 alone. The
+        // statement goes round the loop until its limit, so its answer names each page many times.
+        let pages = [(1, Some(2)), (2, Some(3)), (3, Some(1)), (4, Some(3)), (5, None)];
+        let round = line_of(&pages, 4);
+        assert_eq!(round.len(), MAX_DEPTH + 1);
 
-        assert_eq!(tree.line(1), [1, 2, 3]);
-        assert_eq!(tree.line(4), [4, 3, 1, 2]);
-        assert_eq!(tree.levels(1), 3);
-        assert_eq!(tree.levels(5), 1);
-        // The pages of the loop are offered as parents, and can each be moved out of it.
-        assert_eq!(offered(&tree, Some(5)), [1, 2, 3, 4]);
-        assert_eq!(offered(&tree, Some(1)), [5]);
-        assert!(tree.takes(&editor(), now(), Some(1), 5).is_ok());
-        assert!(tree.takes(&editor(), now(), Some(1), 3).is_err());
-        // A page under itself, which only something else could have written.
-        let alone = tree_of(&[(1, Some(1)), (2, None)]);
-        assert_eq!((alone.line(1), alone.levels(1)), (vec![1], 1));
-        assert_eq!(offered(&alone, Some(2)), [1]);
+        // A page outside the loop goes under none of it, for want of room: the loop is as deep
+        // as the walk went. One of the loop's own pages is found in the line.
+        assert_eq!(fits(&round, 4, Some(5), 1), Ok(()));
+        assert_eq!(fits(&round, 4, Some(1), 3), Err(Misfit::Itself));
+        // A page of the loop is moved out of it: to the top (no line is read), or under 5.
+        assert_eq!(fits(&line_of(&pages, 5), 5, Some(1), 3), Ok(()));
+        // A page that is its own parent.
+        let alone = [(1, Some(1)), (2, None)];
+        assert_eq!(fits(&line_of(&alone, 1), 1, Some(2), 1), Ok(()));
+        assert_eq!(fits(&line_of(&alone, 2), 2, Some(1), 1), Ok(()));
     }
 
-    /// A chain of `length` pages, the first on top: 1 ─ 2 ─ 3 …
     fn chain(length: i64) -> Vec<(i64, Option<i64>)> {
-        (1..=length).map(|id| (id, (id > 1).then_some(id - 1))).collect()
+        (1..=length).map(|id| (id, (id > 1).then(|| id - 1))).collect()
     }
 
     #[test]
     fn pages_go_ten_levels_deep_and_no_deeper() {
         let depth = i64::try_from(MAX_DEPTH).unwrap();
-        // Ten pages one under the other, and two beside them: 100, and 200 with 201 under it.
-        let mut pages = chain(depth);
-        pages.extend([(100, None), (200, None), (201, Some(200))]);
-        let tree = tree_of(&pages);
+        let pages = chain(depth);
+        let fits_under = |parent: i64, levels: usize| fits(&line_of(&pages, parent), parent, Some(100), levels);
 
-        assert_eq!(tree.line(depth).len(), MAX_DEPTH);
-        assert_eq!(tree.levels(1), MAX_DEPTH);
-        // A page with nothing under it goes under the ninth level and not under the tenth.
-        assert_eq!(tree.fits(depth - 1, Some(100), 1), Ok(()));
-        assert_eq!(tree.fits(depth, Some(100), 1), Err(Misfit::TooDeep));
-        assert_eq!(tree.fits(depth, None, 1), Err(Misfit::TooDeep));
-        // A page with one under it needs two levels.
-        assert_eq!(tree.fits(depth - 2, Some(200), tree.levels(200)), Ok(()));
-        assert_eq!(tree.fits(depth - 1, Some(200), tree.levels(200)), Err(Misfit::TooDeep));
-        // The picker offers what the save takes.
-        assert_eq!(offered(&tree, Some(100)).last(), Some(&201));
-        assert!(!offered(&tree, Some(100)).contains(&depth));
-        assert!(offered(&tree, Some(100)).contains(&(depth - 1)));
-        assert!(!offered(&tree, Some(200)).contains(&(depth - 1)));
-        let refused = tree.takes(&editor(), now(), Some(100), depth).unwrap_err();
-        assert!(format!("{refused:?}").contains("levels deep"), "{refused:?}");
-        // The whole chain can't go under anything, and its last page can go anywhere above.
-        assert_eq!(tree.fits(100, Some(1), tree.levels(1)), Err(Misfit::TooDeep));
-        assert_eq!(tree.fits(100, Some(depth), tree.levels(depth)), Ok(()));
+        // A page alone fits under the ninth level and not under the tenth.
+        assert_eq!(fits_under(depth - 1, 1), Ok(()));
+        assert_eq!(fits_under(depth, 1), Err(Misfit::TooDeep));
+        assert_eq!(fits(&line_of(&pages, depth), depth, None, 1), Err(Misfit::TooDeep));
+        // A page with one level under it takes two.
+        assert_eq!(fits_under(depth - 2, 2), Ok(()));
+        assert_eq!(fits_under(depth - 1, 2), Err(Misfit::TooDeep));
+        // A whole chain of ten goes under nothing.
+        assert_eq!(fits_under(1, MAX_DEPTH), Err(Misfit::TooDeep));
     }
 
     #[test]
     fn a_chain_deeper_than_the_limit_is_walked_no_further_than_the_limit() {
-        // Thirty levels, which only something else, or moves at the same moment, could leave.
-        let tree = tree_of(&chain(30));
+        // Thirty levels, as two moves at once could once leave them and an import still can.
+        let pages = chain(30);
+        let line = line_of(&pages, 30);
 
-        assert_eq!(tree.line(30).len(), MAX_DEPTH + 1);
-        assert_eq!(tree.levels(1), MAX_DEPTH + 1);
-        // Nothing goes under a page that is already too deep.
-        assert_eq!(tree.fits(30, None, 1), Err(Misfit::TooDeep));
-        // A page near the bottom has few levels, and goes to a place that has room for them.
-        assert_eq!(tree.levels(28), 3);
-        assert_eq!(tree.fits(5, Some(28), 3), Ok(()));
+        assert_eq!(line.len(), MAX_DEPTH + 1);
+        assert_eq!(fits(&line, 30, None, 1), Err(Misfit::TooDeep));
+        // Near the top of it there is room, and a page from the bottom can be moved there.
+        assert_eq!(fits(&line_of(&pages, 5), 5, Some(28), 3), Ok(()));
+        assert_eq!(fits(&line_of(&pages, 5), 5, Some(28), 6), Err(Misfit::TooDeep));
     }
 
-    /// The walks are in step with the number of pages, whatever shape the rows are in: the
-    /// longest chain there can be, read against the order of its keys, was once walked a
-    /// hundred million times for twenty thousand pages.
     #[test]
-    fn a_walk_costs_no_more_for_the_worst_shape_of_tree() {
-        let pages: Vec<(i64, Option<i64>)> = (1..=50_000_i64)
-            .map(|id| (id, (id < 50_000).then_some(id + 1)))
-            .collect();
-        let tree = tree_of(&pages);
-        let started = std::time::Instant::now();
-
-        assert_eq!(tree.levels(50_000), MAX_DEPTH + 1);
-        assert_eq!(tree.line(1).len(), MAX_DEPTH + 1);
-        // The top page of the chain: every page is under it, and none is offered.
-        assert!(offered(&tree, Some(50_000)).is_empty());
-        // A page near the bottom is offered what has room for it.
-        assert_eq!(offered(&tree, Some(1)).len(), MAX_DEPTH - 1);
-        // Seconds would be a walk for each page; this is a fraction of one.
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
+    fn a_line_that_changed_between_its_reading_and_its_holding_is_refused() {
+        // The walk read 3 under 2 under 1. Held, 2 is under 9: it was moved meanwhile.
+        let mut line = line_of(&[(1, None), (2, Some(1)), (3, Some(2))], 3);
+        assert_eq!(fits(&line, 3, Some(9), 1), Ok(()));
+        line[1].parent_id = Loose(Some(9));
+        assert_eq!(fits(&line, 3, Some(9), 1), Err(Misfit::Moved));
+        // And a top page that was put under another while the statement waited for it.
+        let mut line = line_of(&[(1, None)], 1);
+        line[0].parent_id = Loose(Some(9));
+        assert_eq!(fits(&line, 1, Some(9), 1), Err(Misfit::Moved));
+        // The other way round: it was under a page, and is a top page now.
+        let mut line = line_of(&[(1, None), (2, Some(1))], 2);
+        line[0].parent_id = Loose(None);
+        assert_eq!(fits(&line, 2, Some(9), 1), Err(Misfit::Moved));
     }
 
     #[test]
     fn the_parents_offered_are_pages_the_person_is_shown_and_none_from_the_trash() {
-        let tree = Tree::of(vec![
-            node(1, None, "publish", 2),
-            node(2, None, "draft", 2),
-            node(3, None, "trash", 1),
-            node(4, None, "draft", 1),
-            node(5, None, "archived", 1),
-        ]);
+        // 1 is the person's own draft, 2 someone else's draft, 3 someone else's in the Trash,
+        // 4 the person's own, 5 someone else's and published.
+        let mut pages = vec![
+            page(1, "draft", 7),
+            page(2, "draft", 8),
+            page(3, "trash", 8),
+            page(4, "draft", 7),
+            page(5, "publish", 8),
+        ];
+        pages[2].trashed_status = Loose(Some("draft".to_owned()));
+        let keys = |options: Vec<(String, String)>| options.into_iter().map(|(key, _)| key).collect::<Vec<_>>();
         let own_only = Editing {
             others: false,
+            bin: false,
             ..editor()
         };
 
-        // An editor is shown every page, one under a status nobody knows included, as a draft.
-        // The Trash is left out.
-        assert_eq!(ids(tree.parents(&editor(), now(), None)), [1, 2, 4, 5]);
-        // Someone who writes only their own is shown those and what is public.
-        assert_eq!(ids(tree.parents(&own_only, now(), None)), [1, 4]);
-        let options = parent_options(&tree, &own_only, now(), None, None);
-        let shown = [
-            ("1".to_owned(), "Page 1".to_owned()),
-            ("4".to_owned(), "Page 4".to_owned()),
-        ];
-        assert_eq!(options, shown);
-        // A page keeps the parent it has among its choices, whatever that parent is: one the
-        // person isn't shown without its title, one in the Trash with it. Nobody else's page is
-        // offered either.
-        let under_hidden = parent_options(&tree, &own_only, now(), Some(4), Some(2));
+        // Whatever rows the database gave, the rule is asked of each again.
         assert_eq!(
-            under_hidden,
-            [shown[0].clone(), ("2".to_owned(), HIDDEN_PARENT.to_owned())]
-        );
-        let under_trashed = parent_options(&tree, &own_only, now(), Some(4), Some(3));
-        assert_eq!(under_trashed, [shown[0].clone(), ("3".to_owned(), "Page 3".to_owned())]);
-        // A parent already among the choices is there once, and one that is no page adds nothing.
-        assert_eq!(
-            parent_options(&tree, &own_only, now(), Some(4), Some(1)),
-            [shown[0].clone()]
+            keys(parent_options(&pages, &editor(), now(), None, None)),
+            ["1", "2", "4", "5"]
         );
         assert_eq!(
-            parent_options(&tree, &own_only, now(), Some(4), Some(99)),
-            [shown[0].clone()]
+            keys(parent_options(&pages, &own_only, now(), None, None)),
+            ["1", "4", "5"]
         );
-        assert!(tree.takes(&own_only, now(), None, 2).is_err());
-        assert!(tree.takes(&own_only, now(), None, 3).is_err());
-        assert!(tree.takes(&own_only, now(), None, 4).is_ok());
+        // The page itself is never among its own choices.
+        assert_eq!(
+            keys(parent_options(&pages, &own_only, now(), Some(4), None)),
+            ["1", "5"]
+        );
+        // A page under a parent its author isn't shown keeps that parent, first and without its
+        // title; one under a parent in the Trash that they aren't shown, the same.
+        let under_hidden = parent_options(&pages, &own_only, now(), Some(4), Some(2));
+        assert_eq!(under_hidden[0], ("2".to_owned(), HIDDEN_PARENT.to_owned()));
+        assert_eq!(keys(under_hidden), ["2", "1", "5"]);
+        let under_trashed = parent_options(&pages, &own_only, now(), Some(4), Some(3));
+        assert_eq!(under_trashed[0], ("3".to_owned(), HIDDEN_PARENT.to_owned()));
+        // Under one they are shown, it is named, and named once.
+        let under_own = parent_options(&pages, &own_only, now(), Some(4), Some(1));
+        assert_eq!(under_own[0], ("1".to_owned(), "Page 1".to_owned()));
+        assert_eq!(keys(under_own), ["1", "5"]);
+        // A parent that is no row of the answer, because it isn't there, is no choice.
+        assert_eq!(
+            keys(parent_options(&pages, &own_only, now(), Some(4), Some(99))),
+            ["1", "5"]
+        );
+        // An editor is shown the parent in the Trash by its title.
+        let shown = parent_options(&pages, &editor(), now(), Some(4), Some(3));
+        assert_eq!(shown[0], ("3".to_owned(), "Page 3".to_owned()));
     }
 
     #[test]

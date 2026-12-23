@@ -215,11 +215,13 @@ async fn a_page_is_never_put_under_itself_or_under_what_is_under_it(app: Applica
         Ok(parents)
     };
     assert_eq!(parents().await?, [None, Some(top.id), Some(middle.id), None]);
-    // The form doesn't offer what the save would refuse.
+    // The form offers every page but the page itself, the pages under it among them: leaving
+    // those out would mean reading what is under the page for every form. The save is what
+    // refuses them, as it did above. The parent the page has comes first.
     let form = page(&app, &eves, &format!("/admin/pages/{}/edit", top.id)).await;
-    assert_eq!(options(&form, "parent"), ["Beside"]);
+    assert_eq!(options(&form, "parent"), ["Beside", "Bottom", "Middle"]);
     let form = page(&app, &eves, &format!("/admin/pages/{}/edit", middle.id)).await;
-    assert_eq!(options(&form, "parent"), ["Beside", "Top"]);
+    assert_eq!(options(&form, "parent"), ["Top", "Beside", "Bottom"]);
     // What is allowed still goes through.
     assert_eq!(put_under(top, Some(beside)).await, "saved");
     assert_eq!(put_under(bottom, None).await, "saved");
@@ -342,11 +344,11 @@ async fn pages_go_ten_levels_deep_and_no_deeper(app: Application) -> laravel::Re
     }
     assert_eq!(parent_of(line[9]).await?, Some(line[8]));
 
-    // An eleventh level is not offered, and is refused by name when it is sent.
+    // The tenth level is among the choices, as every page is: a form reads nothing of what is
+    // above or under a page. An eleventh level is refused, by name, when it is sent.
     let new = page(&app, &eves, "/admin/pages/new").await;
     let offered = options(&new, "parent");
-    assert_eq!(offered.len(), 9);
-    assert!(!offered.contains(&"Level 10".to_owned()));
+    assert_eq!(offered.len(), 10);
     let direct = app
         .post("/admin/direct/pages")
         .with_cookies_from(&eves)
@@ -377,7 +379,8 @@ async fn pages_go_ten_levels_deep_and_no_deeper(app: Application) -> laravel::Re
     let edit = format!("/admin/pages/{}/edit", pair.id);
     let form = page(&app, &eves, &edit).await;
     let offered = options(&form, "parent");
-    assert!(offered.contains(&"Level 08".to_owned()) && !offered.contains(&"Level 09".to_owned()));
+    // Both are among the choices; the save below takes the one and refuses the other.
+    assert!(offered.contains(&"Level 08".to_owned()) && offered.contains(&"Level 09".to_owned()));
     let put_under = async |parent: i64| {
         app.put(format!("/admin/direct/pages/{}", pair.id))
             .with_cookies_from(&eves)
@@ -472,8 +475,9 @@ async fn a_tree_in_any_shape_opens_and_can_be_mended(app: Application) -> larave
             "{title} is offered as any top page is"
         );
     }
-    // Of the chain, the nine pages with room under them are offered.
-    assert_eq!(offered.iter().filter(|title| title.starts_with("Chain")).count(), 9);
+    // Every page of the chain is among the choices: which of them has room under it is asked
+    // when one is chosen.
+    assert_eq!(offered.iter().filter(|title| title.starts_with("Chain")).count(), 40);
     for id in [one, two, three, orphan, under_post, chain[0], chain[39], chain[20]] {
         let form = page(&app, &eves, &format!("/admin/pages/{id}/edit")).await;
         assert!(form["values"]["title"].is_string());
@@ -650,7 +654,7 @@ async fn a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown(app: 
     let form = page(&app, &pats, &edit).await;
     assert_eq!(form["values"]["parent"], secret.id.to_string());
     // The parent is among the choices, and its title is not: Pat is not shown that page.
-    assert_eq!(options(&form, "parent"), ["Pat's other", "(a page you are not shown)"]);
+    assert_eq!(options(&form, "parent"), ["(a page you are not shown)", "Pat's other"]);
     assert!(
         !form.to_string().contains("secret plan"),
         "nothing of the hidden page's title"

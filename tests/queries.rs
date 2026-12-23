@@ -59,7 +59,7 @@ const PAGES: [(&str, usize); 10] = [
     ("/admin/posts/new", 2),
     // The entry: one. Its author's name: one.
     ("/admin/posts/{post}/edit", 4),
-    // A page's forms read the tree of pages for the parent picker: one more.
+    // A page's forms read one page of parents to choose from, the page's own first: one more.
     ("/admin/pages/new", 3),
     ("/admin/pages/{page}/edit", 5),
     ("/admin/posts?paged=2", 5),
@@ -253,6 +253,15 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
                 ])),
             ),
             (
+                "save a page where it is",
+                app.put(format!("/admin/pages/{}/edit", child.id)).form(form(&[
+                    ("title", "Child, renamed"),
+                    ("slug", &format!("child-{round}")),
+                    ("status", "publish"),
+                    ("parent", &parent.id.to_string()),
+                ])),
+            ),
+            (
                 "trash three posts",
                 app.post("/admin/posts/bulk").form(bulk_form("trash", &ids[3..6])),
             ),
@@ -323,8 +332,8 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 /// What each change runs. Raising a number here is a decision, not a fix.
 ///
 /// The admin's own two let the request in. Before it hands a save on, the admin reads the form
-/// as `find` and `fields` give it: the entry and its author's name, and for a page the tree of
-/// pages. A save looks at that same reading of the entry, and asks nothing more, to see that
+/// as `find` and `fields` give it: the entry and its author's name, and for a page that has a
+/// parent, whether that is a page. A save looks at that same reading of the entry, and asks nothing more, to see that
 /// the entry is the person's to save before it holds it. The change then reads, inside its
 /// transaction: the entry, held; the account and what it holds now, two; the slugs that are
 /// taken, when the entry is to be public under a slug it doesn't have yet; and writes.
@@ -338,7 +347,7 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 ///
 /// MySQL can't hand back the row it inserted, so the framework reads it: one more for an add.
 /// MariaDB can, as PostgreSQL and SQLite do.
-fn changes() -> [(&'static str, usize); 16] {
+fn changes() -> [(&'static str, usize); 17] {
     let read_back = usize::from(driver() == "mysql");
 
     [
@@ -351,10 +360,16 @@ fn changes() -> [(&'static str, usize); 16] {
         ("save a post from a form that says what it showed", 9),
         // The slugs that are taken among what is published.
         ("publish a post that was a draft", 9),
-        // The tree of pages is in what the admin read of the form.
+        // The line of pages above the parent asked for, held: one statement. A save is sent no
+        // choices for the picker, so the form's own reading of them is not made.
         ("add a page under another", 6 + read_back),
-        // The tree of pages, read again once the page is held, and held by nothing.
-        ("move a page", 11),
+        // The line above the new parent, held, with the levels under the page: one statement,
+        // where the tree of pages used to be read twice.
+        ("move a page", 10),
+        // Whether the parent the page has is a page that is there: one, by its key, on the
+        // request's way in, where the tree of pages used to be read. Nothing of any other page
+        // is read. The slugs that are taken: one, as for a post that is published.
+        ("save a page where it is", 10),
         ("trash three posts", 10),
         // Restored, every entry is a draft: one statement.
         ("restore three posts", 8),

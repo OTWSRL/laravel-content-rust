@@ -1,0 +1,368 @@
+//! No request reads every page: a page's form is sent one page of parents to choose from, a
+//! search narrows it, and a move reads the line above the parent it asks for and nothing else.
+
+mod common;
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use common::*;
+use laravel::db::{self, values};
+use laravel::testing::prelude::*;
+use otwdesign_content::{Entry, Kind, Status, TABLE};
+use serde_json::Value;
+
+/// The choices of a form's parent picker: each one's key and its name.
+fn choices(props: &Value) -> Vec<(String, String)> {
+    let field = props["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "parent")
+        .expect("a page's form has a parent");
+    assert_eq!(field["type"], "lookup", "the parent is found by searching");
+
+    field["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| {
+            (
+                option[0].as_str().unwrap().to_owned(),
+                option[1].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn names(props: &Value) -> Vec<String> {
+    choices(props).into_iter().map(|(_, name)| name).collect()
+}
+
+/// Plants `count` pages of `author`, a few hundred rows to a statement: `Bulk 0000`, `Bulk
+/// 0001` and so on, each with a title two hundred characters long, as the review's were.
+async fn many_pages(author: &Account, count: usize, status: &str) -> laravel::Result<()> {
+    let at = moment("2026-12-01T00:00:00Z");
+    let numbers: Vec<usize> = (0..count).collect();
+    for some in numbers.chunks(500) {
+        let rows: Vec<_> = some
+            .iter()
+            .map(|number| {
+                let public = (status == "publish").then(|| format!("bulk-{number}"));
+                values! {
+                    "type": "page",
+                    title: format!("Bulk {number:04} {}", "x".repeat(190)),
+                    slug: format!("bulk-{number}"),
+                    public_slug: public,
+                    body: "",
+                    excerpt: "",
+                    status: status,
+                    author_id: author.id,
+                    menu_order: 0,
+                    published_at: at,
+                    month: 202_612,
+                    created_at: at,
+                    updated_at: at,
+                }
+            })
+            .collect();
+        db::table(TABLE).insert(rows).await?;
+    }
+
+    Ok(())
+}
+
+/// Every statement run since the last `take`, with how many rows it gave back.
+#[derive(Clone, Default)]
+struct Statements(Arc<Mutex<Vec<String>>>);
+
+impl Statements {
+    fn listen() -> Self {
+        let statements = Self::default();
+        let seen = statements.clone();
+        db::listen(move |query| {
+            seen.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(query.sql.clone());
+        });
+
+        statements
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .filter(|sql| {
+                let sql = sql.trim_start().to_lowercase();
+                ["select", "insert", "update", "delete"]
+                    .iter()
+                    .any(|verb| sql.starts_with(verb))
+            })
+            .collect()
+    }
+}
+
+/// What three reviews showed: every form of a page read every page and sent every title, 21 MB
+/// a form with a hundred thousand pages, and a few forms asked at once held the site up for
+/// everyone. A form is now sent the page's own parent and at most a hundred pages to choose
+/// from, whatever the number of pages, in as many statements as it ran with three pages.
+#[laravel::test(app = create)]
+async fn a_pages_form_does_not_grow_with_the_number_of_pages(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let parent = plant(Kind::Page, &eve, "Zebra crossing", Status::Publish, at).await?;
+    let child = plant(Kind::Page, &eve, "Zebra stripes", Status::Draft, at).await?;
+    db::table(TABLE)
+        .filter(Entry::id.eq(child.id))
+        .update(values! { parent_id: parent.id })
+        .await?;
+    let edit = format!("/admin/pages/{}/edit", child.id);
+    let statements = Statements::listen();
+    let mut measured = Vec::new();
+    for round in 0..2 {
+        if round == 1 {
+            many_pages(&eve, 3_000, "draft").await?;
+        }
+        for path in ["/admin/pages/new", edit.as_str()] {
+            statements.take();
+            let answer = visit(&app, &eves, path).await;
+            answer.assert_ok();
+            let ran = statements.take().len();
+            let (size, props) = (answer.text().len(), answer.json()["props"].clone());
+            let offered = choices(&props);
+            assert!(
+                offered.len() <= 100,
+                "{path} sent {} pages to choose from",
+                offered.len()
+            );
+            // A form with a body and nine fields, and a hundred titles of two hundred characters.
+            assert!(size < 60_000, "{path} is {size} bytes long");
+            measured.push((path, ran));
+            if path == edit {
+                // The page's own parent comes first, whatever else there is to choose from, and
+                // the form shows it as chosen.
+                assert_eq!(offered[0], (parent.id.to_string(), "Zebra crossing".to_owned()));
+                assert_eq!(props["values"]["parent"], parent.id.to_string());
+                // The page itself is never among its own choices.
+                assert!(offered.iter().all(|(key, _)| *key != child.id.to_string()));
+            }
+        }
+    }
+    // The same statements with three pages and with three thousand.
+    assert_eq!(measured[..2], measured[2..], "what each form ran");
+
+    Ok(())
+}
+
+/// A search narrows the choices by title, and what was typed is matched as text.
+#[laravel::test(app = create)]
+async fn the_parent_picker_is_searched_by_title(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    many_pages(&eve, 300, "draft").await?;
+    for title in [
+        "Needle in the hay",
+        "Another needle",
+        "100% wool",
+        "100 percent",
+        "a_b",
+        "aXb",
+    ] {
+        plant(Kind::Page, &eve, title, Status::Draft, at).await?;
+    }
+    let binned = plant(Kind::Page, &eve, "Needle thrown away", Status::Draft, at).await?;
+    bulk(&app, &eves, "pages", "trash", &[binned.id]).await;
+    plant(Kind::Post, &eve, "Needle of a post", Status::Publish, at).await?;
+    let found = async |search: &str| {
+        let path = format!(
+            "/admin/pages/new?lookup=parent&s={}",
+            search.replace('%', "%25").replace(' ', "%20")
+        );
+        names(&page(&app, &eves, &path).await)
+    };
+
+    // Without a search: the first hundred by title.
+    let first = names(&page(&app, &eves, "/admin/pages/new").await);
+    assert_eq!(first.len(), 100);
+    // By title, in the database's own order of text, and the same pages each time.
+    assert_eq!(names(&page(&app, &eves, "/admin/pages/new").await), first);
+    assert!(
+        first.iter().filter(|name| name.starts_with("Bulk ")).count() >= 94,
+        "{first:?}"
+    );
+    assert!(
+        !first.contains(&"Needle in the hay".to_owned()),
+        "it is past the first hundred"
+    );
+    // With one: the pages whose title holds the text, and neither the one in the Trash nor the
+    // post. PostgreSQL, MySQL and MariaDB read capitals alike here, and SQLite does for ASCII.
+    assert_eq!(found("needle").await, ["Another needle", "Needle in the hay"]);
+    assert_eq!(found("Needle in").await, ["Needle in the hay"]);
+    // `%` and `_` are characters of a title, and match themselves alone.
+    assert_eq!(found("100%").await, ["100% wool"]);
+    assert_eq!(found("a_b").await, ["a_b"]);
+    assert_eq!(found("%").await, ["100% wool"]);
+    assert!(found("no such page anywhere").await.is_empty());
+    // A search for another field, and one too long to have been typed, are no search.
+    assert_eq!(
+        names(&page(&app, &eves, "/admin/pages/new?lookup=title&s=needle").await),
+        first
+    );
+    let long = format!("/admin/pages/new?lookup=parent&s={}", "n".repeat(101));
+    assert_eq!(names(&page(&app, &eves, &long).await), first);
+
+    Ok(())
+}
+
+/// The picker is a read of the pages, and a search is one too: someone who may not edit other
+/// people's pages finds their own and the public ones, by any text, and none of the others by
+/// title, by key or by number.
+#[laravel::test(app = create)]
+async fn a_search_finds_nobody_a_page_they_are_not_shown(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    role_with("page_writer", &["access_admin", "edit_pages", "publish_pages"]).await?;
+    let pat = account_as("Pat", "page_writer").await?;
+    let pats = enter(&app, "Pat").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    plant(Kind::Page, &eve, "Plan in the open", Status::Publish, at).await?;
+    let secret = plant(Kind::Page, &eve, "Plan kept secret", Status::Draft, at).await?;
+    let waiting = plant(Kind::Page, &eve, "Plan waiting", Status::Pending, at).await?;
+    let later = plant(
+        Kind::Page,
+        &eve,
+        "Plan for the launch",
+        Status::Publish,
+        moment("2027-03-01T00:00:00Z"),
+    )
+    .await?;
+    let own = plant(Kind::Page, &pat, "Plan of Pat's own", Status::Draft, at).await?;
+    let hidden = [&secret, &waiting, &later];
+
+    for search in ["Plan", "plan kept", "secret", "launch", "waiting", "a", "e"] {
+        let path = format!("/admin/pages/new?lookup=parent&s={}", search.replace(' ', "%20"));
+        let found = choices(&page(&app, &pats, &path).await);
+        for entry in hidden {
+            assert!(
+                found
+                    .iter()
+                    .all(|(key, name)| *key != entry.id.to_string() && *name != entry.title),
+                "{search} found {found:?}"
+            );
+        }
+    }
+    let found = names(&page(&app, &pats, "/admin/pages/new?lookup=parent&s=Plan").await);
+    assert_eq!(found, ["Plan in the open", "Plan of Pat's own"]);
+    // From the form of a page of their own too, which is not among its own choices.
+    let edit = format!("/admin/pages/{}/edit?lookup=parent&s=Plan", own.id);
+    assert_eq!(names(&page(&app, &pats, &edit).await), ["Plan in the open"]);
+    // An editor is shown them all.
+    let eves = enter(&app, "Eve").await;
+    assert_eq!(
+        names(&page(&app, &eves, "/admin/pages/new?lookup=parent&s=Plan").await).len(),
+        5
+    );
+
+    Ok(())
+}
+
+/// A parent typed by hand that the person isn't shown, one that isn't there and a post's key
+/// are told apart by nothing: one message, and as many statements.
+#[laravel::test(app = create)]
+async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    role_with("page_writer", &["access_admin", "edit_pages", "publish_pages"]).await?;
+    let pat = account_as("Pat", "page_writer").await?;
+    let pats = enter(&app, "Pat").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let secret = plant(Kind::Page, &eve, "Eve's secret plan", Status::Draft, at).await?;
+    let post = plant(Kind::Post, &eve, "A post", Status::Publish, at).await?;
+    let own = plant(Kind::Page, &pat, "Pat's own", Status::Draft, at).await?;
+    let edit = format!("/admin/pages/{}/edit", own.id);
+    let statements = Statements::listen();
+    let mut answers = Vec::new();
+    for parent in [secret.id, post.id, 999_999] {
+        let parent = parent.to_string();
+        statements.take();
+        let refused = save(
+            &app,
+            &pats,
+            "pages",
+            own.id,
+            &[("title", "Pat's own"), ("status", "draft"), ("parent", &parent)],
+        )
+        .await;
+        let ran = statements.take().len();
+        refused.assert_redirect_to(&edit);
+        let said = errors(&app, &refused, &edit).await;
+        answers.push((said["parent"].clone(), ran));
+        statements.take();
+        let refused = add(
+            &app,
+            &pats,
+            "pages",
+            &[("title", "Under it"), ("status", "draft"), ("parent", &parent)],
+        )
+        .await;
+        let ran = statements.take().len();
+        refused.assert_redirect_to("/admin/pages/new");
+        let said = errors(&app, &refused, "/admin/pages/new").await;
+        answers.push((said["parent"].clone(), ran));
+    }
+    assert_eq!(answers[0].0, "Choose one of the options for Parent.");
+    assert_eq!(answers[0], answers[2], "a save: a hidden page and a post's key");
+    assert_eq!(answers[0], answers[4], "a save: a hidden page and no page");
+    assert_eq!(answers[1], answers[3], "an add: a hidden page and a post's key");
+    assert_eq!(answers[1], answers[5], "an add: a hidden page and no page");
+    assert_eq!(stored(own.id).await?.unwrap().parent_id, None);
+    assert_eq!(Entry::query().filter(Entry::title.eq("Under it")).count().await?, 0);
+
+    Ok(())
+}
+
+/// A save that leaves a page where it is asks nothing about any other page: it runs what the
+/// save of a post runs, however many pages there are and whatever is above the page.
+#[laravel::test(app = create)]
+async fn a_save_that_moves_nothing_reads_no_other_page(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    many_pages(&eve, 1_000, "draft").await?;
+    let top = plant(Kind::Page, &eve, "Top", Status::Draft, at).await?;
+    let under = plant(Kind::Page, &eve, "Under", Status::Draft, at).await?;
+    db::table(TABLE)
+        .filter(Entry::id.eq(under.id))
+        .update(values! { parent_id: top.id })
+        .await?;
+    let statements = Statements::listen();
+    let edit = format!("/admin/pages/{}/edit", under.id);
+    let top_id = top.id.to_string();
+    let saved = save(
+        &app,
+        &eves,
+        "pages",
+        under.id,
+        &[("title", "Under, renamed"), ("status", "draft"), ("parent", &top_id)],
+    )
+    .await;
+    saved.assert_redirect_to(&edit);
+    let ran = statements.take();
+    assert_eq!(stored(under.id).await?.unwrap().title, "Under, renamed");
+    assert_eq!(stored(under.id).await?.unwrap().parent_id, Some(top.id));
+    // None of them is a read of the pages as a whole: each names the page, its parent, or the
+    // account by a key.
+    for sql in &ran {
+        let sql = sql.to_lowercase();
+        if sql.contains("content_entries") && sql.trim_start().starts_with("select") {
+            assert!(
+                sql.contains("\"id\" =") || sql.contains("`id` =") || sql.contains("id = "),
+                "a save that moves nothing ran: {sql}"
+            );
+        }
+    }
+
+    Ok(())
+}

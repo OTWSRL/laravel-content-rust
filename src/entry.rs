@@ -391,6 +391,11 @@ fn binned_from_public(now: Timestamp) -> Condition {
     spelled("status", Status::Trash) & spelled("trashed_status", Status::Publish) & Entry::published_at.le(now)
 }
 
+/// Entries in the Trash, by the status's own spelling.
+pub(crate) fn binned() -> Condition {
+    spelled("status", Status::Trash)
+}
+
 /// What narrows a query to the entries a person is shown, when they aren't shown all: the same
 /// rule as [`Standing`]'s, asked of the database. A list's search, its counts and its page of
 /// rows, and the reading of one entry for its form, are all taken from what is left, so nothing
