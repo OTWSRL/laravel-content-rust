@@ -5,13 +5,13 @@
 mod common;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use common::*;
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status, TABLE};
-use spatie_permission::{PermissionConfig, PermissionRegistrar};
+use spatie_permission::{HasRoles, PermissionConfig, PermissionRegistrar};
 
 /// Whether the next reading of an entry, body and all, arms the cleaning.
 static WATCH: AtomicBool = AtomicBool::new(false);
@@ -21,6 +21,13 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static CLEANS: Mutex<Option<i64>> = Mutex::new(None);
 /// The page that is moved then, and the page it is put under.
 static MOVES: Mutex<Option<(i64, i64)>> = Mutex::new(None);
+
+/// The account whose role is changed then, and the role it is left with.
+static DEMOTES: Mutex<Option<(i64, &'static str, &'static str)>> = Mutex::new(None);
+/// How many times the accounts were read since the count was last set to nothing, and the
+/// reading that is a change's own, behind its rows (as `tests/again.rs` counts them).
+static READS: AtomicUsize = AtomicUsize::new(0);
+static CHANGE_READS_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 const SCRIPT: &str = "<p>Kept</p><script>run()</script>";
 const CLEAN: &str = "<p>Kept</p>";
@@ -36,6 +43,16 @@ fn with_an_entry_that_is_changed_meanwhile() -> Application {
                 let config = app.config().section::<PermissionConfig>().clone();
 
                 Ok(PermissionRegistrar::new(config)?.before(|_| async move {
+                    // Inside a change only, once it has read the account again behind its rows:
+                    // the account's role is changed, as an administrator's save of it would.
+                    if READS.load(Ordering::SeqCst) >= CHANGE_READS_AT.load(Ordering::SeqCst) {
+                        let demoted = DEMOTES.lock().unwrap().take();
+                        if let Some((account, from, to)) = demoted {
+                            let account = Account::query().find(account).await?.expect("the account is there");
+                            account.remove_role(from).await?;
+                            account.assign_role(to).await?;
+                        }
+                    }
                     if ARMED.swap(false, Ordering::SeqCst) {
                         let entry = CLEANS.lock().unwrap().take();
                         if let Some(entry) = entry {
@@ -283,10 +300,78 @@ async fn a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(app: &A
     Ok(())
 }
 
-/// The two cases above, one after the other: they share the one place a test can act inside a
+/// A move asks whether its new parent is the person's to choose twice: at its look, with
+/// nothing held, of the person as the request found them; and behind the hold, of the person
+/// as they are read again there. Someone who was shown other people's pages when the request
+/// arrived, and is not by the time the move holds its rows, is refused a parent they are no
+/// longer shown, in the words anyone is. (A check took the second asking out and no test
+/// noticed: the move was made on the standing the person had lost.)
+async fn a_parent_the_person_is_no_longer_shown_once_the_move_holds_it_is_refused(
+    app: &Application,
+) -> laravel::Result<()> {
+    role_with(
+        "pages_of_all",
+        &["access_admin", "edit_pages", "edit_others_pages", "publish_pages"],
+    )
+    .await?;
+    role_with("pages_of_own", &["access_admin", "edit_pages", "publish_pages"]).await?;
+    let uma = account_as("Uma", "editor").await?;
+    let pat = account_as("Pat", "pages_of_all").await?;
+    let pats = enter(app, "Pat").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let first = plant(Kind::Page, &uma, "Uma's first draft", Status::Draft, at).await?;
+    let second = plant(Kind::Page, &uma, "Uma's second draft", Status::Draft, at).await?;
+    let own = plant(Kind::Page, &pat, "Pat's page", Status::Draft, at).await?;
+    let edit = format!("/admin/pages/{}/edit", own.id);
+    let moved = async |parent: i64| {
+        app.put(&edit)
+            .with_cookies_from(&pats)
+            .form(form(&[
+                ("title", "Pat's page"),
+                ("status", "draft"),
+                ("parent", &parent.to_string()),
+            ]))
+            .await
+    };
+    db::listen(|query| {
+        let sql = query.sql.to_lowercase();
+        if sql.starts_with("select") && sql.contains("accounts") {
+            READS.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    // With nothing changing, the move is made, and its readings of the accounts are counted:
+    // the last of them is the change's own, behind the rows it holds.
+    READS.store(0, Ordering::SeqCst);
+    moved(first.id).await.assert_redirect_to(&edit);
+    assert_eq!(stored(own.id).await?.unwrap().parent_id, Some(first.id));
+    let undisturbed = READS.swap(0, Ordering::SeqCst);
+
+    // Pat's role is changed once the next move holds its rows: its look found the parent Pat's
+    // to choose, and what it asks again behind the hold does not.
+    *DEMOTES.lock().unwrap() = Some((pat.id, "pages_of_all", "pages_of_own"));
+    CHANGE_READS_AT.store(undisturbed, Ordering::SeqCst);
+    let refused = moved(second.id).await;
+    CHANGE_READS_AT.store(usize::MAX, Ordering::SeqCst);
+    assert!(
+        DEMOTES.lock().unwrap().is_none(),
+        "the role was changed while the move was under way"
+    );
+    refused.assert_redirect_to(&edit);
+    assert_eq!(
+        errors(app, &refused, &edit).await["parent"],
+        "Choose one of the options for Parent."
+    );
+    assert_eq!(stored(own.id).await?.unwrap().parent_id, Some(first.id));
+
+    Ok(())
+}
+
+/// The cases above, one after the other: they share the one place a test can act inside a
 /// request, and what is armed for one must not go off in the other.
 #[laravel::test(app = with_an_entry_that_is_changed_meanwhile)]
 async fn what_changed_meanwhile_is_not_undone_by_a_save(app: Application) -> laravel::Result<()> {
     a_body_kept_as_stored_is_not_put_back_once_the_entry_was_cleaned(&app).await?;
-    a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(&app).await
+    a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(&app).await?;
+    a_parent_the_person_is_no_longer_shown_once_the_move_holds_it_is_refused(&app).await
 }
