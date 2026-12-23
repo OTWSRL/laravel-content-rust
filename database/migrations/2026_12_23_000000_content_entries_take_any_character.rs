@@ -13,13 +13,21 @@
 //! into `utf8mb4`. It rewrites the table, so on a large one it takes as long as a copy of it
 //! takes.
 //!
-//! Which collation the columns take is the table's own to say. A table that is in `utf8mb4`
-//! itself, with one of its columns in another character set, keeps the collation its owner gave
-//! it: its text columns are converted to that one. (Converted with no collation named, every
-//! column of such a table took the server's own, and a table its owner had made `utf8mb4_bin`
-//! came out with a unique index on the public slug that folds capitals and accents; the fifth
-//! review.) A table in another character set has no collation of `utf8mb4` to keep, and its
-//! columns take the one the server gives `utf8mb4`.
+//! No column that is `utf8mb4` already is given another collation. The conversion names one
+//! collation for every text column, so it names the one those columns have: a table of a
+//! collation its owner chose, with one column in another character set, comes out with that
+//! collation on every text column, and so does a table whose own character set is another one
+//! while its columns are `utf8mb4` already. (Converted with no collation named, such a table's
+//! columns took the server's own, and a table its owner had made `utf8mb4_bin` came out with a
+//! unique index on the public slug that folds capitals and accents; the fifth review, and the
+//! check of its fix.) Where no column is `utf8mb4` yet, the table's own collation is named when
+//! the table is `utf8mb4`, and otherwise none: the columns take the one the server gives
+//! `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them there is no
+//! one collation to name: the migration changes nothing, and says which columns are left for
+//! their owner to convert.
+//!
+//! Where every text column is `utf8mb4` already and only the table's own default is another
+//! character set, the default is all that is changed: no column and no row is rewritten.
 //!
 //! A table whose rows are in InnoDB's COMPACT or REDUNDANT format is given DYNAMIC rows in the
 //! same statement. In those two formats an index may hold 767 bytes of a column, the unique
@@ -29,20 +37,21 @@
 
 use laravel::db::{AssertSqlSafe, Driver, Transaction};
 
-/// How many of the table's text columns, and the table's own default, are in another character
-/// set than `utf8mb4`. The table is looked for in the database the connection is on.
+/// The table's text columns that are in another character set than `utf8mb4`, by name, and
+/// whether the table's own default is. The table is looked for in the database the connection
+/// is on.
 ///
 /// Each is asked by a name and by nothing else. A pattern here once read `utf8mb4\_%`, and on
 /// a server whose `sql_mode` holds `NO_BACKSLASH_ESCAPES` that matches no collation: a table
 /// that was `utf8mb4` already was converted, and took another collation (the fourth review).
 /// A collation's name begins with its character set's and an underscore.
-const NOT_UTF8MB4: &str = "select \
-     (select count(*) from information_schema.columns \
-      where table_schema = database() and table_name = 'content_entries' \
-      and character_set_name is not null and character_set_name <> 'utf8mb4') \
-     + (select count(*) from information_schema.tables \
-        where table_schema = database() and table_name = 'content_entries' \
-        and left(table_collation, 8) <> 'utf8mb4_')";
+const OTHER_COLUMNS: &str = "select coalesce(group_concat(column_name order by ordinal_position separator ', '), '') \
+     from information_schema.columns \
+     where table_schema = database() and table_name = 'content_entries' \
+     and character_set_name is not null and character_set_name <> 'utf8mb4'";
+const OTHER_DEFAULT: &str = "select count(*) from information_schema.tables \
+     where table_schema = database() and table_name = 'content_entries' \
+     and left(table_collation, 8) <> 'utf8mb4_'";
 
 /// Whether the table's rows are in a format whose indexes are too short for the public slug in
 /// `utf8mb4`.
@@ -53,6 +62,14 @@ const SHORT_ROWS: &str = "select count(*) from information_schema.tables \
 /// The table's own collation.
 const TABLE_COLLATION: &str = "select table_collation from information_schema.tables \
      where table_schema = database() and table_name = 'content_entries'";
+
+/// The collation of the text columns that are `utf8mb4` already: nothing when there is none,
+/// the collation when they share one, and `*` when they have more than one among them.
+const COLUMNS_COLLATION: &str = "select case count(distinct collation_name) \
+     when 0 then '' when 1 then min(collation_name) else '*' end \
+     from information_schema.columns \
+     where table_schema = database() and table_name = 'content_entries' \
+     and character_set_name = 'utf8mb4'";
 
 /// `collation` when it is a collation of `utf8mb4` by its name, written as the servers write
 /// their collations' names: small letters, digits and underscores, sixty-four at most. It is
@@ -71,20 +88,55 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !matches!(tx.driver(), Driver::MySql | Driver::MariaDb) {
         return Ok(());
     }
-    let others: Option<i64> = tx.query(NOT_UTF8MB4).scalar().await?;
-    if others.unwrap_or_default() == 0 {
+    let others: Option<String> = tx.query(OTHER_COLUMNS).scalar().await?;
+    let others = others.unwrap_or_default();
+    let default: Option<i64> = tx.query(OTHER_DEFAULT).scalar().await?;
+    if others.is_empty() && default.unwrap_or_default() == 0 {
         return Ok(());
     }
-
+    // The one collation that leaves every column that is utf8mb4 already as it is: the one
+    // those columns have. `*` says they have more than one among them.
+    let columns: Option<String> = tx.query(COLUMNS_COLLATION).scalar().await?;
+    let columns = columns.unwrap_or_default();
+    let shared = of_utf8mb4(&columns);
+    if others.is_empty() {
+        // Every text column is utf8mb4 already, and only the table's own default is another
+        // character set: the default is all that is changed, and no column and no row with it.
+        let collation = shared.map(|shared| format!(" collate {shared}")).unwrap_or_default();
+        tx.query(AssertSqlSafe(format!(
+            "alter table content_entries default character set utf8mb4{collation}"
+        )))
+        .statement()
+        .await?;
+        return Ok(());
+    }
+    let named = match (columns.as_str(), shared) {
+        // No column is utf8mb4 yet: the table's own collation, when the table is.
+        ("", _) => {
+            let own: Option<String> = tx.query(TABLE_COLLATION).scalar().await?;
+            own.as_deref().and_then(of_utf8mb4).map(str::to_owned)
+        }
+        (_, Some(shared)) => Some(shared.to_owned()),
+        // More than one collation among them, or a name this can't write into a statement:
+        // nothing is converted on a guess.
+        (_, None) => {
+            return Err(laravel::Error::msg(format!(
+                "content_entries has text columns in utf8mb4 with more than one collation among them, and these \
+                 in another character set: {others}. Converting the table would give every text column one \
+                 collation, and so change columns their owner set. Convert the named columns to utf8mb4 by hand \
+                 (`alter table content_entries modify ...`), each in the collation it should have, and run \
+                 `migrate` again: it then has nothing left to do."
+            )));
+        }
+    };
     let short: Option<i64> = tx.query(SHORT_ROWS).scalar().await?;
     let rows = if short.unwrap_or_default() == 0 {
         ""
     } else {
         "row_format = dynamic, "
     };
-    let own: Option<String> = tx.query(TABLE_COLLATION).scalar().await?;
-    let collation = match own.as_deref().and_then(of_utf8mb4) {
-        Some(own) => format!(" collate {own}"),
+    let collation = match named {
+        Some(named) => format!(" collate {named}"),
         None => String::new(),
     };
     // Two fixed texts and a collation's name held to its alphabet: nothing anyone typed.

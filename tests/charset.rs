@@ -254,6 +254,91 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         converted(&statements).await?.is_empty(),
         "and a second run changes nothing"
     );
+    // A table whose own character set is another one while every text column is utf8mb4
+    // already, in a collation its owner chose: the columns stay exactly as they are, and the
+    // table takes their collation. (Converted with no collation named, such a table's columns
+    // took the server's own: the fifth review's finding by another way in.)
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} default character set latin1"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    let columns_before = shape().await?[1..].to_vec();
+    assert!(shape().await?[0].starts_with("table latin1"));
+    let changed = converted(&statements).await?;
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(
+        changed[0].contains("default character set utf8mb4 collate utf8mb4_bin") && !changed[0].contains("convert"),
+        "only the table's default is set, and nothing is rewritten: {changed:?}"
+    );
+    let now = shape().await?;
+    assert!(now[0].starts_with("table utf8mb4_bin"), "{now:?}");
+    assert_eq!(now[1..], columns_before[..], "no column of such a table is changed");
+    assert!(converted(&statements).await?.is_empty());
+    // The same with two collations among the columns: there is still no column to convert, so
+    // there is nothing to refuse. The default is set, and every column stays as it is.
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} modify title varchar(255) collate utf8mb4_general_ci not null, \
+             default character set latin1"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    let columns_before = shape().await?[1..].to_vec();
+    let changed = converted(&statements).await?;
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(
+        changed[0].contains("default character set utf8mb4") && !changed[0].contains("convert"),
+        "{changed:?}"
+    );
+    let now = shape().await?;
+    assert!(now[0].starts_with("table utf8mb4_"), "{now:?}");
+    assert_eq!(now[1..], columns_before[..], "no column of such a table is changed");
+    assert!(converted(&statements).await?.is_empty());
+    // Text columns in two collations of utf8mb4, and one column in another character set:
+    // there is no one collation to convert to that leaves every utf8mb4 column as its owner
+    // set it. The migration changes nothing and says what to do; once the one column is
+    // converted by hand, it has nothing left to do.
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} modify excerpt mediumtext character set latin1 not null"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    let mixed = shape().await?;
+    let refused = converted(&statements).await;
+    let said = refused.err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(
+        said.contains("excerpt") && said.contains("more than one collation"),
+        "the migration says which column and why: {said:?}"
+    );
+    assert_eq!(shape().await?, mixed, "and has changed nothing");
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} modify excerpt mediumtext character set utf8mb4 collate utf8mb4_bin not null"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    let by_hand = shape().await?;
+    assert!(converted(&statements).await?.is_empty());
+    assert_eq!(shape().await?, by_hand);
     // Back to the collation the rest of this test starts from.
     db::connection(&driver())?
         .query(AssertSqlSafe(format!(

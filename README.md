@@ -74,8 +74,17 @@ an emoji in it was answered with an error (or, on a server told not to be strict
 migration converts the table to `utf8mb4` when the table or one of its text columns is in another set:
 
 - every row reads afterwards as it did before, and the table then takes any character;
-- the columns get the collation the server gives `utf8mb4`, and the body and the excerpt the next size of
-  column up (`LONGTEXT` and `MEDIUMTEXT`), as these servers do when they convert;
+- a converted column gets the next size of column up where it is a `TEXT` kind (the body `LONGTEXT`, the
+  excerpt `MEDIUMTEXT`), as these servers do when they convert, and one collation is named for every text
+  column: the one the columns that are `utf8mb4` already have, so that none of those is changed; with no such
+  column, the table's own when the table is `utf8mb4`; and otherwise none, which gives the columns the
+  collation the server gives `utf8mb4`;
+- where the text columns that are `utf8mb4` already have more than one collation among them and another
+  column is in another character set, there is no one collation to name. The migration then changes nothing
+  and stops, naming the columns to convert by hand (`alter table content_entries modify ...`); after that,
+  `migrate` has nothing left to do there;
+- where every text column is `utf8mb4` already and only the table's own default is another character set,
+  the default is set and no column or row is rewritten;
 - the table is rewritten, which on a large table takes as long as copying it;
 - a table whose rows are in InnoDB's `COMPACT` or `REDUNDANT` format is given `DYNAMIC` rows in the same
   statement, which is what both servers give a new table unless told otherwise. In those two formats an index
@@ -89,7 +98,10 @@ migration converts the table to `utf8mb4` when the table or one of its text colu
 `the_table_holds_any_character_whatever_set_its_database_has` runs the migration's own function on a table put back
 into each of the two sets, with a row in it. `migrate` itself was run by hand on MySQL 8.4 and MariaDB 11.4, on
 databases created `utf8mb3` and `latin1`, in strict mode: the emoji that was refused before is stored after, the
-row from before reads the same, and a second `migrate` finds nothing to do. If the table holds two public slugs
+row from before reads the same, and a second `migrate` finds nothing to do. Before 0.1.1 it was run so on both
+servers on thirty tables as 0.1.0's own `migrate` left them, with rows in them: ten other character sets,
+`COMPACT`, `REDUNDANT` and `COMPRESSED` rows, outside strict mode, with `NO_BACKSLASH_ESCAPES` and `ANSI`, and
+the tables of mixed columns described above. If the table holds two public slugs
 that the old collation told apart and the new one doesn't (`hello` and `Hello` under a `_bin` collation), the
 server refuses the conversion with its duplicate-entry error and leaves the table as it was: change one of the
 two, and run `migrate` again.
@@ -173,7 +185,7 @@ and on MariaDB; `in_strict_mode_a_filtered_body_is_stored_and_the_connection_ask
 
 What changes for a site that ran 0.1.0. Everything else works as it did.
 
-- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. A table that is in `utf8mb4` itself keeps the collation its owner gave it, and its text columns are converted to that one; a table in another character set takes the collation the server gives `utf8mb4`. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
+- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs the admin's 0.1.1, and a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
