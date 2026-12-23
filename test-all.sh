@@ -81,6 +81,7 @@ case "$said" in
         ;;
 esac
 ./tests/built.sh
+./tests/listener.sh
 
 step "Rust: format, lint"
 cargo fmt --all --check
@@ -208,6 +209,17 @@ done
 # The site listens on this port. Something else there would be taken for it, and signed in to
 # with the test accounts' password.
 port_is_free() { ! lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; }
+# The processes that listen on the site's port, on any address of this machine: one id to a line.
+listeners() { lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null | sort -u || true; }
+# Stops the script unless the one listener on the port is the site it started. `serve.sh` ends
+# by becoming the site, so the site's process is the one this script started.
+the_site_listens() {
+    listening=$(listeners)
+    if [ "$listening" != "$site" ]; then
+        echo "On port $PORT listens process $(echo $listening), and not the site this script started on $1 ($site). Nothing was asked of it." >&2
+        exit 1
+    fi
+}
 if ! port_is_free; then
     echo "Something is already listening on port $PORT, which the test site uses. Stop it and run this again." >&2
     exit 1
@@ -241,6 +253,19 @@ while IFS='|' read -r name url sql <&3; do
     E2E_DATABASE="$name" E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
     site=$!
     tries=0
+    # Nothing is asked of the port until something listens there, and then only if that is the
+    # process this script started. The port was free a moment ago, but the site builds, migrates
+    # and seeds before it listens: whatever took the port in those seconds would be taken for
+    # the site, asked for its pages and sent the test accounts' password.
+    until [ -n "$(listeners)" ]; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 1200 ] || ! kill -0 "$site" 2>/dev/null; then
+            echo "The site didn't start on $name. Its log is $log." >&2
+            exit 1
+        fi
+        sleep 0.5
+    done
+    the_site_listens "$name"
     until curl -s -o /dev/null "http://127.0.0.1:$PORT/admin/login"; do
         tries=$((tries + 1))
         # Only the site this script started is waited for: once it is gone, whatever answers
@@ -255,6 +280,7 @@ while IFS='|' read -r name url sql <&3; do
         echo "The site stopped on $name before it could be checked." >&2
         exit 1
     fi
+    the_site_listens "$name"
     status=0
     E2E_PASSWORD="$password" CONTENT_E2E_LOG="$log" python3 tests/concurrency.py "http://127.0.0.1:$PORT" "$sql" || status=$?
     # serve.sh ends by becoming the site, so this stops the site.

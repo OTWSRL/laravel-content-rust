@@ -5,6 +5,11 @@ the entry is. Nothing but real requests on a real server shows that working, so 
 most rounds a second database session holds the entry's row first, the request arrives and waits for
 it, the session changes something and lets go, and the request then has to find the change.
 
+The second session says when it holds the row, and the request is sent after that: nothing here is
+given a head start by the clock. (It once was, half a second, and on a busy machine the session had
+not taken the row yet when the request went: the check failed by its own clock, on the machine a
+release is made from.)
+
     python3 tests/concurrency.py <site url> '<command that runs SQL>' [rounds] [scenarios]
 
 `scenarios` names the ones to run, by their functions' names with commas between: every one when it is
@@ -20,6 +25,7 @@ Every row it reads or changes is one it made in this run, found by the title or 
 import http.cookiejar
 import json
 import os
+import queue
 import random
 import shlex
 import socket
@@ -44,8 +50,9 @@ LOG = os.environ.get("CONTENT_E2E_LOG")
 # What this run's titles start with, so that it reads and counts only rows of its own.
 RUN = "c" + uuid.uuid4().hex[:8]
 TABLE = "content_entries"
-# How long a holder keeps an entry's row, and how long after it took the row the request is sent.
-HELD, HEAD_START = 1.6, 0.5
+# How long a row stays held once the request that is to wait for it has been sent. It is no head
+# start: what shows that a request waited is that its answer came after the row was let go.
+HELD = 1.6
 
 
 def sql(statement):
@@ -73,14 +80,133 @@ def deadlocks():
     return int(one("select count from information_schema.innodb_metrics where name = 'lock_deadlocks'"))
 
 
-def holding(entry, change, held=None):
-    """One statement that takes the entry's row, waits, makes `change` and lets go."""
-    held = HELD if held is None else held
+def a_session():
+    """The command for a database session that stays open and takes statements as they are sent: the
+    command that runs one statement, without its last word, with its input left open."""
+    command = list(SQL)
+    if command[-1] not in ("-c", "-e") or "exec" not in command:
+        sys.exit("The command that runs SQL is `docker exec <container> <client> ... -c` (or `-e`): "
+                 "a session of its own is started from it.")
+    command.pop()
+    command.insert(command.index("exec") + 1, "-i")
+    # MySQL's and MariaDB's clients keep their answers back until they end unless told otherwise.
+    return command + ([] if POSTGRES else ["-n"])
+
+
+class Holder:
+    """A database session of its own, in a transaction, that takes rows and says when it has them.
+
+    Each statement is followed by one that says a mark, and the session is read until the mark comes
+    back: so whoever asked knows the statement has run, and a row asked for is a row held, however
+    busy the machine is."""
+
+    def __init__(self):
+        self.session = subprocess.Popen(a_session(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.said = queue.Queue()
+        self.marks = 0
+        self.failed = False
+        threading.Thread(target=self._read, daemon=True).start()
+        self.run("begin" if POSTGRES else "start transaction")
+
+    def _read(self):
+        for line in self.session.stdout:
+            self.said.put(line.strip())
+        self.said.put(None)
+
+    def send(self, statement):
+        """Sends a statement without waiting for it, and returns the mark that follows it."""
+        self.marks += 1
+        mark = f"{RUN}-mark-{self.marks}"
+        self.session.stdin.write(f"{statement};\nselect '{mark}';\n")
+        self.session.stdin.flush()
+        return mark
+
+    def answer(self, mark, wait=60):
+        """What the session said up to `mark`. `failed` is set when the server refused the statement,
+        as it does to break a deadlock."""
+        lines, until = [], time.monotonic() + wait
+        while True:
+            try:
+                line = self.said.get(timeout=max(0.01, until - time.monotonic()))
+            except queue.Empty:
+                raise AssertionError(f"a database session did not answer in {wait}s: {lines[-3:]}") from None
+            if line is None or line.startswith("ERROR"):
+                self.failed = True
+                return lines + [line or "the session ended"]
+            if line == mark:
+                return lines
+            lines.append(line)
+
+    def run(self, statement):
+        return self.answer(self.send(statement))
+
+    def take(self, entry):
+        """Holds the row of `entry`, and returns once it is held."""
+        held = self.run(f"select id from {TABLE} where id = {entry} for update")
+        assert not self.failed and held == [str(entry)], f"the session did not take the row of {entry}: {held}"
+        return self
+
+    def let_go(self, change="select 1"):
+        """Makes `change`, keeps it, and ends the session."""
+        self.run(change)
+        self.run("commit")
+        self.close()
+
+    def close(self):
+        try:
+            self.session.stdin.close()
+        except OSError:
+            pass
+        self.session.wait(timeout=30)
+
+
+def waiting_for_a_lock():
+    """How many of the server's sessions are waiting for a lock now, by its own account."""
     if POSTGRES:
-        return (f"begin; select id from {TABLE} where id = {entry} for update; select pg_sleep({held}); "
-                f"{change}; commit;")
-    return (f"start transaction; select id from {TABLE} where id = {entry} for update; do sleep({held}); "
-            f"{change}; commit;")
+        return int(one("select count(*) from pg_stat_activity "
+                       "where datname = current_database() and wait_event_type = 'Lock'"))
+    return int(one("select count(*) from information_schema.innodb_trx where trx_state = 'LOCK WAIT'"))
+
+
+def once_one_waits(wait=30):
+    """Returns once a session of the server's is waiting for a lock."""
+    until = time.monotonic() + wait
+    while waiting_for_a_lock() == 0:
+        assert time.monotonic() < until, f"no session came to wait for a lock in {wait}s"
+        time.sleep(0.05)
+
+
+def answered_while(holder, send, wait=30):
+    """Sends `send()` while `holder` holds its rows, and returns its answer and whether it came while
+    they were still held. A request that waits for one of those rows is let through after `wait`
+    seconds by letting them go, and is then said to have waited."""
+    box = {}
+    sender = threading.Thread(target=lambda: box.update(answer=send()))
+    sender.start()
+    sender.join(wait)
+    unheld = not sender.is_alive()
+    holder.let_go()
+    sender.join()
+    return box["answer"], unheld
+
+
+def answered_after(holder, send, change="select 1"):
+    """Sends `send()` while `holder` holds its rows, lets them go after a while with `change` made,
+    and returns the answer and whether it came only after that."""
+    box = {}
+
+    def sent():
+        box["answer"] = send()
+        box["at"] = time.monotonic()
+
+    sender = threading.Thread(target=sent)
+    sender.start()
+    time.sleep(HELD)
+    let_go_at = time.monotonic()
+    holder.let_go(change)
+    sender.join()
+    return box["answer"], box["at"] >= let_go_at
 
 
 def client():
@@ -186,18 +312,12 @@ def row(entry):
 
 
 def while_held(entry, change, request):
-    """Holds the entry's row in a session of its own, sends `request` while it is held, has the session
+    """Holds the entry's row in a session of its own, sends `request` once it is held, has the session
     make `change` and let go, and returns what the request was answered."""
-    holder = threading.Thread(target=sql, args=(holding(entry, change),))
-    holder.start()
-    time.sleep(HEAD_START)
-    started = time.monotonic()
-    answer = request()
-    waited = time.monotonic() - started
-    holder.join()
-    # The request was sent while the row was held. If it came back at once, it never asked for the row,
-    # and the round would prove nothing.
-    assert waited > (HELD - HEAD_START) / 2, f"the request did not wait for the entry's row ({waited:.2f}s)"
+    answer, waited = answered_after(Holder().take(entry), request, change)
+    # The request was sent while the row was held. If it was answered before the row was let go, it
+    # never asked for the row, and the round would prove nothing.
+    assert waited, "the request did not wait for the entry's row: it was answered while the row was held"
     return answer
 
 
@@ -422,37 +542,140 @@ def a_move_waits_for_the_line_above_its_parent_and_for_no_other_page(number):
     held, moved_page, other, doomed = (add(eves, f"{RUN} tree {number} {name}", "draft", "pages")
                                        for name in ("held", "moved", "other", "doomed"))
     call(eves, "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(doomed)]})
-    # Held for longer than two requests take on any machine.
-    holder = threading.Thread(target=sql, args=(holding(held, "select 1", 4),))
-    holder.start()
-    time.sleep(HEAD_START)
-    started = time.monotonic()
     title = f"{RUN} tree {number} moved"
-    answers = [
+    answers, still_held = answered_while(Holder().take(held), lambda: [
         call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(other))),
         call(eves, "POST", "/admin/pages/bulk", {"action": "delete", "ids[]": [str(doomed)]}),
-    ]
-    waited = time.monotonic() - started
-    still_held = holder.is_alive()
+    ])
     expect(scenario, "the answers of what asks nothing of the held page", [status for status, _ in answers],
            [302, 302])
     expect(scenario, "the moved page's parent", row(moved_page)[2], other)
-    expect(scenario, f"both were answered while the row was still held ({waited:.2f}s)", still_held, True)
-    # Under the held page: these wait for it.
-    started = time.monotonic()
-    under = at_once(2, lambda which: (
+    expect(scenario, "both were answered while the row was still held", still_held, True)
+    # Under the held page: these wait for it. Each is answered only after the row was let go.
+    under, waited = answered_after(Holder().take(held), lambda: at_once(2, lambda which: (
         call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))) if which == 0
-        else call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held)))))
-    waited_under = time.monotonic() - started
-    holder.join()
+        else call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held))))))
     expect(scenario, "the answers of a move and an add under the held page", sorted(status for status, _ in under),
            [302, 302])
-    # The row is held for four seconds from its taking, and the two were sent well inside the first of
-    # them: answers that took two seconds waited for it, and answers that took a moment did not.
-    expect(scenario, f"they waited for the row to be let go ({waited_under:.2f}s)", waited_under > 2, True)
+    expect(scenario, "they waited for the row to be let go", waited, True)
     expect(scenario, "the moved page's parent, then", row(moved_page)[2], held)
     expect(scenario, "the new page's parent",
            one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{RUN} tree {number} new'"), str(held))
+
+
+def a_line(eves, name, levels):
+    """A line of published pages, each under the one before: their keys, the top one first."""
+    line = []
+    for level in range(levels):
+        line.append(add(eves, f"{name} {level}", "publish", "pages", parent=str(line[-1]) if line else ""))
+    return line
+
+
+def a_parent_that_is_refused_holds_nothing(number):
+    """While another session holds the top page of a line: a page is added under the page at the bottom
+    of that line, which is in the Trash, another page is moved under it, and a page is added under a
+    key that is no page's. Each is refused, since none of those parents is one to choose, and none
+    waits: a parent is judged by a look that holds nothing, and only a parent that is the person's to
+    choose has its line held. (A review found the line held first and the question asked afterwards:
+    whoever could add a page held the rows of pages they aren't shown by naming their keys, each
+    refused request for as long as it took, and waited behind whoever was changing that line.)
+
+    The control: a page added under a page of that line that is one to choose does wait for the held
+    row, and is then made."""
+    scenario = "a parent that is not the person's to choose"
+    eves = login("editor@example.test")
+    line = a_line(eves, f"{RUN} refused {number}", 4)
+    top, chosen, bottom = line[0], line[2], line[3]
+    call(eves, "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(bottom)]})
+    other_title, new_title = f"{RUN} refused {number} other", f"{RUN} refused {number} new"
+    other = add(eves, other_title, "draft", "pages")
+    answers, unheld = answered_while(Holder().take(top), lambda: [
+        call(eves, "POST", "/admin/pages", fields(new_title, parent=str(bottom))),
+        call(eves, "PUT", f"/admin/pages/{other}/edit", fields(other_title, parent=str(bottom))),
+        call(eves, "POST", "/admin/pages", fields(new_title, parent="999999999")),
+    ])
+    expect(scenario, "where the three refused requests were sent back to",
+           [location.rsplit("/admin/", 1)[-1] for _, location in answers],
+           ["pages/new", f"pages/{other}/edit", "pages/new"])
+    expect(scenario, "all three were answered while the top of the line was still held", unheld, True)
+    expect(scenario, "pages added under a parent that is none", sql(f"select count(*) from {TABLE} where title = '{new_title}'"), ["0"])
+    expect(scenario, "the other page's parent", row(other)[2], 0)
+    answer, waited = answered_after(Holder().take(top),
+                                    lambda: call(eves, "POST", "/admin/pages", fields(new_title, parent=str(chosen))))
+    expect(scenario, "the answer to an add under a page of the line", answer[0], 302)
+    expect(scenario, "it waited for the held row of the line", waited, True)
+    expect(scenario, "the new page's parent",
+           one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{new_title}'"), str(chosen))
+
+
+# Sixteen senders of refused adds, a dozen each, beside one editor's ten bulk actions.
+FLOOD, FLOOD_ADDS, FLOOD_ACTIONS = 16, 12, 10
+
+
+def refused_parents_beside_an_editors_changes(number):
+    """A flood of adds that name a parent which is none to choose, the page in the Trash at the bottom of
+    a line of ten, while an editor moves the nine pages above it to the Trash and restores them, ten
+    times. The refused adds hold nothing, so the editor's actions wait for none of them and the server
+    ends no transaction: its own count of deadlocks is what it was. (With the line held before the
+    parent was judged, in the order the walk went, a review counted 13 to 56 transactions ended in such
+    a flood, and an editor's action answered "Other changes ... were in the way".) Returns the slowest
+    of the editor's actions, in seconds."""
+    scenario = "refused parents beside an editor's changes"
+    eves = login("editor@example.test")
+    senders = [login("editor@example.test") for _ in range(FLOOD)]
+    line = a_line(eves, f"{RUN} flood {number}", 10)
+    bottom, above = line[9], line[:9]
+    call(eves, "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(bottom)]})
+    new_title = f"{RUN} flood {number} new"
+    before = deadlocks()
+    actions, refused = [], []
+
+    def one_of_them(which):
+        if which == FLOOD:
+            for turn in range(FLOOD_ACTIONS):
+                started = time.monotonic()
+                status, _ = call(eves, "POST", "/admin/pages/bulk",
+                                 {"action": ("trash", "restore")[turn % 2], "ids[]": [str(page) for page in above]})
+                actions.append((status, time.monotonic() - started))
+        else:
+            for _ in range(FLOOD_ADDS):
+                refused.append(call(senders[which], "POST", "/admin/pages", fields(new_title, parent=str(bottom)))[0])
+
+    at_once(FLOOD + 1, one_of_them)
+    ended = deadlocks() - before
+    expect(scenario, "the editor's answers that were not a redirect", [status for status, _ in actions if status != 302], [])
+    expect(scenario, "how many of the editor's actions were answered", len(actions), FLOOD_ACTIONS)
+    expect(scenario, "the refused adds that were not sent back to their form", [status for status in refused if status != 302], [])
+    expect(scenario, "how many refused adds were answered", len(refused), FLOOD * FLOOD_ADDS)
+    expect(scenario, "pages added under the page in the Trash", sql(f"select count(*) from {TABLE} where title = '{new_title}'"), ["0"])
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    # The last action restored them: each of the nine is a draft, where it was in the line.
+    expect(scenario, "the nine pages after the last action",
+           sql(f"select count(*) from {TABLE} where id in ({', '.join(str(page) for page in above)}) and status = 'draft'"), ["9"])
+    slowest = max((took for _, took in actions), default=0.0)
+    expect(scenario, f"none of the editor's actions waited long (the slowest took {slowest:.2f}s)", slowest < 5, True)
+    return slowest
+
+
+ADDS_AT_ONCE = 16
+
+
+def pages_added_under_one_deep_page_at_once(number):
+    """Sixteen pages added at the same moment under the ninth page of a line. Each add holds the line
+    above its parent by the keys, in the order of the keys, so all of them ask for the same rows in the
+    same order: they go one after another, every one is made, and the server ends no transaction. (Held
+    in the order a walk up the line read them, a review counted sixteen ended in such a moment.)"""
+    scenario = "pages added under one deep page at once"
+    eves = login("editor@example.test")
+    line = a_line(eves, f"{RUN} under {number}", 9)
+    title = f"{RUN} under {number} new"
+    before = deadlocks()
+    answers = at_once(ADDS_AT_ONCE, lambda which: call(eves, "POST", "/admin/pages", fields(f"{title} {which}", parent=str(line[8]))))
+    ended = deadlocks() - before
+    expect(scenario, "the answers", sorted(status for status, _ in answers), [302] * ADDS_AT_ONCE)
+    expect(scenario, "the pages under the ninth page",
+           sql(f"select count(*) from {TABLE} where title like '{title} %' and parent_id = {line[8]}"), [str(ADDS_AT_ONCE)])
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
 
 
 def a_change_the_database_ends_is_tried_again(number):
@@ -467,24 +690,26 @@ def a_change_the_database_ends_is_tried_again(number):
         slug = f"{RUN}-dl-{number}-{attempt}"
         holder_of_the_slug = add(eves, f"{RUN} dl {number} {attempt} a", "publish")
         entry = add(eves, f"{RUN} dl {number} {attempt} b")
-        # The slug first, then, a second later, the entry's row: by then the save holds that row.
-        wait = "select pg_sleep(1)" if POSTGRES else "do sleep(1)"
-        start = "begin" if POSTGRES else "start transaction"
-        other = (f"{start}; update {TABLE} set slug = '{slug}', public_slug = '{slug}' where id = {holder_of_the_slug}; "
-                 f"{wait}; select id from {TABLE} where id = {entry} for update; commit;")
-        ended = []
-
-        def the_other_session():
-            try:
-                sql(other)
-            except subprocess.CalledProcessError:
-                ended.append("the other session")
-
-        holder = threading.Thread(target=the_other_session)
-        holder.start()
-        time.sleep(HEAD_START)
-        answer = call(eves, "PUT", f"/admin/posts/{entry}/edit", fields(f"{RUN} dl {number} {attempt} b", "publish", slug=slug))
-        holder.join()
+        # The slug first. Then the save, which takes the entry's row and comes to wait for the slug;
+        # the server says when it does. Only then does the other session ask for the entry's row.
+        # The other session writes a few rows of its own first. MySQL and MariaDB end whichever of the
+        # two has done less, and with one row written by each it is a toss between them.
+        weight = planted(f"{RUN} dl {number} {attempt} w", 8, PEOPLE["editor@example.test"])
+        other = Holder()
+        other.run(f"update {TABLE} set menu_order = menu_order + 1 where id in ({', '.join(str(row) for row in weight)})")
+        other.run(f"update {TABLE} set slug = '{slug}', public_slug = '{slug}' where id = {holder_of_the_slug}")
+        box = {}
+        save = threading.Thread(target=lambda: box.update(answer=call(
+            eves, "PUT", f"/admin/posts/{entry}/edit", fields(f"{RUN} dl {number} {attempt} b", "publish", slug=slug))))
+        save.start()
+        once_one_waits()
+        other.run(f"select id from {TABLE} where id = {entry} for update")
+        ended = other.failed
+        if not ended:
+            other.run("commit")
+        other.close()
+        save.join()
+        answer = box["answer"]
         if ended:
             # The database chose the other session this time, and the save was never ended.
             continue
@@ -633,23 +858,15 @@ def nobody_holds_a_row_by_ticking_it(number):
     eves, cys = login("editor@example.test"), login("contributor@example.test")
     hidden = add(eves, f"{RUN} hidden {number}")
     own = add(cys, f"{RUN} mine {number}")
-    # Held for longer than three requests take on any machine.
-    holder = threading.Thread(target=sql, args=(holding(hidden, "select 1", 6),))
-    holder.start()
-    time.sleep(HEAD_START)
-    started = time.monotonic()
-    answers = [
+    many = planted(f"{RUN} many {number}", 40, CY)
+    answers, still_held = answered_while(Holder().take(hidden), lambda: [
         call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(hidden), str(own)]}),
         call(cys, "PUT", f"/admin/posts/{hidden}/edit", fields("Taken")),
         call(cys, "POST", "/admin/posts/bulk", {"action": "delete", "ids[]": [str(hidden)]}),
-    ]
-    many = planted(f"{RUN} many {number}", 40, CY)
-    answers.append(call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry) for entry in many]}))
-    waited = time.monotonic() - started
-    still_held = holder.is_alive()
-    holder.join()
+        call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry) for entry in many]}),
+    ])
     expect(scenario, "the answers", [status for status, _ in answers], [302, 404, 302, 302])
-    expect(scenario, f"all four were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    expect(scenario, "all four were answered while the row was still held", still_held, True)
     in_the_trash = sql(f"select count(*) from {TABLE} where title like '{RUN} many {number} %' and status = 'trash'")
     expect(scenario, "the contributor's forty posts, moved to the Trash", in_the_trash, ["40"])
     expect(scenario, "the contributor's own post", row(own), (f"{RUN} mine {number}", "trash", 0))
@@ -775,6 +992,9 @@ SCENARIOS = [
     many_adds_of_one_title,
     pages_moved_under_each_other,
     a_move_waits_for_the_line_above_its_parent_and_for_no_other_page,
+    a_parent_that_is_refused_holds_nothing,
+    refused_parents_beside_an_editors_changes,
+    pages_added_under_one_deep_page_at_once,
     a_change_the_database_ends_is_tried_again,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,
