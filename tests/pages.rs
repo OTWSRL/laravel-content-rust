@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
+
 use common::*;
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
@@ -726,6 +728,102 @@ async fn a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown(app: 
     // The editor, who is shown the page, reads its title among the choices as ever.
     set_parent(own.id, Some(secret.id)).await?;
     assert!(options(&page(&app, &eves, &edit).await, "parent").contains(&"Eve's secret plan".to_owned()));
+
+    Ok(())
+}
+
+/// Plants `count` draft pages of `author` under `parent`, a few hundred rows to a statement.
+async fn children_under(parent: i64, author: &Account, title: &str, count: usize) -> laravel::Result<()> {
+    let at = moment("2026-12-01T00:00:00Z");
+    let numbers: Vec<usize> = (0..count).collect();
+    for some in numbers.chunks(500) {
+        let rows: Vec<_> = some
+            .iter()
+            .map(|number| {
+                values! {
+                    "type": "page",
+                    title: format!("{title} {number}"),
+                    slug: format!("child-{number}"),
+                    body: "",
+                    excerpt: "",
+                    status: "draft",
+                    author_id: author.id,
+                    parent_id: parent,
+                    menu_order: 0,
+                    published_at: at,
+                    month: 202_612,
+                    created_at: at,
+                    updated_at: at,
+                }
+            })
+            .collect();
+        db::table(TABLE).insert(rows).await?;
+    }
+
+    Ok(())
+}
+
+/// What a review showed: a page with more child pages than the database takes values in one
+/// statement could never be deleted, because the deletion named every child by its key, and
+/// anyone who may add pages could put that many under a page of someone else's. The children
+/// are named by what they are, the pages under the deleted one: no statement of a deletion
+/// grows with their number.
+#[laravel::test(app = create)]
+async fn a_page_is_deleted_however_many_child_pages_it_has(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    role_with("page_writer", &["access_admin", "edit_pages"]).await?;
+    let kit = account_as("Kit", "page_writer").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    // SQLite takes 32,766 values in a statement, and the three servers 65,535.
+    let many = if driver() == "sqlite" { 33_000 } else { 70_000 };
+    // Each statement as it was sent, and how many values were sent with it.
+    let statements = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let seen = Arc::clone(&statements);
+    db::listen(move |query| {
+        seen.lock()
+            .unwrap()
+            .push((query.sql.to_lowercase(), query.bindings.len()));
+    });
+    let sent = || std::mem::take(&mut *statements.lock().unwrap());
+
+    let mut asked = Vec::new();
+    for children in [2, many] {
+        let top = plant(Kind::Page, &eve, &format!("Top {children}"), Status::Publish, at).await?;
+        let middle = plant(Kind::Page, &eve, &format!("Middle {children}"), Status::Publish, at).await?;
+        set_parent(middle.id, Some(top.id)).await?;
+        // Someone who may only add pages puts theirs under the editor's.
+        children_under(middle.id, &kit, &format!("Under {children}"), children).await?;
+        let under = async |parent: i64| {
+            Entry::query()
+                .filter(Entry::parent_id.eq(parent) & Entry::title.starts_with(format!("Under {children} ")))
+                .count()
+                .await
+        };
+        assert_eq!(under(middle.id).await?, u64::try_from(children).unwrap());
+
+        bulk(&app, &eves, "pages", "trash", &[middle.id])
+            .await
+            .assert_redirect();
+        sent();
+        let answered = bulk(&app, &eves, "pages", "delete", &[middle.id]).await;
+        answered.assert_redirect();
+        asked.push(sent());
+        assert_eq!(
+            notice(&app, &answered, "/admin/pages").await["message"],
+            "1 page permanently deleted.",
+            "{children} children"
+        );
+        assert!(stored(middle.id).await?.is_none(), "{children} children");
+        // Every child went to the deleted page's own parent, and none is left behind.
+        assert_eq!(under(top.id).await?, u64::try_from(children).unwrap());
+        assert_eq!(under(middle.id).await?, 0);
+    }
+    // The deletion of the page with two children and of the page with tens of thousands sent the
+    // same statements, to the letter: nothing in them is written once for each child.
+    assert_eq!(asked[0], asked[1]);
+    let most = asked[1].iter().map(|(_, values)| *values).max().unwrap_or_default();
+    assert!(most < 100, "one statement was sent {most} values");
 
     Ok(())
 }

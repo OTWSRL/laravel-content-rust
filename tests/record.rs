@@ -216,8 +216,9 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         }
     }
 
-    // A deleted page's line says how many child pages went to its parent, and the line after it
-    // names them: whose pages were moved is in the log, by their keys.
+    // Deleted pages give their child pages to their own parent, and a line says so: which deleted
+    // pages they were under, where they went and how many they were. They are counted and not
+    // named by their keys, because a page may have any number of them.
     let at = moment("2026-12-01T00:00:00Z");
     let mut pages = Vec::new();
     for title in ["Parent", "First child", "Second child", "No children"] {
@@ -229,35 +230,39 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     }
     bulk(&app, &eves, "pages", "trash", &[pages[0].id, pages[3].id]).await;
     let said = logged();
-    assert!(said.iter().all(|line| line.contains("children=0")), "{said:?}");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().all(|line| !line.contains("child")), "{said:?}");
     bulk(&app, &eves, "pages", "delete", &[pages[0].id, pages[3].id])
         .await
         .assert_redirect();
     let said = logged();
     assert_eq!(said.len(), 3, "{said:?}");
-    for (page, children) in [(&pages[0], 2), (&pages[3], 0)] {
+    for page in [&pages[0], &pages[3]] {
         let line = said
             .iter()
             .find(|line| line.contains(&format!("entry={} ", page.id)))
             .unwrap_or_else(|| panic!("no line for {} in {said:?}", page.title));
-        assert!(
-            line.contains("action=Delete") && line.contains(&format!("children={children} ")),
-            "{line}"
-        );
+        assert!(line.contains("action=Delete"), "{line}");
         assert!(line.contains("kind=\"page\""), "{line}");
     }
-    let named: Vec<&String> = said
+    let moved: Vec<&String> = said
         .iter()
-        .filter(|line| line.contains("child pages were given its parent"))
+        .filter(|line| line.contains("child pages of deleted pages were given those pages' parent"))
         .collect();
-    assert_eq!(named.len(), 1, "{said:?}");
+    assert_eq!(moved.len(), 1, "{said:?}");
     for part in [
         format!("actor={} ", eve.id),
-        format!("entry={} ", pages[0].id),
+        "kind=\"page\" ".to_owned(),
+        // The page that had children, and not the one that had none.
+        format!("from={} ", pages[0].id),
         "parent=none ".to_owned(),
-        format!("children={},{} ", pages[1].id, pages[2].id),
+        "children=2 ".to_owned(),
     ] {
-        assert!(format!("{} ", named[0]).contains(&part), "{part} in {}", named[0]);
+        assert!(format!("{} ", moved[0]).contains(&part), "{part} in {}", moved[0]);
+    }
+    // And the line says what was done: both children are top pages now.
+    for child in &pages[1..3] {
+        assert_eq!(stored(child.id).await?.unwrap().parent_id, None);
     }
 
     // What is refused, or changes nothing, leaves no line.

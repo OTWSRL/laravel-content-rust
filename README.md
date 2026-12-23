@@ -270,8 +270,11 @@ The Trash:
   are left as they are, and the message says how many.
 - Moving a published entry to the Trash frees its address at once, as in WordPress: another entry may be published
   under its slug, and the restored draft is given a number if it is published again.
-- A page deleted for good gives its child pages to its own parent, as in WordPress, whoever those pages belong to.
-  The log line of the deletion says how many there were, and the lines after it name every one by its key.
+- A page deleted for good gives its child pages to its own parent, as in WordPress, whoever those pages belong to
+  and however many there are: the statement that moves them names the page they are under and not their keys, so
+  it is no longer for a page with tens of thousands of children than for one with two
+  (`a_page_is_deleted_however_many_child_pages_it_has` deletes one with 33,000 on SQLite and with 70,000 on each
+  server; before, such a page could not be deleted at all). The log says how many there were and where they went.
 
 A form opened before someone else's change saves nothing: the person is told, and gets the form again as the entry
 is now. The check is made again inside the save's transaction, where nothing can slip in between. As the admin's
@@ -495,9 +498,10 @@ bulk action the list's capability.
 ## What is logged
 
 Adding, saving, trashing, restoring and deleting an entry each leave a line through `tracing`, at `info`, with the
-actor's id, the entry's id, the kind and the status or action, and nothing that was typed. A deleted page's line
-also says how many child pages went to its parent, and lines after it name each of them by its key, with the page
-they went to, a hundred keys to a line. A change runs to its end and leaves its line whatever becomes of the
+actor's id, the entry's id, the kind and the status or action, and nothing that was typed. When deleted pages had
+child pages, one more line for each page that took some says which deleted pages they were under, which page they
+went to and how many they were. They are counted and not named, since a page may have any number of them: each is
+found afterwards under its new parent, with the time of the deletion as its `updated_at`. A change runs to its end and leaves its line whatever becomes of the
 request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
 that is refused leaves no line (`tests/record.rs`).
 
@@ -517,8 +521,9 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 ### What a change holds
 
-A change holds the rows of the entries it changes: the entry a form saves; the ticked entries that are the
-person's to act on; and, when pages are deleted, the child pages that were under them when the action began.
+A change holds the rows of the entries it changes: the entry a form saves, and the ticked entries that are the
+person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds each
+child as it writes it.
 
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
   held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
@@ -539,10 +544,25 @@ person's to act on; and, when pages are deleted, the child pages that were under
   both, none on any of the three. That load is a round of `tests/concurrency.py`, which reads the server's own
   count of deadlocks, and `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads the
   order and the way from the statements sent, on each database.
+- **One statement names its rows by what they are, and not by their keys:** the one that gives a deleted page's
+  child pages to its parent. A page may have more children than a statement takes values (32,766 on SQLite, 65,535
+  on the three servers), and while that statement named each child, whoever may add pages could make a page of
+  someone else's impossible to delete. Now it names the page they are under. On PostgreSQL it asks for them in the
+  order of their keys; on MySQL and MariaDB it is told to go by the index on the parent, and so passes the pages
+  under the deleted ones and no others. What it can't do is hold the children before the page above them is held.
+  So a deletion and another change over those children can each hold a row the other asks for next, and the
+  database then ends one of the two, which is run again (the next point). Measured on a debug build, with
+  `a_page_deleted_while_its_child_pages_are_changed` of `tests/concurrency.py` (a page with two hundred child pages
+  deleted while five other people trash, restore and save those children, forty times on each server): the server
+  ended 42 transactions on PostgreSQL, 35 on MySQL and 38 on MariaDB, each was run again, and none of the 1,000
+  requests on each server was answered with an error; every child stood under the deleted page's parent.
 - **A change the database ends is run again**, up to three times, from the start, reading again everything that
-  decides it. That is a second line, and no round above needs it. What is left for it is what a unique index does
-  on MySQL and MariaDB when several changes publish under one slug in the same moment and one of them is taken
-  back. A change the database goes on ending is answered with an error and has changed nothing.
+  decides it. That is a second line: bulk actions over the same entries, in the order of their keys, never need
+  it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes publish under one
+  slug in the same moment and one of them is taken back. The other is a deletion of pages while their child pages
+  are being changed, as said above. A change the database goes on ending is answered with an error and has changed
+  nothing (`a_change_the_database_ends_is_run_again_up_to_three_times` hands a change SQLite's own refusal once,
+  twice, three and four times).
 
 Left as it is: a page put under a page that is deleted in the same moment keeps that parent, and is read from
 then on as a top page.

@@ -205,12 +205,20 @@ const ATTEMPTS: u32 = 3;
 /// Runs a change in a transaction of its own, and runs it again from the start when the
 /// database ends it to break a deadlock.
 ///
-/// This is the second line, and nothing leans on it. A change asks for the rows it holds in the
-/// order of their keys, so two changes over the same entries never each wait for a row the
-/// other has. What is left is what the database's own index does when several changes publish
-/// under one slug in the same moment, on MySQL and MariaDB. The database then ends one of them,
-/// having undone it whole. Tried again, it reads everything that decides it again: the entry,
-/// who is asking, the slugs that are taken.
+/// This is the second line. A change asks for the rows it holds in the order of their keys, so
+/// two changes over the same entries never each wait for a row the other has. Two things are
+/// left for it:
+///
+/// - what the database's own index does when several changes publish under one slug in the same
+///   moment, on MySQL and MariaDB;
+/// - a deletion of pages that have child pages. It holds the pages it deletes, and then each
+///   child as it writes it, named by the page it is under: a page may have more children than a
+///   statement takes keys, so they can't be held beforehand with the pages. Another change that
+///   holds one of those children and asks next for a row the deletion has waits for the
+///   deletion, and the deletion for it.
+///
+/// The database then ends one of them, having undone it whole. Tried again, it reads everything
+/// that decides it again: the entry, who is asking, the slugs that are taken.
 pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,

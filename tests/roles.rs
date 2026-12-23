@@ -952,8 +952,10 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
         assert_eq!(stored(*id).await?.unwrap().status, Status::Draft);
     }
 
-    // Every statement that holds rows names their order: a save's, a bulk action's, and a
-    // deletion of pages with the children it will move, which it holds with the pages.
+    // Every statement that holds rows names their order: a save's and a bulk action's. A
+    // deletion of pages holds the pages it deletes. Their child pages are not held with them,
+    // because a page may have more of them than a statement takes keys: the statement that
+    // gives them their new parent names them by the page they are under.
     let parent = plant(Kind::Page, eve, "Parent", Status::Draft, at).await?;
     let mut child = plant(Kind::Page, eve, "Child", Status::Draft, at).await?;
     laravel::model::update!(child { parent_id: parent.id }).await?;
@@ -982,11 +984,38 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
         .filter(|sql| reads_the_ticked(sql) || sql.contains(" body"))
         .collect();
     assert_eq!(ordered.len(), 5, "a save and four bulk actions each hold once");
-    // The deletion holds the page and its child: two rows, where the Trash held one.
-    assert_eq!((named(ordered[3]), named(ordered[4])), (1, 2));
+    // The deletion holds the page, as the move to the Trash did.
+    assert_eq!((named(ordered[3]), named(ordered[4])), (1, 1));
+    // One statement gives the child its new parent. It names the deleted page and no child.
+    let handed_on: Vec<&String> = all
+        .iter()
+        .filter(|sql| sql.starts_with("update") && asked(sql).contains("parent_id in ("))
+        .collect();
+    assert_eq!(handed_on.len(), 1, "{all:?}");
+    let handed_on = handed_on[0];
+    match driver().as_str() {
+        // PostgreSQL holds rows in the order a read returns them: the children are asked for in
+        // the order of their keys, by what they are under, and written as they are held.
+        "postgres" => assert!(
+            handed_on.contains(
+                "where id in (select id from content_entries where type = $3 and parent_id in ($4) \
+                 and id not in ($5) order by id for update)"
+            ),
+            "{handed_on}"
+        ),
+        // MySQL and MariaDB hold every row a statement passes: told to go by the index on the
+        // parent, it passes the pages under the deleted one and no others.
+        "mysql" | "mariadb" => assert!(
+            handed_on.contains("force index (content_entries_parent_id_index)")
+                && handed_on.contains("parent_id in (?) and id not in (?)"),
+            "{handed_on}"
+        ),
+        _ => assert!(asked(handed_on).contains("parent_id in (?)"), "{handed_on}"),
+    }
     if on_a_server {
         let holding: Vec<&String> = all.iter().filter(|sql| holds(sql)).collect();
-        assert_eq!(holding.len(), 5);
+        // The five reads that hold, and on PostgreSQL the children's statement.
+        assert_eq!(holding.len(), if driver() == "postgres" { 6 } else { 5 });
         for sql in holding {
             let (order, update) = (sql.find("order by"), sql.find("for update"));
             assert!(order.is_some() && order < update, "{}", asked(sql));
@@ -1000,14 +1029,14 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
         let by_many_keys: Vec<&String> = all
             .iter()
             .filter(|sql| holds(sql) || !sql.starts_with("select"))
-            .filter(|sql| asked(sql).contains("id in ("))
+            // By their own keys: the children's statement names the page they are under.
+            .filter(|sql| asked(sql).replace("parent_id in (", "").contains("id in ("))
             .collect();
         // The four bulk actions' holds (a save's names one key, and is found by it alone), two
-        // moves to the Trash (posts, a page), a restore, a child given its parent's parent, and a
-        // page deleted.
+        // moves to the Trash (posts, a page), a restore, and a page deleted.
         assert_eq!(
             by_many_keys.len(),
-            9,
+            8,
             "{:?}",
             by_many_keys.iter().map(|sql| asked(sql)).collect::<Vec<_>>()
         );
@@ -1135,6 +1164,74 @@ async fn whoever_may_trash_an_entry_may_restore_it(app: Application) -> laravel:
     let answer = bulk(&app, &cys, "posts", "restore", &[public.id]).await;
     assert_eq!(notice(&app, &answer, "/admin/posts").await["kind"], "error");
     assert_eq!(stored(public.id).await?.unwrap().status, Status::Trash);
+
+    Ok(())
+}
+
+/// A bulk action looks twice at each ticked entry: before it holds anything, to hold only what
+/// is the person's to act on, and again once the rows are held. Between the two an entry can
+/// stop being one the person is shown: its author takes it back to a draft, or schedules it.
+/// The second look asks that again, and leaves alone what the person is no longer shown.
+///
+/// Here the clock stands in for the author. Someone who deletes other people's posts without
+/// editing them is shown the ones that are public, and a published post whose date has not
+/// come is not public. The clock is put back, to before the post's date, at the moment the
+/// action asks for the rows it holds: after its first look, and before its second.
+#[laravel::test(app = create)]
+async fn the_look_behind_the_rows_asks_again_whether_the_person_is_shown_the_entry(
+    app: Application,
+) -> laravel::Result<()> {
+    let published_at = moment("2026-12-22T10:00:00Z");
+    let (before, after) = (moment("2026-12-22T09:00:00Z"), moment("2026-12-22T11:00:00Z"));
+    app.travel_to(after);
+    let eve = account_as("Eve", "editor").await?;
+    role_with(
+        "remover",
+        &[
+            "access_admin",
+            "edit_posts",
+            "delete_posts",
+            "delete_others_posts",
+            "delete_published_posts",
+        ],
+    )
+    .await?;
+    account_as("Rem", "remover").await?;
+    let rems = enter(&app, "Rem").await;
+    let steady = plant(Kind::Post, &eve, "Stays public", Status::Publish, published_at).await?;
+    let taken_back = plant(Kind::Post, &eve, "Taken back", Status::Publish, published_at).await?;
+
+    // With the clock left alone the post is public at both looks, and Rem moves it to the Trash.
+    bulk(&app, &rems, "posts", "trash", &[steady.id])
+        .await
+        .assert_redirect();
+    assert_eq!(stored(steady.id).await?.unwrap().status, Status::Trash);
+
+    // The clock goes back when the action asks for the rows it holds.
+    let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (clock, once) = (app.clone(), std::sync::Arc::clone(&armed));
+    laravel::db::listen(move |query| {
+        let sql = query.sql.to_lowercase().replace(['`', '"'], "");
+        if reads_the_ticked(&sql)
+            && sql.contains("order by content_entries.id asc")
+            && once.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            clock.travel_to(before);
+        }
+    });
+    let answered = bulk(&app, &rems, "posts", "trash", &[taken_back.id]).await;
+    answered.assert_redirect();
+    assert!(
+        !armed.load(std::sync::atomic::Ordering::SeqCst),
+        "the clock went back while the action was under way"
+    );
+    // It is not theirs to see any more, so it is left as it is, and they are told nothing was moved.
+    assert_eq!(stored(taken_back.id).await?.unwrap().status, Status::Publish);
+    app.travel_to(after);
+    assert_eq!(
+        notice(&app, &answered, "/admin/posts").await["message"],
+        "No posts were moved to the Trash."
+    );
 
     Ok(())
 }

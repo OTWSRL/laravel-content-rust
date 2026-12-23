@@ -439,12 +439,12 @@ def a_change_the_database_ends_is_tried_again(number):
     wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
 
 
-def planted(title, count, author):
+def planted(title, count, author, kind="post"):
     """`count` drafts by `author`, titled `title` and a number, written straight into the table: two
     hundred adds through the admin would take the round's time. Returns their ids."""
     now = "now() at time zone 'utc'" if POSTGRES else "utc_timestamp(6)"
     month = time.strftime("%Y%m", time.gmtime())
-    rows = ", ".join(f"('post', '{title} {place}', '{title.replace(' ', '-')}-{place}', '', '', 'draft', {author}, 0, "
+    rows = ", ".join(f"('{kind}', '{title} {place}', '{title.replace(' ', '-')}-{place}', '', '', 'draft', {author}, 0, "
                      f"{now}, {month}, {now}, {now})" for place in range(count))
     sql(f"insert into {TABLE} (type, title, slug, body, excerpt, status, author_id, menu_order, published_at, "
         f"month, created_at, updated_at) values {rows}")
@@ -493,6 +493,74 @@ def bulk_actions_over_the_same_entries_at_once(number):
                "and status not in ('draft', 'trash')")
     expect(scenario, "entries left as neither a draft nor in the Trash", left, ["0"])
     return slowest
+
+
+# A page with two hundred child pages, and six people at it and at them in the same moment.
+KIN, KIN_PEOPLE, KIN_TICKED = 200, 6, 60
+
+
+def a_page_deleted_while_its_child_pages_are_changed(number):
+    """A page in the Trash with two hundred child pages is deleted for good while other people move its
+    children to the Trash, restore them and save them, and one ticks the page itself beside children whose
+    keys are smaller than its own.
+
+    A deletion names the children by the page they are under, because a page may have more of them than a
+    statement takes keys, and holds each as it writes it. So it and another change can each hold a row the
+    other asks for next, which the order of the keys rules out everywhere else. The database then ends one
+    of the two, and that one is run again: every request here is answered, none with an error, the page is
+    gone, and each of its children stands under the page's own parent. Returns how many transactions the
+    server ended to break a deadlock."""
+    scenario = "a page deleted while its child pages are changed"
+    editor = PEOPLE["editor@example.test"]
+    people = [login("editor@example.test") for _ in range(KIN_PEOPLE)]
+    children = planted(f"{RUN} kin {number}", KIN, editor, kind="page")
+    # Added after the children, so their keys are smaller than the page's.
+    top = add(people[0], f"{RUN} kin top {number}", screen="pages")
+    doomed = add(people[0], f"{RUN} kin doomed {number}", screen="pages")
+    sql(f"update {TABLE} set parent_id = {top} where id = {doomed}")
+    sql(f"update {TABLE} set parent_id = {doomed} where title like '{RUN} kin {number} %' and type = 'page'")
+    binned, _ = call(people[0], "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(doomed)]})
+    expect(scenario, "the page's move to the Trash", binned, 302)
+    before = deadlocks()
+    answers = []
+
+    def tick(session, action, ticked):
+        status, _ = call(session, "POST", "/admin/pages/bulk", {"action": action, "ids[]": [str(entry) for entry in ticked]})
+        answers.append((f"{action} of {len(ticked)}", status))
+
+    def one_person(which):
+        chance = random.Random(7000 * number + which)
+        if which == 0:
+            tick(people[which], "delete", [doomed])
+        elif which == 1:
+            # The page itself, ticked beside children with smaller keys: held after them. It is in the
+            # Trash already, so the action leaves it as it is, and holds its row all the same.
+            for _ in range(2):
+                tick(people[which], "trash", chance.sample(children, KIN_TICKED) + [doomed])
+        elif which < 4:
+            for action in ("trash", "restore", "trash"):
+                tick(people[which], action, chance.sample(children, KIN_TICKED))
+        else:
+            for child in chance.sample(children, 8):
+                # The parent is sent as the form shows it, so the save leaves the page where it is.
+                status, _ = call(people[which], "PUT", f"/admin/pages/{child}/edit",
+                                 fields(f"{RUN} kin {number} saved {child}", parent=str(doomed)))
+                answers.append(("save", status))
+
+    at_once(KIN_PEOPLE, one_person)
+    ended = deadlocks() - before
+    # A bulk action is answered with a redirect; a save of a page that went to the Trash meanwhile finds
+    # no edit screen.
+    odd = [(what, status) for what, status in answers if status != 302 and (what != "save" or status != 404)]
+    expect(scenario, "the answers that were an error", odd, [])
+    expect(scenario, "how many requests were answered", len(answers), 1 + 2 + 2 * 3 + 2 * 8)
+    expect(scenario, "the deleted page", row(doomed), None)
+    kin = f"title like '{RUN} kin {number} %' and type = 'page'"
+    expect(scenario, "child pages left under the deleted page",
+           one(f"select count(*) from {TABLE} where {kin} and parent_id = {doomed}"), "0")
+    expect(scenario, "child pages under the deleted page's own parent",
+           one(f"select count(*) from {TABLE} where {kin} and parent_id = {top}"), str(KIN))
+    return ended
 
 
 def nobody_holds_a_row_by_ticking_it(number):
@@ -643,6 +711,7 @@ def a_client_that_hangs_up_inside_the_commit(number):
 
 SCENARIOS = [
     bulk_actions_over_the_same_entries_at_once,
+    a_page_deleted_while_its_child_pages_are_changed,
     nobody_holds_a_row_by_ticking_it,
     published_while_a_save_waits,
     changed_while_a_form_was_open,
@@ -671,6 +740,8 @@ slowest_bulk = max(told["bulk_actions_over_the_same_entries_at_once"], default=0
 looped = sum(told["two_pages_each_under_the_other"])
 cut_and_made = sum(told["a_client_that_hangs_up"])
 cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
+ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
+kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")
@@ -679,7 +750,8 @@ bulk_rounds = len(told["bulk_actions_over_the_same_entries_at_once"])
 print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rounds * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
       f"entries, the slowest answered in {slowest_bulk:.2f}s; {looped} rounds in which two moves at once left "
       f"a loop, which every screen then opened on; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
-      f"{cut_in_commit} of those cut inside a commit"
+      f"{cut_in_commit} of those cut inside a commit; {kin_rounds} pages with {KIN} child pages deleted while "
+      f"their children were changed, the server ending {ended_for_kin} transactions that were then run again"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
     print(f"{len(wrong)} wrong:")
