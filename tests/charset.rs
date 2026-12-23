@@ -220,6 +220,51 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         "a backslash that is no escape, on a table of a chosen collation: {asked:?}"
     );
     assert_eq!(shape().await?, chosen);
+    // A table of a chosen collation in which ONE column is in another character set: the
+    // column is converted, and every text column has the collation the table's owner chose.
+    // Converted with no collation named, the whole table took the server's own, and its unique
+    // index on the public slug began to fold capitals and accents (the fifth review).
+    Entry::query().delete().await?;
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} modify excerpt text character set latin1 not null"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    assert_eq!(character_sets(&shape().await?), ["latin1", "utf8mb4"]);
+    let changed = converted(&statements).await?;
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    let now = shape().await?;
+    assert_eq!(character_sets(&now), ["utf8mb4"], "{now:?}");
+    assert!(now[0].starts_with("table utf8mb4_bin"), "{now:?}");
+    let collations: Vec<&str> = now[1..]
+        .iter()
+        .filter_map(|line| line.rsplit(' ').next())
+        .filter(|collation| *collation != "-")
+        .collect();
+    assert!(
+        collations.iter().all(|collation| *collation == "utf8mb4_bin"),
+        "every text column keeps the collation the table's owner chose: {now:?}"
+    );
+    assert!(
+        converted(&statements).await?.is_empty(),
+        "and a second run changes nothing"
+    );
+    // Back to the collation the rest of this test starts from.
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} convert to character set utf8mb4"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
     Entry::query().delete().await?;
 
     for (set, rows, holds) in [

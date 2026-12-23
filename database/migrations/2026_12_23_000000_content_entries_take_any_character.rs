@@ -10,8 +10,16 @@
 //! whatever the table says.
 //!
 //! The conversion keeps every row as it reads: each character set these two servers have maps
-//! into `utf8mb4`. The columns take the collation the server gives `utf8mb4`. It rewrites the
-//! table, so on a large one it takes as long as a copy of it takes.
+//! into `utf8mb4`. It rewrites the table, so on a large one it takes as long as a copy of it
+//! takes.
+//!
+//! Which collation the columns take is the table's own to say. A table that is in `utf8mb4`
+//! itself, with one of its columns in another character set, keeps the collation its owner gave
+//! it: its text columns are converted to that one. (Converted with no collation named, every
+//! column of such a table took the server's own, and a table its owner had made `utf8mb4_bin`
+//! came out with a unique index on the public slug that folds capitals and accents; the fifth
+//! review.) A table in another character set has no collation of `utf8mb4` to keep, and its
+//! columns take the one the server gives `utf8mb4`.
 //!
 //! A table whose rows are in InnoDB's COMPACT or REDUNDANT format is given DYNAMIC rows in the
 //! same statement. In those two formats an index may hold 767 bytes of a column, the unique
@@ -19,7 +27,7 @@
 //! on every run of `migrate`, which then ran nothing that came after it (the fourth review).
 //! DYNAMIC is what both servers give a new table unless they are told otherwise.
 
-use laravel::db::{Driver, Transaction};
+use laravel::db::{AssertSqlSafe, Driver, Transaction};
 
 /// How many of the table's text columns, and the table's own default, are in another character
 /// set than `utf8mb4`. The table is looked for in the database the connection is on.
@@ -42,6 +50,23 @@ const SHORT_ROWS: &str = "select count(*) from information_schema.tables \
      where table_schema = database() and table_name = 'content_entries' \
      and lower(row_format) in ('compact', 'redundant')";
 
+/// The table's own collation.
+const TABLE_COLLATION: &str = "select table_collation from information_schema.tables \
+     where table_schema = database() and table_name = 'content_entries'";
+
+/// `collation` when it is a collation of `utf8mb4` by its name, written as the servers write
+/// their collations' names: small letters, digits and underscores, sixty-four at most. It is
+/// read from the server's own catalogue and goes into a statement as a name, which no statement
+/// takes as a value: so it is held to that alphabet first.
+fn of_utf8mb4(collation: &str) -> Option<&str> {
+    let plain = collation.len() <= 64
+        && collation
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+
+    (plain && collation.starts_with("utf8mb4_")).then_some(collation)
+}
+
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !matches!(tx.driver(), Driver::MySql | Driver::MariaDb) {
         return Ok(());
@@ -52,12 +77,55 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     }
 
     let short: Option<i64> = tx.query(SHORT_ROWS).scalar().await?;
-    let conversion = if short.unwrap_or_default() == 0 {
-        "alter table content_entries convert to character set utf8mb4"
+    let rows = if short.unwrap_or_default() == 0 {
+        ""
     } else {
-        "alter table content_entries row_format = dynamic, convert to character set utf8mb4"
+        "row_format = dynamic, "
     };
-    tx.query(conversion).statement().await?;
+    let own: Option<String> = tx.query(TABLE_COLLATION).scalar().await?;
+    let collation = match own.as_deref().and_then(of_utf8mb4) {
+        Some(own) => format!(" collate {own}"),
+        None => String::new(),
+    };
+    // Two fixed texts and a collation's name held to its alphabet: nothing anyone typed.
+    tx.query(AssertSqlSafe(format!(
+        "alter table content_entries {rows}convert to character set utf8mb4{collation}"
+    )))
+    .statement()
+    .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::of_utf8mb4;
+
+    #[test]
+    fn only_a_collation_of_utf8mb4_by_its_plain_name_is_named_in_the_statement() {
+        for own in [
+            "utf8mb4_bin",
+            "utf8mb4_0900_ai_ci",
+            "utf8mb4_uca1400_ai_ci",
+            "utf8mb4_general_ci",
+        ] {
+            assert_eq!(of_utf8mb4(own), Some(own));
+        }
+        let long = format!("utf8mb4_{}", "a".repeat(60));
+        for other in [
+            "latin1_swedish_ci",
+            "utf8mb3_bin",
+            "utf8_general_ci",
+            "utf8mb4",
+            "",
+            "utf8mb4_bin, engine = memory",
+            "utf8mb4_bin;",
+            "utf8mb4_BIN",
+            "utf8mb4_bin ",
+            "utf8mb4_`x`",
+            long.as_str(),
+        ] {
+            assert_eq!(of_utf8mb4(other), None, "{other:?}");
+        }
+    }
 }
