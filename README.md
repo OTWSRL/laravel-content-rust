@@ -591,8 +591,8 @@ Nothing is cached or kept between requests.
 With a `before` callback on Spatie's registrar, or wildcard permissions, the admin asks Spatie about each
 capability by itself (see "What a request costs" in its README), once in a request. A list and a form then ask
 about the four capabilities for editing, and a bulk action about the three for deleting and one for editing. A
-change asks again inside its transaction, of the account as it is then: the same ones, `access_admin`, and for a
-bulk action the list's capability.
+change asks again inside its transaction, of the account as it is then: the same ones, `access_admin`, for a
+bulk action the list's capability, and for an add or a save whose body came through on it, `unfiltered_html`.
 
 ## What is logged
 
