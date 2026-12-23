@@ -6,7 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser, IntegerKey};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -99,33 +99,77 @@ impl fmt::Debug for Kept {
     }
 }
 
-/// The account a request was let in as: who it is, what it held then, and the password it had.
+/// How the admin handed a request's body on. It filters a formatted text, or passes it on, by
+/// what was true when the request arrived, and hands over a finished body: there is nothing
+/// left to filter inside a change. So a change asks again whether what let the body through
+/// still holds ([`Entered::body_stands`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// The filter wrote it. Nothing to ask again.
+    Filtered,
+    /// As the person wrote it, because the account then held `unfiltered_html`.
+    AsWritten,
+    /// As the entry held it then, for someone whose own text is filtered: a text sent back
+    /// exactly as it is stored is passed on unfiltered.
+    AsStored,
+}
+
+/// The account a request was let in as: who it is, what it held then, the password it had, and
+/// how its body came through.
 #[derive(Debug, Clone)]
 pub(crate) struct Entered {
     actor: Actor,
     password: Kept,
-    /// Whether the admin let the request's formatted text through as it was written, because
-    /// the account then held `unfiltered_html`: what [`Access::writes_any_html`] answered when
-    /// the request arrived.
-    wrote_any_html: bool,
+    body: Body,
 }
 
-/// The account behind this request, as it was when the request arrived.
-pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<Entered> {
+impl Entered {
+    /// Whether the body this request sent may be stored now, by the account as `now` reads it
+    /// and beside the body the entry holds (`held`; none at an add), with the entry's row held.
+    ///
+    /// Both ways a body comes through unfiltered are asked again here, in one place:
+    ///
+    /// - It came through as written, on `unfiltered_html`, and the account no longer holds
+    ///   that: the change is refused outright. The same person sending it again is filtered.
+    /// - It came through because it was the stored text, from someone whose own text is
+    ///   filtered, and the entry no longer holds that text: someone cleaned it while this save
+    ///   waited for the row. Stored now, the save would put back what was taken out, a script
+    ///   among it, by the hand of someone who may write none. The answer is `false`, and the
+    ///   save is refused as one whose form is out of date. (The first fix asked the first of
+    ///   these again and not this one, and a review put a cleaned script back in 13 to 17 of 20
+    ///   tries.)
+    pub(crate) async fn body_stands(&self, now: &Actor, sent: &str, held: Option<&str>) -> laravel::Result<bool> {
+        if self.body == Body::Filtered || now.access.writes_any_html().await? {
+            return Ok(true);
+        }
+        match self.body {
+            Body::AsWritten => laravel::abort!(403),
+            _ => Ok(held == Some(sent)),
+        }
+    }
+}
+
+/// The account behind this request, as it was when the request arrived. `body` is the key of
+/// the formatted text the request's form carries, and `None` for a request that carries none.
+pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>) -> laravel::Result<Entered> {
     let user: Option<U> = request.user().await?;
     let Some(user) = user else {
         laravel::abort!(403);
     };
 
     let actor = Actor::of(request)?;
-    // The admin's own question, of the grants it read when the request arrived: the one it
-    // asked before it handed the body on, filtered or as it was written.
-    let wrote_any_html = actor.access.writes_any_html().await?;
+    // The admin's own two answers, of what it read when the request arrived: the one it asked
+    // before it handed the body on, and what it then did with a body it didn't filter.
+    let body = match body {
+        Some(_) if actor.access.writes_any_html().await? => Body::AsWritten,
+        Some(body) if kept_as_stored(request, body) => Body::AsStored,
+        _ => Body::Filtered,
+    };
 
     Ok(Entered {
         actor,
         password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
-        wrote_any_html,
+        body,
     })
 }
 
@@ -141,12 +185,6 @@ pub(crate) enum Door<'a> {
 }
 
 impl Door<'_> {
-    /// Whether a change that comes in by this door stores a body: an add and a save do. A bulk
-    /// action moves, restores and deletes entries, and writes no text of anyone's.
-    const fn stores_a_body(self) -> bool {
-        matches!(self, Self::Add | Self::Save)
-    }
-
     /// The capabilities that let a request of `kind` in by this door: the one for the admin
     /// itself, and the screen's own, as [`let_in`] names them for the admin to ask. A bulk
     /// action's controls sit on the list, so the admin asks the list's capability of it too.
@@ -180,9 +218,9 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// password. Such a change is refused.
 ///
 /// What is asked again is everything the request was asked on its way in by `door`: that the
-/// account may enter the admin, that it may use the screen, and, where the change stores a
-/// body, that it may still write any HTML if that is how the body came through. What the entry
-/// asks of its writer is the caller's to ask next, of the same reading.
+/// account may enter the admin, and that it may use the screen. What the entry asks of its
+/// writer is the caller's to ask next, of the same reading, and so is whether what let the body
+/// through unfiltered still holds ([`Entered::body_stands`]), for a change that stores one.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     let user = match key::<U>(entered.actor.id) {
         Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
@@ -200,15 +238,6 @@ pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<
             laravel::abort!(403);
         }
     }
-    // What let the body through unfiltered is a right like the others, and is read again like
-    // them. The admin filters a formatted text, or passes it on as written, by what the account
-    // held when the request arrived, and hands over a finished body: there is nothing left here
-    // to filter. So a body that came through on `unfiltered_html`, from an account that no
-    // longer holds it, is not stored. The same person sending it again is filtered.
-    if door.stores_a_body() && entered.wrote_any_html && !access.writes_any_html().await? {
-        laravel::abort!(403);
-    }
-
     Ok(Actor {
         id: entered.actor.id,
         access,
@@ -264,7 +293,12 @@ pub(crate) const IN_THE_WAY: &str =
 /// Whether `error` is the database ending a change to let another through: a deadlock it broke,
 /// a lock it gave up waiting for, a writer it found busy. These are the refusals the framework
 /// runs a change again for, read from the same fields of the database's own error
-/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself).
+/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself), and
+/// one it doesn't run again: PostgreSQL's own word for a lock it gave up waiting for
+/// (SQLSTATE `55P03`), which it says only where an operator set `lock_timeout`. MySQL's and
+/// MariaDB's word for the same thing was already here; PostgreSQL's was answered as an error
+/// of the site's (the fourth review). It is told and not tried again: the wait the operator
+/// allowed has been spent once already.
 ///
 /// After the last try such a refusal is still the database saying "not now", and the change was
 /// undone whole. It is told to the person as that, and not as an error of the site's.
@@ -280,7 +314,11 @@ pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
         server.kind,
         db::ErrorKind::Deadlock | db::ErrorKind::SerializationFailure | db::ErrorKind::Busy | db::ErrorKind::Locked
     ) || matches!(server.mysql_errno, Some(1020 | 1205 | 1213))
+        || server.code.as_deref() == Some(LOCK_NOT_AVAILABLE)
 }
+
+/// PostgreSQL's SQLSTATE for a lock that was not to be had in the time allowed.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.
 ///

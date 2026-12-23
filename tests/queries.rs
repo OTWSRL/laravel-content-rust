@@ -360,12 +360,19 @@ fn changes() -> [(&'static str, usize); 17] {
         ("save a post from a form that says what it showed", 9),
         // The slugs that are taken among what is published.
         ("publish a post that was a draft", 9),
-        // The line of pages above the parent asked for, held: one statement. A save is sent no
-        // choices for the picker, so the form's own reading of them is not made.
-        ("add a page under another", 6 + read_back),
-        // The line above the new parent, held, with the levels under the page: one statement,
-        // where the tree of pages used to be read twice.
-        ("move a page", 10),
+        // The line of pages above the parent asked for: read once with nothing held, to judge
+        // whether the parent is the person's to choose and has room, and then held by its keys
+        // in the order of the keys. Two statements, and so one more than 0.1.0 ran, which read
+        // the whole tree of pages here in one. It is the one count that is above 0.1.0's, and
+        // the owner agreed to it on 23 December 2026: with the look and the hold in one
+        // statement, a request that was then refused had held the rows of pages its sender
+        // isn't shown, and a flood of such requests ended an editor's changes to them (the
+        // fourth review). MySQL and MariaDB hold rows in the order a statement reads them, so
+        // one statement can't look first and hold in key order.
+        ("add a page under another", 7 + read_back),
+        // The same two statements, the first with the levels of pages under the moved page:
+        // eleven, as in 0.1.0, which read the tree of pages twice.
+        ("move a page", 11),
         // Whether the parent the page has is a page that is there: one, by its key, on the
         // request's way in, where the tree of pages used to be read. Nothing of any other page
         // is read. The slugs that are taken: one, as for a post that is published.

@@ -303,8 +303,18 @@ async fn a_search_finds_nobody_a_page_they_are_not_shown(app: Application) -> la
     Ok(())
 }
 
-/// A parent typed by hand that the person isn't shown, one that isn't there and a post's key
-/// are told apart by nothing: one message, and as many statements.
+/// How many of the statements `ran` hold rows.
+fn holds(ran: &[String]) -> usize {
+    ran.iter()
+        .filter(|sql| sql.to_lowercase().contains("for update"))
+        .count()
+}
+
+/// A parent typed by hand that the person isn't shown, one that isn't there, one in the Trash
+/// and a post's key are told apart by nothing: one message, and as many statements. And each is
+/// refused with nothing held: a review found that the line of pages above such a parent was
+/// held before the sender was asked whether the parent was theirs to choose, so that someone
+/// with the least a page's screen asks for held other people's rows by naming their keys.
 #[laravel::test(app = create)]
 async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));
@@ -316,10 +326,22 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
     let secret = plant(Kind::Page, &eve, "Eve's secret plan", Status::Draft, at).await?;
     let post = plant(Kind::Post, &eve, "A post", Status::Publish, at).await?;
     let own = plant(Kind::Page, &pat, "Pat's own", Status::Draft, at).await?;
+    // A page of Eve's under her secret one, so that the hidden parent has a line above it, and
+    // one of Pat's own that is in the Trash.
+    let deeper = plant(Kind::Page, &eve, "Under the secret plan", Status::Draft, at).await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(deeper.id))
+        .update(values! { parent_id: secret.id })
+        .await?;
+    let binned = plant(Kind::Page, &pat, "Pat's, in the Trash", Status::Draft, at).await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(binned.id))
+        .update(values! { status: "trash", trashed_status: "draft" })
+        .await?;
     let edit = format!("/admin/pages/{}/edit", own.id);
     let statements = Statements::listen();
     let mut answers = Vec::new();
-    for parent in [secret.id, post.id, 999_999] {
+    for parent in [secret.id, post.id, 999_999, deeper.id, binned.id] {
         let parent = parent.to_string();
         statements.take();
         let refused = save(
@@ -330,10 +352,10 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
             &[("title", "Pat's own"), ("status", "draft"), ("parent", &parent)],
         )
         .await;
-        let ran = statements.take().len();
+        let ran = statements.take();
         refused.assert_redirect_to(&edit);
         let said = errors(&app, &refused, &edit).await;
-        answers.push((said["parent"].clone(), ran));
+        answers.push((said["parent"].clone(), ran.len(), holds(&ran)));
         statements.take();
         let refused = add(
             &app,
@@ -342,16 +364,34 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
             &[("title", "Under it"), ("status", "draft"), ("parent", &parent)],
         )
         .await;
-        let ran = statements.take().len();
+        let ran = statements.take();
         refused.assert_redirect_to("/admin/pages/new");
         let said = errors(&app, &refused, "/admin/pages/new").await;
-        answers.push((said["parent"].clone(), ran));
+        answers.push((said["parent"].clone(), ran.len(), holds(&ran)));
     }
     assert_eq!(answers[0].0, "Choose one of the options for Parent.");
     assert_eq!(answers[0], answers[2], "a save: a hidden page and a post's key");
     assert_eq!(answers[0], answers[4], "a save: a hidden page and no page");
+    assert_eq!(
+        answers[0], answers[6],
+        "a save: a hidden page and one with a line above it"
+    );
+    assert_eq!(answers[0], answers[8], "a save: a hidden page and one in the Trash");
     assert_eq!(answers[1], answers[3], "an add: a hidden page and a post's key");
     assert_eq!(answers[1], answers[5], "an add: a hidden page and no page");
+    assert_eq!(
+        answers[1], answers[7],
+        "an add: a hidden page and one with a line above it"
+    );
+    assert_eq!(answers[1], answers[9], "an add: a hidden page and one in the Trash");
+    // A refused add holds nothing at all, and a refused save its own page's row and no other.
+    // (SQLite has no rows to hold: one writer works at a time.)
+    let held_rows = usize::from(driver() != "sqlite");
+    assert_eq!(answers[1].2, 0, "a refused add holds nothing");
+    assert_eq!(
+        answers[0].2, held_rows,
+        "a refused save holds its own page and nothing else"
+    );
     assert_eq!(stored(own.id).await?.unwrap().parent_id, None);
     assert_eq!(Entry::query().filter(Entry::title.eq("Under it")).count().await?, 0);
 
@@ -377,7 +417,9 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
         assert_eq!(errors(&app, &refused, &edit).await["parent"], answers[0].0, "{parent}");
         assert_eq!(stored(own.id).await?.unwrap().parent_id, None, "{parent}");
     }
-    // The control: the page Pat is offered is taken.
+    // The control: the page Pat is offered is taken, and its line is held for that: one
+    // statement more that holds rows than a refused save ran.
+    statements.take();
     save(
         &app,
         &pats,
@@ -391,6 +433,11 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
     )
     .await
     .assert_redirect_to(&edit);
+    assert_eq!(
+        holds(&statements.take()),
+        2 * held_rows,
+        "a move holds its page, then the line"
+    );
     assert_eq!(stored(own.id).await?.unwrap().parent_id, Some(public.id));
 
     Ok(())

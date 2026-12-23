@@ -13,7 +13,9 @@ use otwdesign_admin::{
 };
 
 use crate::actor::{self, Actor};
-use crate::entry::{Entry, Kind, Loose, Status, TABLE, known, known_as, of_kind, public_at, shown_to, stands};
+use crate::entry::{
+    Entry, Kind, Loose, Status, TABLE, known, known_as, not_in_the_column, of_kind, public_at, shown_to, stands,
+};
 use crate::rules::{Editing, Sight, Standing};
 use crate::when::{Zone, month_from_key, month_key, month_label};
 use crate::{bulk, form};
@@ -330,7 +332,17 @@ impl<U: AdminUser> Resource for Entries<U> {
         let total = match &query.search {
             Some(search) => {
                 entries = entries.filter(Entry::title.contains(search));
-                entries.count().await?
+                match entries.count().await {
+                    Ok(found) => found,
+                    // Text the table's character set can't hold is in no title: nothing found.
+                    Err(error) if not_in_the_column(&error) => {
+                        return Ok(Listing {
+                            rows: Vec::new(),
+                            total: 0,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             None => self.summary(request).await?.count(view, month),
         };

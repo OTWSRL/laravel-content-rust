@@ -74,19 +74,19 @@ impl Act {
 /// One ticked entry, as it is read: first with nothing held, to see whose it is, and then
 /// again, held.
 #[derive(db::FromRow)]
-struct Held {
-    id: i64,
+pub(crate) struct Held {
+    pub(crate) id: i64,
     status: Loose<String>,
     trashed_status: Loose<Option<String>>,
     author_id: Loose<i64>,
     published_at: Loose<Option<Timestamp>>,
     created_at: Loose<Option<Timestamp>>,
-    parent_id: Loose<Option<i64>>,
+    pub(crate) parent_id: Loose<Option<i64>>,
     known: Loose<bool>,
 }
 
 impl Held {
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         Standing::read(
             self.author_id.0,
             &self.status.0,
@@ -252,6 +252,14 @@ async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// The entries of `kind` among `ids`, held: asked for by their keys alone, in the order of their
+/// keys. It is the one way a change holds rows it has named, a bulk action's ticked entries and
+/// the line of pages above a page's new parent alike, so that any two changes ask for the rows
+/// they share in one order.
+pub(crate) async fn held_by_key(kind: Kind, ids: Vec<i64>) -> laravel::Result<Vec<Held>> {
+    ticked(kind, ids, true).get().await
 }
 
 /// The entries of `kind` among the ticked entries `ids`. `held` says whether the rows are to be
@@ -435,9 +443,7 @@ async fn run_held<U: AdminUser>(
     entered: &Entered,
     theirs_to_hold: &BTreeSet<i64>,
 ) -> laravel::Result<Done> {
-    let held: Vec<Held> = ticked(kind, theirs_to_hold.iter().copied().collect(), true)
-        .get()
-        .await?;
+    let held = held_by_key(kind, theirs_to_hold.iter().copied().collect()).await?;
     // Who is asking, read again now that the entries are held.
     let actor = actor::now::<U>(entered, kind, Door::Bulk(act.key())).await?;
     let deleting = actor.deleting(kind).await?;
@@ -551,7 +557,7 @@ pub(crate) async fn run<U: AdminUser>(
     };
     // An id that is no entry's key names nothing, and one ticked twice is one entry.
     let ids: BTreeSet<i64> = ids.iter().filter_map(|id| entry_id(id)).collect();
-    let entered = actor::entered::<U>(request).await?;
+    let entered = actor::entered::<U>(request, None).await?;
     // What the person held when the request arrived: it decides which rows are held at all.
     let asking = Actor::of(request)?.deleting(kind).await?;
 

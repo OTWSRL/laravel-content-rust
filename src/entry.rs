@@ -503,6 +503,27 @@ fn public_now(kind: Kind) -> Builder<Entry> {
     Entry::query().filter(of_kind(kind) & public_at(laravel::now().timestamp()))
 }
 
+/// Whether `error` is MySQL's or MariaDB's refusal to hold a text against a column whose
+/// character set has no way to write it: an emoji asked of a table that is still `utf8mb3`,
+/// Hebrew asked of one that is `latin1`. Such a table is one the second migration has not
+/// converted yet, or could not (see the README, "Installing").
+///
+/// A text the column can't hold is the text of no row in it. So where a visitor's address or
+/// someone's search is held against a column, this refusal means "nothing found", and is no
+/// error of the site's: a review asked a site's page for an emoji on such a table, and was
+/// answered with the server's complaint, a line in the log each time.
+///
+/// The two are known by their numbers, each seen on its own server with a statement of this
+/// package: MySQL's 3988 ("Conversion from collation ... impossible for parameter") and
+/// MariaDB's 1267 ("Illegal mix of collations ... for operation"). Any other refusal stays the
+/// error it is.
+pub(crate) fn not_in_the_column(error: &laravel::Error) -> bool {
+    error
+        .downcast_ref::<db::DatabaseError>()
+        .and_then(db::DatabaseError::as_server_error)
+        .is_some_and(|server| matches!(server.mysql_errno, Some(1267 | 3988)))
+}
+
 /// The published entry of `kind` whose slug is `slug`, or `None`: there is none, or it isn't
 /// public now.
 ///
@@ -531,7 +552,12 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     // index, and the database then goes straight to it by that index. Asked for "the newest,
     // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
     // twenty thousand posts).
-    let found = public_now(kind).filter(Entry::public_slug.eq(slug)).get().await?;
+    let found = match public_now(kind).filter(Entry::public_slug.eq(slug)).get().await {
+        Ok(found) => found,
+        // Text the table's character set can't hold is the slug of no entry in it.
+        Err(error) if not_in_the_column(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
 
     // The database compared the slug its own way. The entry's address is the one spelling it
     // is stored under: a page that answered at every spelling the database folds into it

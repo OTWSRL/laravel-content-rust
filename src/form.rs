@@ -16,7 +16,10 @@ use otwdesign_admin::{AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fin
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
-use crate::entry::{Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, of_kind, shown_to};
+use crate::bulk::held_by_key;
+use crate::entry::{
+    Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
+};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -240,12 +243,19 @@ async fn parents_on_offer(
     };
     // A count of choices: it is a hundred.
     let most = u64::try_from(MAX_LOOKUP_OPTIONS).unwrap_or(100);
-    let pages = pages
+    let pages = match pages
         .order_by(Entry::title.asc())
         .order_by(Entry::id.asc())
         .limit(most)
         .get()
-        .await?;
+        .await
+    {
+        Ok(pages) => pages,
+        // What was typed is text the table's character set can't hold: no title has it, and
+        // the search finds nothing.
+        Err(error) if typed.is_some() && not_in_the_column(&error) => Vec::new(),
+        Err(error) => return Err(error),
+    };
 
     Ok(Arc::new(pages))
 }
@@ -331,21 +341,16 @@ enum Misfit {
     Itself,
     /// The page, with what is under it, would reach below the tenth level.
     TooDeep,
-    /// A page above the parent was moved between the reading of the line and the holding of
-    /// its rows: what was read is no longer the line.
-    Moved,
 }
 
-/// One page of the line above a chosen parent, as a move's statement gives it: the row as it
-/// is held, and the parent the statement's walk went on to from it.
+/// One page of the line above a chosen parent, as the look with nothing held reads it.
 #[derive(db::FromRow)]
 struct Above {
     id: i64,
-    /// The page above this one as the row says now, held.
+    /// The page above this one.
     parent_id: Loose<Option<i64>>,
-    /// The page above this one as the walk read it.
-    line_above: Loose<Option<i64>>,
-    title: Loose<String>,
+    /// What the row says it is: a page, by the kind's own spelling, or something else.
+    kind: Loose<String>,
     status: Loose<String>,
     trashed_status: Loose<Option<String>>,
     author_id: Loose<i64>,
@@ -356,95 +361,107 @@ struct Above {
 }
 
 impl Above {
-    fn choice(&self) -> Choice {
-        Choice {
-            id: self.id,
-            title: Loose(self.title.0.clone()),
-            status: Loose(self.status.0.clone()),
-            trashed_status: Loose(self.trashed_status.0.clone()),
-            author_id: Loose(self.author_id.0),
-            published_at: Loose(self.published_at.0),
-            known: Loose(self.known.0),
-        }
+    /// Whether this is a page `editing` could choose as a parent at all: one they are shown,
+    /// that isn't in the Trash.
+    fn offered(&self, editing: &Editing, now: Timestamp) -> bool {
+        let standing = Standing::read(
+            self.author_id.0,
+            &self.status.0,
+            self.trashed_status.0.as_deref(),
+            self.published_at.0,
+            self.known.0,
+        );
+
+        !standing.in_trash() && editing.sees(&standing, now)
     }
 }
 
-/// The page `parent` and the pages above it, as they are and held, with how many levels of
-/// pages are under the page `moved` (none for a new page): everything a move is judged by, in
-/// one statement, whose answer has eleven rows at most however many pages there are.
+// The statement below counts nine levels under a moved page, one join for each: a page with
+// nine levels under it already goes under nothing. It is written out for this depth.
+const _: () = assert!(MAX_DEPTH == 10);
+
+/// The page `parent` and the pages above it, nearest first, with how many levels of pages are
+/// under the page `moved` (none for a new page): everything a move or an add under a parent is
+/// judged by, read in one statement that holds nothing and answers with eleven rows at most
+/// however many pages there are.
 ///
-/// The statement walks up from the parent, a page at a time and no further than one level past
-/// [`MAX_DEPTH`], and holds the rows it passed. A page is moved by writing its own row, which
-/// the move holds first. So once a move holds the line above its new parent, no page of that
-/// line can go anywhere, and in particular not under the page being moved: of two moves that
-/// would each put a page under the other, the second waits for the first and then finds its own
-/// page in the line, or the database ends one of the two and [`actor::change`] runs it again.
-/// Two moves at once can no longer leave a loop among the pages, which they could while the
-/// tree was read and held by nothing.
+/// It is read with nothing held so that a refusal holds nothing. The statement this replaces
+/// held the line as it read it, and only then asked whether the parent was the person's to
+/// choose: someone with the least a page's screen asks for, naming the key of a page they
+/// aren't shown, held the rows of that page's line for the time of each refused request, and a
+/// flood of those ended an editor's changes to those pages (the fourth review). Whoever is
+/// refused here has held nothing but, for a move, their own page.
 ///
-/// The walk reads the rows as the statement finds them, and the rows are held as they are
-/// then: on MySQL and MariaDB, and where PostgreSQL waited for a row, those can be two readings.
-/// The answer carries both pointers of each row, and [`fits`] refuses a line in which they
-/// differ.
+/// The walk up goes from a page to the page its row names, by the key, one level past
+/// [`MAX_DEPTH`] at most. Whether a row of the line is a page is read from the row here, by the
+/// kind's own spelling: [`line`] ends the line at one that isn't.
 ///
-/// The levels under the moved page are counted by the database, going down no further than
-/// [`MAX_DEPTH`], and come back as one number.
+/// The levels under the moved page are counted with no walk at all: the pages under it, then
+/// the pages under those, nine joins from a page to the pages that name it as their parent, in
+/// the order they are written. Each step asks for rows by the page they are under and by
+/// nothing else, so each goes by the index on the parent, and the work is one look for each
+/// page under the moved one and each level. The statement this replaces walked down with a
+/// second condition beside the parent, and SQLite chose that condition's index: every page of
+/// the site was passed for every page found, and one move of a page with fifty thousand pages
+/// under it held the database for fourteen minutes (the fourth review).
 ///
-/// MySQL and MariaDB hold every row a statement passes, so there the walk's answer drives the
-/// reading and each row of the line is fetched by its key, as every held row is.
-async fn line_above(kind: Kind, parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Above>> {
-    let (kind, last, deepest) = (kind.name(), i64::try_from(MAX_DEPTH + 1)?, i64::try_from(MAX_DEPTH)?);
-    let by_the_key = matches!(driver(), Some(Driver::MySql | Driver::MariaDb));
-    // The kind is asked for by its own spelling, as everywhere: MySQL and MariaDB read `Page`
-    // and `page` as one text.
-    let line = if by_the_key {
-        db::raw!(
-            "(with recursive line (id, above, step) as (\
-                 select id, parent_id, 1 from content_entries \
-                 where id = {parent} and type = {kind} and cast(type as binary) = cast({kind} as binary) \
-                 union all \
-                 select higher.id, higher.parent_id, line.step + 1 \
-                 from content_entries higher join line on higher.id = line.above \
-                 where line.step < {last} and higher.type = {kind} \
-                 and cast(higher.type as binary) = cast({kind} as binary)\
-             ) select id as line_id, above as line_above from line) line \
-             straight_join content_entries force index (primary) on content_entries.id = line.line_id"
-        )
-    } else {
-        db::raw!(
-            "(with recursive line (id, above, step) as (\
-                 select id, parent_id, 1 from content_entries where id = {parent} and type = {kind} \
-                 union all \
-                 select higher.id, higher.parent_id, line.step + 1 \
-                 from content_entries higher join line on higher.id = line.above \
-                 where line.step < {last} and higher.type = {kind}\
-             ) select id as line_id, above as line_above from line) line \
-             join content_entries on content_entries.id = line.line_id"
-        )
-    };
-    let below = match (moved, by_the_key) {
+/// MySQL and MariaDB are told to go by that index, as they are wherever this package names
+/// one: they choose by their own estimate, which after many rows were written at once is of a
+/// table that is no longer there.
+///
+/// The count is read here, with the moved page's own row already held by its save and nothing
+/// else. That is enough: whatever would put more under the moved page, a new page under one of
+/// them or another page moved there, holds the line above its new parent first, and the moved
+/// page is in that line.
+async fn line_above(parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Above>> {
+    let last = i64::try_from(MAX_DEPTH + 1)?;
+    let signed = matches!(driver(), Some(Driver::MySql | Driver::MariaDb));
+    let line = db::raw!(
+        "(with recursive line (id, above, step) as (\
+             select id, parent_id, 1 from content_entries where id = {parent} \
+             union all \
+             select higher.id, higher.parent_id, line.step + 1 \
+             from content_entries higher join line on higher.id = line.above \
+             where line.step < {last}\
+         ) select id as line_id, step as line_step from line) line \
+         join content_entries on content_entries.id = line.line_id"
+    );
+    let below = match (moved, signed) {
         (None, true) => db::raw!("cast(0 as signed)"),
         (None, false) => db::raw!("cast(0 as bigint)"),
         (Some(moved), true) => db::raw!(
-            "(with recursive under (id, step) as (\
-                 select id, 1 from content_entries force index (content_entries_parent_id_index) \
-                 where parent_id = {moved} and type = {kind} and cast(type as binary) = cast({kind} as binary) \
-                 union all \
-                 select lower.id, under.step + 1 \
-                 from under straight_join content_entries lower force index (content_entries_parent_id_index) \
-                 on lower.parent_id = under.id \
-                 where under.step < {deepest} and lower.type = {kind} \
-                 and cast(lower.type as binary) = cast({kind} as binary)\
-             ) select cast(coalesce(max(step), 0) as signed) from under)"
+            "(select cast(coalesce(max(case \
+                 when c9.id is not null then 9 when c8.id is not null then 8 \
+                 when c7.id is not null then 7 when c6.id is not null then 6 \
+                 when c5.id is not null then 5 when c4.id is not null then 4 \
+                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as signed) \
+             from content_entries c1 force index (content_entries_parent_id_index) \
+             left join content_entries c2 force index (content_entries_parent_id_index) on c2.parent_id = c1.id and c2.id <> {moved} \
+             left join content_entries c3 force index (content_entries_parent_id_index) on c3.parent_id = c2.id and c3.id <> {moved} \
+             left join content_entries c4 force index (content_entries_parent_id_index) on c4.parent_id = c3.id and c4.id <> {moved} \
+             left join content_entries c5 force index (content_entries_parent_id_index) on c5.parent_id = c4.id and c5.id <> {moved} \
+             left join content_entries c6 force index (content_entries_parent_id_index) on c6.parent_id = c5.id and c6.id <> {moved} \
+             left join content_entries c7 force index (content_entries_parent_id_index) on c7.parent_id = c6.id and c7.id <> {moved} \
+             left join content_entries c8 force index (content_entries_parent_id_index) on c8.parent_id = c7.id and c8.id <> {moved} \
+             left join content_entries c9 force index (content_entries_parent_id_index) on c9.parent_id = c8.id and c9.id <> {moved} \
+             where c1.parent_id = {moved} and c1.id <> {moved})"
         ),
         (Some(moved), false) => db::raw!(
-            "(with recursive under (id, step) as (\
-                 select id, 1 from content_entries where parent_id = {moved} and type = {kind} \
-                 union all \
-                 select lower.id, under.step + 1 \
-                 from content_entries lower join under on lower.parent_id = under.id \
-                 where under.step < {deepest} and lower.type = {kind}\
-             ) select cast(coalesce(max(step), 0) as bigint) from under)"
+            "(select cast(coalesce(max(case \
+                 when c9.id is not null then 9 when c8.id is not null then 8 \
+                 when c7.id is not null then 7 when c6.id is not null then 6 \
+                 when c5.id is not null then 5 when c4.id is not null then 4 \
+                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as bigint) \
+             from content_entries c1 \
+             left join content_entries c2 on c2.parent_id = c1.id and c2.id <> {moved} \
+             left join content_entries c3 on c3.parent_id = c2.id and c3.id <> {moved} \
+             left join content_entries c4 on c4.parent_id = c3.id and c4.id <> {moved} \
+             left join content_entries c5 on c5.parent_id = c4.id and c5.id <> {moved} \
+             left join content_entries c6 on c6.parent_id = c5.id and c6.id <> {moved} \
+             left join content_entries c7 on c7.parent_id = c6.id and c7.id <> {moved} \
+             left join content_entries c8 on c8.parent_id = c7.id and c8.id <> {moved} \
+             left join content_entries c9 on c9.parent_id = c8.id and c9.id <> {moved} \
+             where c1.parent_id = {moved} and c1.id <> {moved})"
         ),
     };
 
@@ -452,55 +469,64 @@ async fn line_above(kind: Kind, parent: i64, moved: Option<i64>) -> laravel::Res
         .select([
             "content_entries.id",
             "content_entries.parent_id",
-            "line_above",
-            "title",
             "status",
             "trashed_status",
             "author_id",
             "published_at",
         ])
-        .add_select([known_as(), below.alias("below")])
-        .lock_for_update()
+        .add_select([
+            db::raw!("content_entries.type").alias("kind"),
+            known_as(),
+            below.alias("below"),
+        ])
+        .order_by(db::raw!("line.line_step"))
         .get()
         .await
 }
 
-/// Whether a page that takes `levels` levels, the page `moved` or a new one, can go under
-/// `parent`, whose line `above` holds.
+/// The line of pages above and including `parent`, nearest first, as `(page, the page above
+/// it)`, out of what the walk read.
 ///
-/// The line is followed from the parent by the pointers of the held rows. It ends at a top
-/// page, at a parent that isn't there or isn't a page, at a page it has already passed (rows
-/// written by something else can hold a loop), and one level past [`MAX_DEPTH`], which is
-/// already more than any page has room under.
-fn fits(above: &[Above], parent: i64, moved: Option<i64>, levels: usize) -> Result<(), Misfit> {
-    if above.iter().any(|page| page.parent_id.0 != page.line_above.0) {
-        return Err(Misfit::Moved);
-    }
-    if moved.is_some_and(|moved| above.iter().any(|page| page.id == moved)) {
-        return Err(Misfit::Itself);
-    }
-    let over = |id: i64| {
-        above
-            .iter()
-            .find(|page| page.id == id)
-            .and_then(|page| page.parent_id.0)
-    };
-    let mut line = vec![parent];
-    let mut at = parent;
-    while line.len() <= MAX_DEPTH {
-        match over(at) {
-            Some(higher) if !line.contains(&higher) && above.iter().any(|page| page.id == higher) => {
-                line.push(higher);
-                at = higher;
-            }
-            _ => break,
+/// It ends at a top page, at a parent that isn't there or isn't a page of `kind`, at a page it
+/// has already passed (rows written by something else can hold a loop), and one level past
+/// [`MAX_DEPTH`], which is already more than any page has room under. A `parent` that is no
+/// page of the kind has no line.
+fn line(kind: Kind, parent: i64, read: &[Above]) -> Vec<(i64, Option<i64>)> {
+    let mut line: Vec<(i64, Option<i64>)> = Vec::new();
+    let mut next = Some(parent);
+    for page in read {
+        // The kind by its own spelling, as everywhere: MySQL and MariaDB read `Page` and
+        // `page` as one text, and this is read here and not by them.
+        if Some(page.id) != next || page.kind.0 != kind.name() || line.iter().any(|(id, _)| *id == page.id) {
+            break;
         }
+        line.push((page.id, page.parent_id.0));
+        next = page.parent_id.0;
+    }
+
+    line
+}
+
+/// Whether a page that takes `levels` levels, the page `moved` or a new one, can go under the
+/// parent whose `line` this is.
+fn fits(line: &[(i64, Option<i64>)], moved: Option<i64>, levels: usize) -> Result<(), Misfit> {
+    if moved.is_some_and(|moved| line.iter().any(|(id, _)| *id == moved)) {
+        return Err(Misfit::Itself);
     }
     if line.len() + levels > MAX_DEPTH {
         return Err(Misfit::TooDeep);
     }
 
     Ok(())
+}
+
+/// Whether the rows of a line, as they are `held`, are the line that was read: each page of it
+/// still there, and still under the page it was under.
+///
+/// Between the look and the hold another change may have moved or deleted a page of the line.
+/// What was judged is then no longer the line, and the page is not put there.
+fn as_read(line: &[(i64, Option<i64>)], held: &[(i64, Option<i64>)]) -> bool {
+    line.iter().all(|page| held.contains(page))
 }
 
 fn no_such_parent() -> Invalid {
@@ -511,8 +537,24 @@ fn no_such_parent() -> Invalid {
 /// the parent is a page they could choose, as it is now, and the page fits under it with what
 /// is under it.
 ///
-/// A parent the person isn't shown, one in the Trash, one that isn't there, a post's key, and
-/// the page itself or one under it all get one answer, and all cost this one statement.
+/// Two statements. The first reads the line above the parent with nothing held
+/// ([`line_above`]) and judges everything by it. A parent the person isn't shown, one in the
+/// Trash, one that isn't there, a post's key, the page itself or one under it, and a parent
+/// with no room all end there, each with nothing held, and the first five with one answer.
+///
+/// Only a parent that is theirs to choose has its line held, by the second: the line's rows by
+/// their keys, in the order of their keys, as a bulk action holds the rows it acts on
+/// ([`held_by_key`]). So two changes that hold some of the same pages ask for them in one
+/// order. A page is moved by writing its own row, which its move holds first; once a move or an
+/// add holds the line above its parent, no page of that line can go anywhere, and in particular
+/// not under the page being moved. Of two moves that would each put a page under the other,
+/// each holds its own page and then waits for the other's: the database ends one of the two,
+/// [`actor::change`] runs it again, and it finds its own page in the line. Two moves at once
+/// leave no loop among the pages.
+///
+/// What was judged is the line as it was read, and what is held is the line as it is then: the
+/// pointers of the held rows are held against the ones read, and the parent is asked again
+/// whether it is the person's to choose.
 async fn takes(
     kind: Kind,
     editing: &Editing,
@@ -520,30 +562,44 @@ async fn takes(
     moved: Option<i64>,
     parent: i64,
 ) -> laravel::Result<Result<(), Invalid>> {
-    let above = line_above(kind, parent, moved).await?;
-    let offered = above
-        .iter()
-        .find(|page| page.id == parent)
-        .is_some_and(|page| page.choice().offered(editing, now));
+    let read = line_above(parent, moved).await?;
+    let line = line(kind, parent, &read);
+    let offered = !line.is_empty() && read.first().is_some_and(|page| page.offered(editing, now));
+    if !offered {
+        return Ok(Err(no_such_parent()));
+    }
     // The page itself, and the levels of pages under it.
-    let levels = 1 + above
+    let levels = 1 + read
         .first()
         .map_or(0, |page| usize::try_from(page.below).unwrap_or(MAX_DEPTH));
-
-    Ok(match fits(&above, parent, moved, levels) {
-        Ok(()) if offered => Ok(()),
-        Err(Misfit::TooDeep) if offered => Err(Invalid::field(
-            PARENT,
-            format!(
-                "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
-            ),
-        )),
-        Err(Misfit::Moved) if offered => Err(Invalid::field(
+    match fits(&line, moved, levels) {
+        Ok(()) => {}
+        Err(Misfit::Itself) => return Ok(Err(no_such_parent())),
+        Err(Misfit::TooDeep) => {
+            return Ok(Err(Invalid::field(
+                PARENT,
+                format!(
+                    "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
+                ),
+            )));
+        }
+    }
+    let keys: Vec<i64> = line.iter().map(|(id, _)| *id).collect();
+    let held = held_by_key(kind, keys).await?;
+    let pointers: Vec<(i64, Option<i64>)> = held.iter().map(|page| (page.id, page.parent_id.0)).collect();
+    if !as_read(&line, &pointers) {
+        return Ok(Err(Invalid::field(
             PARENT,
             "A page above that parent was moved while this was saved. Nothing was changed: save again.",
-        )),
-        _ => Err(no_such_parent()),
-    })
+        )));
+    }
+    let still = held.iter().find(|page| page.id == parent).is_some_and(|page| {
+        let standing = page.standing();
+
+        !standing.in_trash() && editing.sees(&standing, now)
+    });
+
+    Ok(if still { Ok(()) } else { Err(no_such_parent()) })
 }
 
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
@@ -877,11 +933,12 @@ async fn slug_for(
     let kept = current.filter(|entry| typed == entry.slug.0);
     if let Some(entry) = kept {
         // Left as it is, by an entry that is not to be public: it needs no address.
-        if !public {
+        if !public && !typed.is_empty() {
             return Ok(Ok(Slugs::of(entry.slug.0.clone(), false)));
         }
-        // Left as it is, by an entry that is published and stays so: it stays at its address.
-        if let Some(address) = entry.public_slug.0.as_deref()
+        // Left as it is, by an entry that is published and stays so: it stays at its address,
+        // when it has one. An address that is empty is none.
+        if let Some(address) = entry.public_slug.0.as_deref().filter(|address| !address.is_empty())
             && entry.standing().status == Status::Publish
         {
             return Ok(Ok(Slugs {
@@ -897,11 +954,13 @@ async fn slug_for(
         others = others.filter(Entry::id.ne(entry.id));
     }
     let base = match kept {
-        Some(entry) => entry.slug.0.clone(),
-        None if typed.is_empty() => {
-            slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?)
-        }
-        None => {
+        Some(entry) if !typed.is_empty() => entry.slug.0.clone(),
+        // Left empty, a slug is made from the title: on the add screen, where a person emptied
+        // the field, and where the stored slug is itself empty, which an import can leave.
+        // Such a slug used to be kept, and its entry was published at no address at all (the
+        // fourth review).
+        _ if typed.is_empty() => slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?),
+        _ => {
             let made = slug::made_from(typed, kind.name(), others.clone()).await?;
             // What a person typed is taken whole or not at all.
             if made.len() > slug::MAX {
@@ -998,6 +1057,10 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
     if !editing.own {
         laravel::abort!(403);
     }
+    // A new entry holds no body yet: one that came through as "the stored text" is none.
+    if !entered.body_stands(&actor, value(values, BODY), None).await? {
+        return Ok(Err(Invalid::stale()));
+    }
     let asked = asked_status(values)?;
     if !editing.may_set(None, asked) {
         laravel::abort!(403);
@@ -1045,7 +1108,7 @@ pub(crate) async fn create<U: AdminUser>(
     request: &Request,
     values: &Values,
 ) -> laravel::Result<Result<String, Invalid>> {
-    let entered = actor::entered::<U>(request).await?;
+    let entered = actor::entered::<U>(request, Some(BODY)).await?;
     let values = values.clone();
 
     actor::to_the_end(async move {
@@ -1144,6 +1207,14 @@ async fn save<U: AdminUser>(
             return Ok(Saved::Refused(Invalid::stale()));
         }
     }
+    // What let the body through unfiltered is asked again, of the account as it is now and of
+    // the body the held row has.
+    if !entered
+        .body_stands(&actor, value(values, BODY), Some(&entry.body.0))
+        .await?
+    {
+        return Ok(Saved::Refused(Invalid::stale()));
+    }
     let asked = asked_status(values)?;
     if !editing.may_set(Some(standing.status), asked) {
         laravel::abort!(403);
@@ -1206,7 +1277,7 @@ pub(crate) async fn update<U: AdminUser>(
     let Some(id) = entry_id(id) else {
         return Ok(None);
     };
-    let entered = actor::entered::<U>(request).await?;
+    let entered = actor::entered::<U>(request, Some(BODY)).await?;
     // Before the entry's row is held: is it this person's to save at all? A save that held the
     // row first and asked afterwards would let anyone who has the screen hold anyone's row for
     // as long as the asking takes, as often as they like (review f2, F1). The entry is read here
@@ -1321,13 +1392,12 @@ mod tests {
         assert_eq!(last_resort(at(36)), "10");
     }
 
-    /// A page of a line as a move's statement gives it: held as the walk read it.
-    fn above(id: i64, parent_id: Option<i64>) -> Above {
+    /// A page of a line as the look's statement gives it.
+    fn above(id: i64, parent_id: Option<i64>, kind: &str) -> Above {
         Above {
             id,
             parent_id: Loose(parent_id),
-            line_above: Loose(parent_id),
-            title: Loose(format!("Page {id}")),
+            kind: Loose(kind.to_owned()),
             status: Loose("draft".to_owned()),
             trashed_status: Loose(None),
             author_id: Loose(7),
@@ -1337,23 +1407,28 @@ mod tests {
         }
     }
 
-    /// The line a statement would give for `parent` in a tree of `(page, parent)` pairs: the
-    /// parent and the pages above it, one level past the limit at most.
-    fn line_of(pages: &[(i64, Option<i64>)], parent: i64) -> Vec<Above> {
-        let mut line = Vec::new();
+    /// The rows the look's statement would give for `parent` in a tree of `(page, parent)`
+    /// pairs: the parent and the pages above it, one level past the limit at most.
+    fn read_of(pages: &[(i64, Option<i64>)], parent: i64) -> Vec<Above> {
+        let mut read = Vec::new();
         let mut at = Some(parent);
         while let Some(id) = at {
             let Some((_, over)) = pages.iter().find(|(page, _)| *page == id) else {
                 break;
             };
-            line.push(above(id, *over));
-            if line.len() > MAX_DEPTH {
+            read.push(above(id, *over, "page"));
+            if read.len() > MAX_DEPTH {
                 break;
             }
             at = *over;
         }
 
-        line
+        read
+    }
+
+    /// The line above `parent` in that tree.
+    fn line_of(pages: &[(i64, Option<i64>)], parent: i64) -> Vec<(i64, Option<i64>)> {
+        line(Kind::Page, parent, &read_of(pages, parent))
     }
 
     fn page(id: i64, status: &str, author_id: i64) -> Choice {
@@ -1387,8 +1462,7 @@ mod tests {
     fn a_page_goes_under_any_page_but_itself_and_what_is_under_it() {
         // 1 > 2 > 3, and 4 alone.
         let pages = [(1, None), (2, Some(1)), (3, Some(2)), (4, None)];
-        let fits_under =
-            |parent: i64, moved: Option<i64>, levels: usize| fits(&line_of(&pages, parent), parent, moved, levels);
+        let fits_under = |parent: i64, moved: Option<i64>, levels: usize| fits(&line_of(&pages, parent), moved, levels);
 
         assert_eq!(fits_under(3, Some(1), 3), Err(Misfit::Itself));
         assert_eq!(fits_under(2, Some(1), 3), Err(Misfit::Itself));
@@ -1405,31 +1479,53 @@ mod tests {
         let pages = [(2, Some(99)), (3, Some(2)), (4, None)];
         let line = line_of(&pages, 3);
 
-        assert_eq!(line.len(), 2);
-        assert_eq!(fits(&line, 3, Some(4), MAX_DEPTH - 2), Ok(()));
-        assert_eq!(fits(&line, 3, Some(4), MAX_DEPTH - 1), Err(Misfit::TooDeep));
-        // No row at all: a parent that is no page. The caller says so; the line itself is empty.
+        assert_eq!(line, [(3, Some(2)), (2, Some(99))]);
+        assert_eq!(fits(&line, Some(4), MAX_DEPTH - 2), Ok(()));
+        assert_eq!(fits(&line, Some(4), MAX_DEPTH - 1), Err(Misfit::TooDeep));
+        // No row at all: a parent that is no page. There is no line, and the caller says so.
         assert!(line_of(&pages, 99).is_empty());
+    }
+
+    #[test]
+    fn a_row_that_is_no_page_ends_the_line_and_is_no_parent() {
+        // 3 under 2 under 1, where 2 is a post, and where it is a page of another spelling,
+        // which MySQL and MariaDB would read as a page.
+        for other in ["post", "Page", "PAGE", ""] {
+            let read = [
+                above(3, Some(2), "page"),
+                above(2, Some(1), other),
+                above(1, None, "page"),
+            ];
+            assert_eq!(line(Kind::Page, 3, &read), [(3, Some(2))], "{other:?}");
+            // Asked for as the parent itself, it has no line: it is no parent.
+            assert!(line(Kind::Page, 2, &read[1..]).is_empty(), "{other:?}");
+        }
+        // Rows that are not the line asked for are no line either.
+        let read = [above(5, None, "page")];
+        assert!(line(Kind::Page, 3, &read).is_empty());
     }
 
     #[test]
     fn a_loop_among_the_parents_ends_every_walk() {
         // 1 > 2 > 3 > 1, as rows written by something else can be, 4 under 3, and 5 alone. The
-        // statement goes round the loop until its limit, so its answer names each page many times.
+        // statement goes round the loop until its limit, so its answer names each page many
+        // times; the line ends where it comes to a page a second time.
         let pages = [(1, Some(2)), (2, Some(3)), (3, Some(1)), (4, Some(3)), (5, None)];
+        assert_eq!(read_of(&pages, 4).len(), MAX_DEPTH + 1);
         let round = line_of(&pages, 4);
-        assert_eq!(round.len(), MAX_DEPTH + 1);
+        assert_eq!(round, [(4, Some(3)), (3, Some(1)), (1, Some(2)), (2, Some(3))]);
 
-        // A page outside the loop goes under none of it, for want of room: the loop is as deep
-        // as the walk went. One of the loop's own pages is found in the line.
-        assert_eq!(fits(&round, 4, Some(5), 1), Ok(()));
-        assert_eq!(fits(&round, 4, Some(1), 3), Err(Misfit::Itself));
+        // A page outside the loop goes under it while there is room. One of the loop's own
+        // pages is found in the line.
+        assert_eq!(fits(&round, Some(5), 1), Ok(()));
+        assert_eq!(fits(&round, Some(1), 3), Err(Misfit::Itself));
         // A page of the loop is moved out of it: to the top (no line is read), or under 5.
-        assert_eq!(fits(&line_of(&pages, 5), 5, Some(1), 3), Ok(()));
+        assert_eq!(fits(&line_of(&pages, 5), Some(1), 3), Ok(()));
         // A page that is its own parent.
         let alone = [(1, Some(1)), (2, None)];
-        assert_eq!(fits(&line_of(&alone, 1), 1, Some(2), 1), Ok(()));
-        assert_eq!(fits(&line_of(&alone, 2), 2, Some(1), 1), Ok(()));
+        assert_eq!(line_of(&alone, 1), [(1, Some(1))]);
+        assert_eq!(fits(&line_of(&alone, 1), Some(2), 1), Ok(()));
+        assert_eq!(fits(&line_of(&alone, 2), Some(1), 1), Ok(()));
     }
 
     fn chain(length: i64) -> Vec<(i64, Option<i64>)> {
@@ -1440,16 +1536,17 @@ mod tests {
     fn pages_go_ten_levels_deep_and_no_deeper() {
         let depth = i64::try_from(MAX_DEPTH).unwrap();
         let pages = chain(depth);
-        let fits_under = |parent: i64, levels: usize| fits(&line_of(&pages, parent), parent, Some(100), levels);
+        let fits_under = |parent: i64, levels: usize| fits(&line_of(&pages, parent), Some(100), levels);
 
         // A page alone fits under the ninth level and not under the tenth.
         assert_eq!(fits_under(depth - 1, 1), Ok(()));
         assert_eq!(fits_under(depth, 1), Err(Misfit::TooDeep));
-        assert_eq!(fits(&line_of(&pages, depth), depth, None, 1), Err(Misfit::TooDeep));
+        assert_eq!(fits(&line_of(&pages, depth), None, 1), Err(Misfit::TooDeep));
         // A page with one level under it takes two.
         assert_eq!(fits_under(depth - 2, 2), Ok(()));
         assert_eq!(fits_under(depth - 1, 2), Err(Misfit::TooDeep));
-        // A whole chain of ten goes under nothing.
+        // A whole chain of ten goes under nothing: nine levels under a page is as many as the
+        // statement counts, and already too many under any parent.
         assert_eq!(fits_under(1, MAX_DEPTH), Err(Misfit::TooDeep));
     }
 
@@ -1460,27 +1557,25 @@ mod tests {
         let line = line_of(&pages, 30);
 
         assert_eq!(line.len(), MAX_DEPTH + 1);
-        assert_eq!(fits(&line, 30, None, 1), Err(Misfit::TooDeep));
+        assert_eq!(fits(&line, None, 1), Err(Misfit::TooDeep));
         // Near the top of it there is room, and a page from the bottom can be moved there.
-        assert_eq!(fits(&line_of(&pages, 5), 5, Some(28), 3), Ok(()));
-        assert_eq!(fits(&line_of(&pages, 5), 5, Some(28), 6), Err(Misfit::TooDeep));
+        assert_eq!(fits(&line_of(&pages, 5), Some(28), 3), Ok(()));
+        assert_eq!(fits(&line_of(&pages, 5), Some(28), 6), Err(Misfit::TooDeep));
     }
 
     #[test]
     fn a_line_that_changed_between_its_reading_and_its_holding_is_refused() {
-        // The walk read 3 under 2 under 1. Held, 2 is under 9: it was moved meanwhile.
-        let mut line = line_of(&[(1, None), (2, Some(1)), (3, Some(2))], 3);
-        assert_eq!(fits(&line, 3, Some(9), 1), Ok(()));
-        line[1].parent_id = Loose(Some(9));
-        assert_eq!(fits(&line, 3, Some(9), 1), Err(Misfit::Moved));
-        // And a top page that was put under another while the statement waited for it.
-        let mut line = line_of(&[(1, None)], 1);
-        line[0].parent_id = Loose(Some(9));
-        assert_eq!(fits(&line, 1, Some(9), 1), Err(Misfit::Moved));
+        // The look read 3 under 2 under 1.
+        let line = line_of(&[(1, None), (2, Some(1)), (3, Some(2))], 3);
+        assert!(as_read(&line, &[(1, None), (2, Some(1)), (3, Some(2))]));
+        // Held, 2 is under 9: it was moved meanwhile.
+        assert!(!as_read(&line, &[(1, None), (2, Some(9)), (3, Some(2))]));
+        // A top page that was put under another between the look and the hold.
+        assert!(!as_read(&line, &[(1, Some(9)), (2, Some(1)), (3, Some(2))]));
         // The other way round: it was under a page, and is a top page now.
-        let mut line = line_of(&[(1, None), (2, Some(1))], 2);
-        line[0].parent_id = Loose(None);
-        assert_eq!(fits(&line, 2, Some(9), 1), Err(Misfit::Moved));
+        assert!(!as_read(&line, &[(1, None), (2, None), (3, Some(2))]));
+        // A page of the line that was deleted meanwhile is not held at all.
+        assert!(!as_read(&line, &[(1, None), (3, Some(2))]));
     }
 
     #[test]
