@@ -131,6 +131,18 @@ whatever they may do in the admin, can have a body read up to the raised limit b
 admin's README, "The application's own rules", says the same; `a_raised_limit_is_for_the_forms_that_carry_a_body`
 sends both.)
 
+## Upgrading from 0.1.0
+
+What changes for a site that ran 0.1.0. Everything else works as it did.
+
+- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. It rewrites the table, which takes as long as a copy of it.
+- **It needs the admin's 0.1.1, and a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
+- **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
+- **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when a page above the new parent was moved in the same moment: save again.
+- **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
+- **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
+- **Deleting a page logs how many child pages went to its parent, not their keys.** The line for each deleted entry no longer has `children=`; a line of its own gives the count.
+
 ## What each role can do
 
 `admin:install` registers WordPress's capabilities for posts and for pages, by WordPress's names, and gives each to
