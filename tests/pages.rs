@@ -838,3 +838,33 @@ async fn a_page_is_deleted_however_many_child_pages_it_has(app: Application) -> 
 
     Ok(())
 }
+
+/// The admin holds a lookup's value to a line of text and then asks the resource whether it is
+/// a choice to take on. This package answers yes for one key of one screen, a page's parent,
+/// whose value its own look judges before anything is written; for every other key, and for
+/// that key at a post, it answers no, so a lookup added to a screen later stores nothing until
+/// it is given a rule of its own. (A review made the answer yes for every key, and no test saw
+/// it.)
+#[laravel::test(app = create)]
+async fn only_a_pages_parent_is_a_choice_the_screens_take_on(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    for (screen, key, answer) in [
+        ("pages", "parent", "yes"),
+        ("posts", "parent", "no"),
+        ("pages", "author", "no"),
+        ("pages", "status", "no"),
+        ("pages", "Parent", "no"),
+        ("pages", "parent_id", "no"),
+        ("posts", "author", "no"),
+    ] {
+        let answered = app
+            .get(format!("/admin/direct/{screen}/choice/{key}"))
+            .with_cookies_from(&eves)
+            .await;
+        answered.assert_ok();
+        assert_eq!(answered.text(), answer, "{screen} {key}");
+    }
+
+    Ok(())
+}

@@ -217,6 +217,14 @@ async fn direct_update(Params((slug, id)): Params<(String, String)>, request: Re
     })
 }
 
+/// `GET {admin}/direct/{screen}/choice/{key}`: the resource's own answer to the admin's
+/// question whether a value sent for the lookup `key` is one to take on to its change.
+async fn direct_choice(Params((slug, key)): Params<(String, String)>, request: Request) -> laravel::Result<String> {
+    let allowed = screen(&slug)?.allows_choice(&request, None, &key, "1").await?;
+
+    Ok(if allowed { "yes" } else { "no" }.to_owned())
+}
+
 /// What the bulk controls send.
 #[laravel::input]
 pub struct Ticked {
@@ -275,6 +283,7 @@ fn host(megabytes: Option<usize>) -> ApplicationBuilder {
                 route.post("/direct/{screen}", direct_create);
                 route.put("/direct/{screen}/{id}", direct_update);
                 route.post("/direct/{screen}/bulk", direct_bulk);
+                route.get("/direct/{screen}/choice/{key}", direct_choice);
             });
         })
 }
