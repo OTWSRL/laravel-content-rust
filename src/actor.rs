@@ -98,6 +98,10 @@ impl fmt::Debug for Kept {
 pub(crate) struct Entered {
     actor: Actor,
     password: Kept,
+    /// Whether the admin let the request's formatted text through as it was written, because
+    /// the account then held `unfiltered_html`: what [`Access::writes_any_html`] answered when
+    /// the request arrived.
+    wrote_any_html: bool,
 }
 
 /// The account behind this request, as it was when the request arrived.
@@ -107,9 +111,15 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request) -> laravel::Result<
         laravel::abort!(403);
     };
 
+    let actor = Actor::of(request)?;
+    // The admin's own question, of the grants it read when the request arrived: the one it
+    // asked before it handed the body on, filtered or as it was written.
+    let wrote_any_html = actor.access.writes_any_html().await?;
+
     Ok(Entered {
-        actor: Actor::of(request)?,
+        actor,
         password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
+        wrote_any_html,
     })
 }
 
@@ -125,6 +135,12 @@ pub(crate) enum Door<'a> {
 }
 
 impl Door<'_> {
+    /// Whether a change that comes in by this door stores a body: an add and a save do. A bulk
+    /// action moves, restores and deletes entries, and writes no text of anyone's.
+    const fn stores_a_body(self) -> bool {
+        matches!(self, Self::Add | Self::Save)
+    }
+
     /// The capabilities that let a request of `kind` in by this door: the one for the admin
     /// itself, and the screen's own, as [`let_in`] names them for the admin to ask. A bulk
     /// action's controls sit on the list, so the admin asks the list's capability of it too.
@@ -158,8 +174,9 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// password. Such a change is refused.
 ///
 /// What is asked again is everything the request was asked on its way in by `door`: that the
-/// account may enter the admin, and that it may use the screen. What the entry asks of its
-/// writer is the caller's to ask next, of the same reading.
+/// account may enter the admin, that it may use the screen, and, where the change stores a
+/// body, that it may still write any HTML if that is how the body came through. What the entry
+/// asks of its writer is the caller's to ask next, of the same reading.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     let user = match key::<U>(entered.actor.id) {
         Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
@@ -176,6 +193,14 @@ pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<
         if !access.can(capability).await? {
             laravel::abort!(403);
         }
+    }
+    // What let the body through unfiltered is a right like the others, and is read again like
+    // them. The admin filters a formatted text, or passes it on as written, by what the account
+    // held when the request arrived, and hands over a finished body: there is nothing left here
+    // to filter. So a body that came through on `unfiltered_html`, from an account that no
+    // longer holds it, is not stored. The same person sending it again is filtered.
+    if door.stores_a_body() && entered.wrote_any_html && !access.writes_any_html().await? {
+        laravel::abort!(403);
     }
 
     Ok(Actor {
@@ -224,6 +249,31 @@ where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
     db::transaction_with_attempts(ATTEMPTS, change).await
+}
+
+/// What a person is told when the database ended their change on every try.
+pub(crate) const IN_THE_WAY: &str =
+    "Other changes to the same entries were in the way, and this one was not made. Nothing was changed: send it again.";
+
+/// Whether `error` is the database ending a change to let another through: a deadlock it broke,
+/// a lock it gave up waiting for, a writer it found busy. These are the refusals the framework
+/// runs a change again for, read from the same fields of the database's own error
+/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself).
+///
+/// After the last try such a refusal is still the database saying "not now", and the change was
+/// undone whole. It is told to the person as that, and not as an error of the site's.
+pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
+    let Some(server) = error
+        .downcast_ref::<db::DatabaseError>()
+        .and_then(db::DatabaseError::as_server_error)
+    else {
+        return false;
+    };
+
+    matches!(
+        server.kind,
+        db::ErrorKind::Deadlock | db::ErrorKind::SerializationFailure | db::ErrorKind::Busy | db::ErrorKind::Locked
+    ) || matches!(server.mysql_errno, Some(1020 | 1205 | 1213))
 }
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.

@@ -63,7 +63,19 @@ async fn narrowed(
     taken: &'static str,
     what: &str,
 ) -> laravel::Result<TestResponse> {
-    role_with(ROLE, &HELD).await?;
+    narrowed_from(session, sent, again, &HELD, taken, what).await
+}
+
+/// The same, for a role that starts each round holding `held`.
+async fn narrowed_from(
+    session: &TestResponse,
+    sent: TestRequest,
+    again: TestRequest,
+    held: &[&str],
+    taken: &'static str,
+    what: &str,
+) -> laravel::Result<TestResponse> {
+    role_with(ROLE, held).await?;
     TAKES_AT.store(0, Ordering::SeqCst);
     READS.store(0, Ordering::SeqCst);
     let first = sent.with_cookies_from(session).await;
@@ -84,7 +96,7 @@ async fn narrowed(
         "{what}: {taken} was taken while the request was under way"
     );
     // The role as it was, for the next round. A refused change took the taking back with it.
-    role_with(ROLE, &HELD).await?;
+    role_with(ROLE, held).await?;
 
     Ok(answered)
 }
@@ -172,6 +184,112 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
     .await?;
     answered.assert_redirect_to(&edit);
     assert_eq!(stored(own.id).await?.unwrap().title, "Saved though narrowed");
+
+    // What lets a body through as it was written is such a right too. The admin filters a body,
+    // or doesn't, by what the account held when the request arrived, and a review showed the
+    // change storing it by that: an editor made an author while their save waited still
+    // published a script. A body that came through on `unfiltered_html` is not stored for an
+    // account that no longer holds it, at an add or a save, through the admin or straight at
+    // the resource.
+    let trusted = [&HELD[..], &["unfiltered_html"]].concat();
+    let script = "<p>Kept</p><script>run()</script>";
+    let with_body = |title: &str| form(&[("title", title), ("status", "draft"), ("body", script)]);
+    for path in [&edit, &direct] {
+        let answered = narrowed_from(
+            &session,
+            app.put(path).form(with_body("Written while trusted")),
+            app.put(path).form(with_body("Written as trust was taken")),
+            &trusted,
+            "unfiltered_html",
+            "a save with a script in it",
+        )
+        .await?;
+        answered.assert_forbidden();
+        let kept = stored(own.id).await?.unwrap();
+        // The first save, made while the account held the right, stands as it was written.
+        assert_eq!(
+            (kept.title.as_str(), kept.body.as_str()),
+            ("Written while trusted", script),
+            "{path}"
+        );
+    }
+    for (number, path) in ["/admin/posts", "/admin/direct/posts"].into_iter().enumerate() {
+        let (early, late) = (
+            format!("Script added in time {number}"),
+            format!("Script added late {number}"),
+        );
+        narrowed_from(
+            &session,
+            app.post(path).form(with_body(&early)),
+            app.post(path).form(with_body(&late)),
+            &trusted,
+            "unfiltered_html",
+            "an add with a script in it",
+        )
+        .await?
+        .assert_forbidden();
+        assert_eq!(
+            Entry::query().filter(Entry::title.eq(early)).count().await?,
+            1,
+            "{path}"
+        );
+        assert_eq!(Entry::query().filter(Entry::title.eq(late)).count().await?, 0, "{path}");
+    }
+    // A bulk action stores no body, and is not refused for it.
+    let ticked = plant(Kind::Post, &pat, "Ticked while trusted", Status::Draft, at).await?;
+    let later = plant(Kind::Post, &pat, "Ticked as trust was taken", Status::Draft, at).await?;
+    narrowed_from(
+        &session,
+        trash("/admin/posts/bulk", ticked.id),
+        trash("/admin/posts/bulk", later.id),
+        &trusted,
+        "unfiltered_html",
+        "a bulk action",
+    )
+    .await?
+    .assert_redirect();
+    assert_eq!(stored(later.id).await?.unwrap().status, Status::Trash);
+    // The control: the same person, without the right from the start, sends the same body, and
+    // it is stored filtered. And someone who never held it loses nothing when it is "taken".
+    // (Another body than the one stored: a body sent back exactly as it is stored is passed on
+    // as it is, whoever sends it, which the README says.)
+    let registrar = laravel::resolve::<PermissionRegistrar>().await?;
+    let role = registrar.find_role(ROLE, "web", None).await?;
+    registrar
+        .role(&role)
+        .await?
+        .revoke_permission_to("unfiltered_html")
+        .await?;
+    assert!(!held_by_role(ROLE).await?.contains(&"unfiltered_html".to_owned()));
+    let other = |title: &str| {
+        form(&[
+            ("title", title),
+            ("status", "draft"),
+            ("body", "<p>Other</p><script>other()</script>"),
+        ])
+    };
+    app.put(&edit)
+        .with_cookies_from(&session)
+        .form(other("Written without the right"))
+        .await
+        .assert_redirect_to(&edit);
+    let kept = stored(own.id).await?.unwrap();
+    assert_eq!(kept.title, "Written without the right");
+    assert!(
+        kept.body.contains("Other") && !kept.body.contains("script"),
+        "{}",
+        kept.body
+    );
+    let answered = narrowed(
+        &session,
+        app.put(&edit).form(other("Filtered before")),
+        app.put(&edit).form(other("Filtered, nothing to lose")),
+        "unfiltered_html",
+        "a save that was filtered",
+    )
+    .await?;
+    answered.assert_redirect_to(&edit);
+    assert_eq!(stored(own.id).await?.unwrap().title, "Filtered, nothing to lose");
 
     Ok(())
 }
