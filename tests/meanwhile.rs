@@ -248,6 +248,38 @@ async fn a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(app: &A
         ("The page, renamed", Some(new.id))
     );
 
+    // A save that carries no mark of what its form showed is its sender's own word for where
+    // the page goes. It asks for the parent the page has, so it starts out as no move; someone
+    // moves the page before the save holds its row. Behind the hold the row names another parent
+    // than this try went by, so the save is tried again from its look, as the move it now is,
+    // and is made: the page stands where it was asked to, with its line looked at and held.
+    // (With that comparison gone the save went on as "no move" and was refused as moved
+    // meanwhile: safe, and not what a retry is for. A check found no test held it.)
+    let unmarked = form(&[
+        ("title", "The page, sent with no mark"),
+        ("slug", "the-page"),
+        ("status", "publish"),
+        ("parent", &new.id.to_string()),
+    ]);
+    *MOVES.lock().unwrap() = Some((page_of.id, old.id));
+    WATCH.store(true, Ordering::SeqCst);
+    let made = app.put(&edit).with_cookies_from(&eves).form(unmarked).await;
+    assert!(
+        !WATCH.load(Ordering::SeqCst) && !ARMED.load(Ordering::SeqCst) && MOVES.lock().unwrap().is_none(),
+        "the page was moved while the save was under way"
+    );
+    made.assert_redirect_to(&edit);
+    let said = errors(app, &made, &edit).await;
+    assert!(
+        said.get("parent").is_none(),
+        "the save was tried again and made: {said}"
+    );
+    let kept = stored(page_of.id).await?.unwrap();
+    assert_eq!(
+        (kept.title.as_str(), kept.parent_id),
+        ("The page, sent with no mark", Some(new.id))
+    );
+
     Ok(())
 }
 

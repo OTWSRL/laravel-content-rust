@@ -548,3 +548,85 @@ async fn a_save_that_moves_nothing_reads_no_other_page(app: Application) -> lara
 
     Ok(())
 }
+
+/// A move that would put a page too deep is refused where a parent that isn't there is refused:
+/// at the look, with nothing held and before the save holds anything of its own. What is under
+/// the moved page is counted in that look. (It is counted a second time behind the hold, and a
+/// check found that with the first count gone no test noticed: the move was still refused, but
+/// only once it held its page and the line above the parent.)
+#[laravel::test(app = create)]
+async fn a_move_that_would_go_too_deep_is_refused_at_the_look(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    // A line of nine pages, each under the one before: under the ninth there is room for one
+    // level and no more.
+    let mut above: Option<i64> = None;
+    for level in 1..=9 {
+        let page = plant(Kind::Page, &eve, &format!("Level {level}"), Status::Publish, at).await?;
+        if let Some(parent) = above {
+            db::table(TABLE)
+                .filter(Entry::id.eq(page.id))
+                .update(values! { parent_id: parent })
+                .await?;
+        }
+        above = Some(page.id);
+    }
+    let ninth = above.expect("the line was planted");
+    // A page with one page under it takes two levels.
+    let moved = plant(Kind::Page, &eve, "With a child", Status::Publish, at).await?;
+    let child = plant(Kind::Page, &eve, "The child", Status::Publish, at).await?;
+    db::table(TABLE)
+        .filter(Entry::id.eq(child.id))
+        .update(values! { parent_id: moved.id })
+        .await?;
+    let edit = format!("/admin/pages/{}/edit", moved.id);
+    let statements = Statements::listen();
+    let mut refusals = Vec::new();
+    for parent in [999_999, ninth] {
+        let parent = parent.to_string();
+        statements.take();
+        let refused = save(
+            &app,
+            &eves,
+            "pages",
+            moved.id,
+            &[("title", "With a child"), ("status", "publish"), ("parent", &parent)],
+        )
+        .await;
+        let ran = statements.take();
+        refused.assert_redirect_to(&edit);
+        let said = errors(&app, &refused, &edit).await;
+        let of_the_pages = ran.iter().filter(|sql| sql.contains(TABLE)).count();
+        refusals.push((
+            said["parent"].as_str().unwrap_or_default().to_owned(),
+            of_the_pages,
+            holds(&ran),
+        ));
+    }
+    assert_eq!(refusals[0].0, "Choose one of the options for Parent.");
+    assert!(
+        refusals[1].0.starts_with("Pages go 10 levels deep at most"),
+        "{refusals:?}"
+    );
+    assert_eq!(
+        (refusals[1].1, refusals[1].2),
+        (refusals[0].1, 0),
+        "too deep is refused with what a parent that isn't there is refused with, and nothing held: {refusals:?}"
+    );
+    assert_eq!(stored(moved.id).await?.unwrap().parent_id, None);
+    // The control: the child alone takes one level, fits under the ninth, and is moved.
+    let ninth_id = ninth.to_string();
+    save(
+        &app,
+        &eves,
+        "pages",
+        child.id,
+        &[("title", "The child"), ("status", "publish"), ("parent", &ninth_id)],
+    )
+    .await
+    .assert_redirect_to(format!("/admin/pages/{}/edit", child.id));
+    assert_eq!(stored(child.id).await?.unwrap().parent_id, Some(ninth));
+
+    Ok(())
+}
