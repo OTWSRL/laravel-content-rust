@@ -369,3 +369,112 @@ async fn a_change_let_in_before_a_password_reset_is_refused(app: &Application, r
 
     Ok(())
 }
+
+/// Whether the entry's author is given another name at the next asking of what an account holds.
+static RENAMES: AtomicBool = AtomicBool::new(false);
+
+/// A host whose Spatie registrar has a `before` callback that decides nothing. It is where a
+/// test can act inside a save, between the save's hold on the entry and its look at what the
+/// form showed: told to, the callback gives the entry's author another name there, as a
+/// manager's save of that user would in that moment.
+fn with_an_author_who_is_renamed() -> Application {
+    bare()
+        .with_services(|app| {
+            app.singleton(|app| async move {
+                let config = app.config().section::<PermissionConfig>().clone();
+
+                Ok(PermissionRegistrar::new(config)?.before(|_| async move {
+                    if RENAMES.swap(false, Ordering::SeqCst) {
+                        db::table("accounts")
+                            .filter(db::col("name").eq("Eve"))
+                            .update(db::values! { name: "Evelyn" })
+                            .await?;
+                    }
+
+                    Ok(None)
+                }))
+            });
+        })
+        .create()
+}
+
+/// The admin holds a save to the form it was drawn from before it hands the save on. The save
+/// makes the check again itself, inside its transaction, once it holds the entry: between the
+/// admin's look and the save's hold, someone else's change may have landed, and two saves of one
+/// form that arrive together both pass the admin's look.
+///
+/// Here the change lands exactly there. The form shows the author's name, and the author is
+/// renamed after the save has taken the entry's row: the admin's look, made before, found the
+/// form as the entry was, and only the save's own look can find it old.
+#[laravel::test(app = with_an_author_who_is_renamed)]
+async fn the_save_itself_holds_a_form_to_what_it_showed(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let entry = plant(
+        Kind::Post,
+        &eve,
+        "Minutes",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let edit = format!("/admin/posts/{}/edit", entry.id);
+    let seen = async || -> String {
+        page(&app, &eves, &edit).await["seen"]
+            .as_str()
+            .expect("an edit form says what it shows")
+            .to_owned()
+    };
+    let saved = async |title: &str, seen: &str| {
+        app.put(&edit)
+            .with_cookies_from(&eves)
+            .form(with_seen(&[("title", title), ("status", "draft")], seen))
+            .await
+    };
+    // The save's hold on the entry: the one read of an entry, body and all, in the order of
+    // the keys. The author is renamed at the first thing the save asks after it.
+    let armed = std::sync::Arc::new(AtomicBool::new(false));
+    let arm = std::sync::Arc::clone(&armed);
+    db::listen(move |query| {
+        let sql = query.sql.to_lowercase().replace(['`', '"'], "");
+        if sql.starts_with("select")
+            && sql.contains(" body")
+            && sql.contains("order by content_entries.id asc")
+            && arm.swap(false, Ordering::SeqCst)
+        {
+            RENAMES.store(true, Ordering::SeqCst);
+        }
+    });
+
+    // With nothing changing under it, a save of the form as it was drawn is made.
+    let fresh = seen().await;
+    saved("Minutes, first", &fresh).await.assert_redirect_to(&edit);
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, first");
+
+    // The author is renamed inside the save. The form showed the old name: nothing is saved.
+    let fresh = seen().await;
+    armed.store(true, Ordering::SeqCst);
+    let late = saved("Minutes, second", &fresh).await;
+    assert!(
+        !armed.load(Ordering::SeqCst) && !RENAMES.load(Ordering::SeqCst),
+        "the author was renamed while the save was under way"
+    );
+    late.assert_redirect_to(&edit);
+    let said = notice(&app, &late, &edit).await;
+    assert_eq!(said["kind"], "error", "{said}");
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("was changed after this form was opened, so nothing was saved"),
+        "{said}"
+    );
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, first");
+    // The form she is sent back to shows the new name, and saves.
+    let again = seen().await;
+    assert_ne!(again, fresh);
+    saved("Minutes, second", &again).await.assert_redirect_to(&edit);
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, second");
+
+    Ok(())
+}
