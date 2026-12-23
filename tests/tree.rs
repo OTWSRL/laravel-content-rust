@@ -306,7 +306,10 @@ async fn a_search_finds_nobody_a_page_they_are_not_shown(app: Application) -> la
 /// How many of the statements `ran` hold rows.
 fn holds(ran: &[String]) -> usize {
     ran.iter()
-        .filter(|sql| sql.to_lowercase().contains("for update"))
+        .filter(|sql| {
+            let sql = sql.to_lowercase();
+            sql.contains("for update") || sql.contains("for share") || sql.contains("lock in share mode")
+        })
         .count()
 }
 
@@ -393,14 +396,12 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
         "an add: a hidden page and one with a line above it"
     );
     assert_eq!(answers[1], answers[9], "an add: a hidden page and one in the Trash");
-    // A refused add holds nothing at all, and a refused save its own page's row and no other.
+    // A refused add holds nothing at all, and neither does a refused move: whether the parent
+    // is the person's to choose is asked with nothing held, the page's own row included.
     // (SQLite has no rows to hold: one writer works at a time.)
     let held_rows = usize::from(driver() != "sqlite");
     assert_eq!(answers[1].2, 0, "a refused add holds nothing");
-    assert_eq!(
-        answers[0].2, held_rows,
-        "a refused save holds its own page and nothing else"
-    );
+    assert_eq!(answers[0].2, 0, "a refused move holds nothing");
     assert_eq!(stored(own.id).await?.unwrap().parent_id, None);
     assert_eq!(Entry::query().filter(Entry::title.eq("Under it")).count().await?, 0);
 
@@ -426,8 +427,48 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
         assert_eq!(errors(&app, &refused, &edit).await["parent"], answers[0].0, "{parent}");
         assert_eq!(stored(own.id).await?.unwrap().parent_id, None, "{parent}");
     }
-    // The control: the page Pat is offered is taken, and its line is held for that: one
-    // statement more that holds rows than a refused save ran.
+    // An add that IS made holds nothing either: it looks at the line above its parent once and
+    // writes the page. A review found that adds which held that line, lowest key first, ended
+    // an editor's moves of the pages in it, which hold their own page first.
+    statements.take();
+    add(
+        &app,
+        &pats,
+        "pages",
+        &[
+            ("title", "Under Eve's public page"),
+            ("status", "draft"),
+            ("parent", &public.id.to_string()),
+        ],
+    )
+    .await
+    .assert_redirect();
+    let ran = statements.take();
+    assert_eq!(
+        Entry::query()
+            .filter(Entry::title.eq("Under Eve's public page"))
+            .filter(Entry::parent_id.eq(public.id))
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(holds(&ran), 0, "an add holds no row:\n  {}", ran.join("\n  "));
+    // Before it writes the page. (MySQL can't hand back the row it inserted, so the framework
+    // reads that one row afterwards.)
+    let before_the_write = ran
+        .iter()
+        .take_while(|sql| !sql.trim_start().to_lowercase().starts_with("insert"))
+        .filter(|sql| sql.contains(TABLE))
+        .count();
+    assert_eq!(
+        before_the_write,
+        1,
+        "an add reads the pages once:\n  {}",
+        ran.join("\n  ")
+    );
+    // The control: the page Pat is offered is taken by a move, which holds its own page and the
+    // line above the parent in ONE statement, by their keys: a change holds the rows of this
+    // table in one order, its first row included.
     statements.take();
     save(
         &app,
@@ -442,11 +483,23 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
     )
     .await
     .assert_redirect_to(&edit);
+    let ran = statements.take();
     assert_eq!(
-        holds(&statements.take()),
-        2 * held_rows,
-        "a move holds its page, then the line"
+        holds(&ran),
+        held_rows,
+        "a move holds its page and the line in one statement:\n  {}",
+        ran.join("\n  ")
     );
+    if held_rows == 1 {
+        let hold = ran
+            .iter()
+            .find(|sql| sql.to_lowercase().contains("for update"))
+            .expect("a statement that holds");
+        assert!(
+            hold.to_lowercase().contains(" in (") && hold.to_lowercase().contains("order by"),
+            "by the keys, in their order: {hold}"
+        );
+    }
     assert_eq!(stored(own.id).await?.unwrap().parent_id, Some(public.id));
 
     Ok(())

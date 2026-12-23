@@ -255,41 +255,57 @@ async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
 }
 
 /// The entries of `kind` among `ids`, held: asked for by their keys alone, in the order of their
-/// keys. It is the one way a change holds rows it has named, a bulk action's ticked entries and
-/// the line of pages above a page's new parent alike, so that any two changes ask for the rows
-/// they share in one order.
-pub(crate) async fn held_by_key(kind: Kind, ids: Vec<i64>) -> laravel::Result<Vec<Held>> {
-    ticked(kind, ids, true).get().await
+/// keys, in one statement. What is read of each row is the caller's to say.
+///
+/// EVERY change that holds more than one row of this table holds them through this function: a
+/// bulk action its ticked entries, and a move the page it moves together with the line of pages
+/// above its new parent. So any two changes ask for the rows they share in one order, the first
+/// row each takes included, and neither ever waits for a row while it has one the other waits
+/// for. (A save that moves nothing holds one row, the entry's own. Nothing else holds a row it
+/// names; the children of a deleted page are written by the page they are under: see
+/// [`actor::change`](crate::actor::change).)
+///
+/// Twice a change held rows in two orders, and both times allowed requests ended an editor's
+/// changes: a move that walked up the line holding as it went against a bulk action in key
+/// order (the fourth review), and then a move that held its own page first and the line
+/// afterwards, each in key order, against an add that held the line from its lowest key (the
+/// fifth). An order is the whole of what a change holds, from its first row.
+///
+/// One hold for all the pages of a kind, taken first by every such change, would have no order
+/// to get wrong. It is not what this does, for three reasons. There is no row of this
+/// package's to hold for a kind without a table of its own. A named lock, on MySQL and MariaDB,
+/// belongs to a session and not to a transaction, so a change that ends badly could keep it.
+/// And it would make every move of a kind wait for every other: the moves of whoever may move
+/// only their own pages, anywhere, would stand in front of an editor's. Holding the line makes
+/// only changes in that line wait.
+pub(crate) fn rows_held_by_key(kind: Kind, ids: Vec<i64>) -> Builder {
+    // In the order of their keys, on every database. PostgreSQL holds rows in the order the
+    // read returns them, which without this is the order they lie in the table, and that
+    // changes as they are written (review f2, F1: bulk actions over the same posts ended each
+    // other). For MySQL and MariaDB see `by_key`.
+    by_key()
+        .filter(of_kind(kind) & Entry::id.is_in(ids))
+        .order_by(Entry::id.asc())
+        .lock_for_update()
 }
 
-/// The entries of `kind` among the ticked entries `ids`. `held` says whether the rows are to be
-/// held: then they are asked for by their keys alone, in the order of their keys.
-fn ticked(kind: Kind, ids: Vec<i64>, held: bool) -> Builder {
-    let table = if held { by_key() } else { db::table(TABLE) };
-    let rows = table
-        .filter(of_kind(kind) & Entry::id.is_in(ids))
-        .select([
-            "id",
-            "status",
-            "trashed_status",
-            "author_id",
-            "published_at",
-            "created_at",
-            "parent_id",
-        ])
-        .add_select([known_as()]);
+/// The ticked entries of `kind` among `ids`, held ([`rows_held_by_key`]).
+pub(crate) async fn held_by_key(kind: Kind, ids: Vec<i64>) -> laravel::Result<Vec<Held>> {
+    ticked(rows_held_by_key(kind, ids)).get().await
+}
 
-    if held {
-        // In the order of their keys, on every database. Two actions over the same entries then
-        // ask for them in one order, and neither ever waits for a row while it has one the other
-        // waits for. PostgreSQL holds rows in the order the read returns them, which without this
-        // is the order they lie in the table, and that changes as they are written (review f2,
-        // F1: bulk actions over the same posts ended each other). For MySQL and MariaDB see
-        // `by_key`.
-        rows.order_by(Entry::id.asc()).lock_for_update()
-    } else {
-        rows
-    }
+/// What a bulk action reads of each of `rows`.
+fn ticked(rows: Builder) -> Builder {
+    rows.select([
+        "id",
+        "status",
+        "trashed_status",
+        "author_id",
+        "published_at",
+        "created_at",
+        "parent_id",
+    ])
+    .add_select([known_as()])
 }
 
 /// Which of the ticked entries `ids` the person may act on, asked before any row is held.
@@ -304,7 +320,9 @@ fn ticked(kind: Kind, ids: Vec<i64>, held: bool) -> Builder {
 /// One entry the person is shown and may not delete refuses the whole request here, before
 /// anything is held.
 async fn theirs_to_hold(kind: Kind, asking: &Deleting, ids: &[i64]) -> laravel::Result<BTreeSet<i64>> {
-    let rows: Vec<Held> = ticked(kind, ids.to_vec(), false).get().await?;
+    let rows: Vec<Held> = ticked(db::table(TABLE).filter(of_kind(kind) & Entry::id.is_in(ids.to_vec())))
+        .get()
+        .await?;
     let now = laravel::now().timestamp();
     let mut theirs = BTreeSet::new();
     for row in &rows {

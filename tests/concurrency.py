@@ -507,15 +507,18 @@ def pages_moved_under_each_other(number):
     """Pages moved under each other at the same moment: two that each ask to go under the other, three
     in a ring, and a line that two moves at once would make deeper than ten levels.
 
-    A move holds its own page's row and then the line of pages above the parent it asks for. So of two
-    moves that would close a loop, the second waits for the first and then finds its own page in that
-    line, or the database ends one of them and it is run again, and then finds the same. Either way one
-    of them is refused, and no page is ever its own ancestor. A review found loops in 13 to 20 of 20
+    A move looks with nothing held, and then holds its own page and the line of pages above the parent
+    it asks for in one statement, by their keys and in the order of their keys. So two moves that would
+    close a loop ask for the same rows in the same order: one holds them first and is made, and the
+    other then finds the line changed, looks again, and finds its own page in it. One of them is
+    refused, no page is ever its own ancestor, and the database has no deadlock to break: its own
+    count of them is what it was. A review found loops in 13 to 20 of 20
     such tries while nothing held the tree: here each shape is sent several times a round, and a single
     loop is a round that ended wrong. Returns how many of the moves were made."""
     scenario = "pages moved under each other at the same moment"
     eves = login("editor@example.test")
     made = 0
+    before = deadlocks()
     for take in range(MOVES_AT_ONCE):
         for size in (2, 3):
             titles = [f"{RUN} ring {number} {take} {size} {place}" for place in range(size)]
@@ -552,14 +555,16 @@ def pages_moved_under_each_other(number):
             walked = above(line[4])
             expect(scenario, f"a line is ten levels at most ({len(walked) + 1})", len(walked) + 1 <= 10, True)
             expect(scenario, "the bottom of a line is not above itself", line[4] in walked, False)
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
     return made
 
 
-def a_move_waits_for_the_line_above_its_parent_and_for_no_other_page(number):
+def a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing(number):
     """While another session holds the row of one page: a second page is moved under a third, and a page
-    is deleted, and neither waits, because neither asks for that row. Then a page is moved under the held
-    page, and a page is added under it: each waits until the row is let go, since a move holds the line
-    above the parent it asks for, and is then made."""
+    is deleted, and neither waits, because neither asks for that row. A page is added under the held
+    page, and is made at once: an add holds no row of any page and waits for none. Then a page is moved
+    under the held page: it waits until the row is let go, since a move holds the line above the
+    parent it asks for, and is then made."""
     scenario = "a page moved while another page's row is held"
     eves = login("editor@example.test")
     held, moved_page, other, doomed = (add(eves, f"{RUN} tree {number} {name}", "draft", "pages")
@@ -569,21 +574,21 @@ def a_move_waits_for_the_line_above_its_parent_and_for_no_other_page(number):
     answers, still_held = answered_while(Holder().take(held), lambda: [
         call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(other))),
         call(eves, "POST", "/admin/pages/bulk", {"action": "delete", "ids[]": [str(doomed)]}),
+        call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held))),
     ])
     expect(scenario, "the answers of what asks nothing of the held page", [status for status, _ in answers],
-           [302, 302])
+           [302, 302, 302])
     expect(scenario, "the moved page's parent", row(moved_page)[2], other)
-    expect(scenario, "both were answered while the row was still held", still_held, True)
-    # Under the held page: these wait for it. Each is answered only after the row was let go.
-    under, waited = answered_after(Holder().take(held), lambda: at_once(2, lambda which: (
-        call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))) if which == 0
-        else call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held))))))
-    expect(scenario, "the answers of a move and an add under the held page", sorted(status for status, _ in under),
-           [302, 302])
-    expect(scenario, "they waited for the row to be let go", waited, True)
-    expect(scenario, "the moved page's parent, then", row(moved_page)[2], held)
+    expect(scenario, "all three were answered while the row was still held", still_held, True)
     expect(scenario, "the new page's parent",
            one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{RUN} tree {number} new'"), str(held))
+    # A move under the held page waits for it, and is answered only after the row was let go.
+    under, waited = answered_after(
+        Holder().take(held),
+        lambda: call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))))
+    expect(scenario, "the answer of a move under the held page", under[0], 302)
+    expect(scenario, "it waited for the row to be let go", waited, True)
+    expect(scenario, "the moved page's parent, then", row(moved_page)[2], held)
 
 
 def a_line(eves, name, levels):
@@ -598,12 +603,12 @@ def a_parent_that_is_refused_holds_nothing(number):
     """While another session holds the top page of a line: a page is added under the page at the bottom
     of that line, which is in the Trash, another page is moved under it, and a page is added under a
     key that is no page's. Each is refused, since none of those parents is one to choose, and none
-    waits: a parent is judged by a look that holds nothing, and only a parent that is the person's to
-    choose has its line held. (A review found the line held first and the question asked afterwards:
-    whoever could add a page held the rows of pages they aren't shown by naming their keys, each
-    refused request for as long as it took, and waited behind whoever was changing that line.)
+    waits: a parent is judged by a look that holds nothing, and only a move to a parent that is the
+    person's to choose holds anything, its own page included. (A review found the line held first and the question asked
+    afterwards: whoever could add a page held the rows of pages they aren't shown by naming their keys,
+    each refused request for as long as it took, and waited behind whoever was changing that line.)
 
-    The control: a page added under a page of that line that is one to choose does wait for the held
+    The control: a page moved under a page of that line that is one to choose does wait for the held
     row, and is then made."""
     scenario = "a parent that is not the person's to choose"
     eves = login("editor@example.test")
@@ -623,46 +628,52 @@ def a_parent_that_is_refused_holds_nothing(number):
     expect(scenario, "all three were answered while the top of the line was still held", unheld, True)
     expect(scenario, "pages added under a parent that is none", sql(f"select count(*) from {TABLE} where title = '{new_title}'"), ["0"])
     expect(scenario, "the other page's parent", row(other)[2], 0)
-    answer, waited = answered_after(Holder().take(top),
-                                    lambda: call(eves, "POST", "/admin/pages", fields(new_title, parent=str(chosen))))
-    expect(scenario, "the answer to an add under a page of the line", answer[0], 302)
+    answer, waited = answered_after(
+        Holder().take(top),
+        lambda: call(eves, "PUT", f"/admin/pages/{other}/edit", fields(other_title, parent=str(chosen))))
+    expect(scenario, "the answer to a move under a page of the line", answer[0], 302)
     expect(scenario, "it waited for the held row of the line", waited, True)
-    expect(scenario, "the new page's parent",
-           one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{new_title}'"), str(chosen))
+    expect(scenario, "the other page's parent, then", row(other)[2], chosen)
 
 
 def a_line_that_changes_while_it_is_waited_for_is_not_taken(number):
-    """A page is added under the bottom of a line while another session holds the top of that line, and
-    that session then puts the top page under another page and lets go. The add looked at the line with
-    nothing held, and judged it; what it then holds is another line. It is refused, with nothing
-    added, and sent again it is made: a page is put only where the line it was judged by still stands.
+    """A page is moved under the bottom of a line of nine, where it just fits, while another session holds
+    the top of that line; that session then puts the top page under another page, which makes the line
+    one of ten, and lets go. The move looked at the line with nothing held, and judged it; what it then
+    holds is another line. It is run again from its look, reads the line as it is now, and is
+    refused: under that parent the page would be the eleventh level. Nothing is moved. (Taken as it was
+    first judged, the page would stand an eleventh level deep.)
 
-    The same for the parent itself: it is moved to the Trash while the add waits for it, and the add is
+    The same for the parent itself: it is moved to the Trash while a move waits for it, and the move is
     refused, since a page in the Trash is none to choose."""
     scenario = "a line that changes while a move waits for it"
     eves = login("editor@example.test")
-    line = a_line(eves, f"{RUN} changed {number}", 3)
+    line = a_line(eves, f"{RUN} changed {number}", 9)
     elsewhere = add(eves, f"{RUN} changed {number} elsewhere", "publish", "pages")
-    title = f"{RUN} changed {number} new"
-    under_the_bottom = lambda: call(eves, "POST", "/admin/pages", fields(title, parent=str(line[2])))
+    title = f"{RUN} changed {number} moved"
+    moved = add(eves, title, "draft", "pages")
+    edit = f"/admin/pages/{moved}/edit"
+    under_the_bottom = lambda: call(eves, "PUT", edit, fields(title, parent=str(line[8])))
     answer, waited = answered_after(Holder().take(line[0]), under_the_bottom,
                                     f"update {TABLE} set parent_id = {elsewhere} where id = {line[0]}")
-    expect(scenario, "the add waited for the held top of the line", waited, True)
-    expect(scenario, "where the add was sent back to", answer[1].rsplit("/admin/", 1)[-1], "pages/new")
-    expect(scenario, "pages added under the line that changed", sql(f"select count(*) from {TABLE} where title = '{title}'"), ["0"])
+    expect(scenario, "the move waited for the held top of the line", waited, True)
+    expect(scenario, "where the move was sent back to", answer[1].rsplit("/admin/", 1)[-1], f"pages/{moved}/edit")
+    expect(scenario, "the page that was to be moved under the line that changed", row(moved)[2], 0)
+    expect(scenario, "how deep the line under the page it was put under is", len(above(line[8])) + 1, 10)
+    # With the top of the line back where it was, the same move is made.
+    sql(f"update {TABLE} set parent_id = null where id = {line[0]}")
     answer = under_the_bottom()
-    expect(scenario, "the same add, sent again",
-           (answer[0], sql(f"select count(*) from {TABLE} where title = '{title}' and parent_id = {line[2]}")), (302, ["1"]))
-    # The parent itself, gone to the Trash while the add waited for its row.
+    expect(scenario, "the same move, sent again", (answer[0], row(moved)[2]), (302, line[8]))
+    # The parent itself, gone to the Trash while a move waited for its row.
     other_title = f"{RUN} changed {number} late"
+    other = add(eves, other_title, "draft", "pages")
     answer, waited = answered_after(
         Holder().take(line[1]),
-        lambda: call(eves, "POST", "/admin/pages", fields(other_title, parent=str(line[1]))),
+        lambda: call(eves, "PUT", f"/admin/pages/{other}/edit", fields(other_title, parent=str(line[1]))),
         f"update {TABLE} set status = 'trash', trashed_status = 'publish', public_slug = null where id = {line[1]}")
-    expect(scenario, "the add waited for the held parent", waited, True)
-    expect(scenario, "where the second add was sent back to", answer[1].rsplit("/admin/", 1)[-1], "pages/new")
-    expect(scenario, "pages added under a parent that went to the Trash",
-           sql(f"select count(*) from {TABLE} where title = '{other_title}'"), ["0"])
+    expect(scenario, "the move waited for the held parent", waited, True)
+    expect(scenario, "where the second move was sent back to", answer[1].rsplit("/admin/", 1)[-1], f"pages/{other}/edit")
+    expect(scenario, "the page that was to go under a parent that went to the Trash", row(other)[2], 0)
 
 
 # Sixteen senders of refused adds, a dozen each, beside one editor's ten bulk actions.
@@ -718,10 +729,10 @@ ADDS_AT_ONCE = 16
 
 
 def pages_added_under_one_deep_page_at_once(number):
-    """Sixteen pages added at the same moment under the ninth page of a line. Each add holds the line
-    above its parent by the keys, in the order of the keys, so all of them ask for the same rows in the
-    same order: they go one after another, every one is made, and the server ends no transaction. (Held
-    in the order a walk up the line read them, a review counted sixteen ended in such a moment.)"""
+    """Sixteen pages added at the same moment under the ninth page of a line. An add holds no row of any
+    page: every one is made, none waits for another, and the server ends no transaction. (When an add
+    held the line above its parent in the order a walk up the line read it, a review counted sixteen
+    ended in such a moment.)"""
     scenario = "pages added under one deep page at once"
     eves = login("editor@example.test")
     line = a_line(eves, f"{RUN} under {number}", 9)
@@ -733,6 +744,106 @@ def pages_added_under_one_deep_page_at_once(number):
     expect(scenario, "the pages under the ninth page",
            sql(f"select count(*) from {TABLE} where title like '{title} %' and parent_id = {line[8]}"), [str(ADDS_AT_ONCE)])
     expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+
+
+# Four senders of adds that are made, beside one editor's twelve moves.
+ADDERS, MOVES_BESIDE = 4, 12
+
+
+def allowed_adds_beside_an_editors_moves(number):
+    """Pages root > A > B > D and root > S. Four senders go on adding pages under D, each add allowed and
+    made, while an editor moves B between S and A twelve times. An add holds no row, so no move waits
+    for one or is ended by one: every move is made, none is answered "Other changes ... were in the
+    way" or "save again", and the server ends no transaction. (When an add held the line above its parent from its
+    lowest key and a move held its own page first, a review saw 0 to 2 of 12 such moves made on MySQL
+    with two to four senders, and 30 to 220 transactions ended a run.) Returns how many pages were
+    added meanwhile."""
+    scenario = "allowed adds beside an editor's moves"
+    eves = login("editor@example.test")
+    senders = [login("editor@example.test") for _ in range(ADDERS)]
+    name = f"{RUN} beside {number}"
+    root = add(eves, f"{name} root", "publish", "pages")
+    a, s_page = (add(eves, f"{name} {which}", "publish", "pages", parent=str(root)) for which in ("a", "s"))
+    b = add(eves, f"{name} b", "publish", "pages", parent=str(a))
+    d = add(eves, f"{name} d", "publish", "pages", parent=str(b))
+    before = deadlocks()
+    moves, added, done = [], [], threading.Event()
+
+    def one_of_them(which):
+        if which == ADDERS:
+            for turn in range(MOVES_BESIDE):
+                target = (s_page, a)[turn % 2]
+                status, location = call(eves, "PUT", f"/admin/pages/{b}/edit",
+                                        fields(f"{name} b", "publish", parent=str(target)))
+                moves.append((status, row(b)[2] == target))
+            done.set()
+        else:
+            turn = 0
+            while not done.is_set() or turn < 3:
+                added.append(call(senders[which], "POST", "/admin/pages",
+                                  fields(f"{name} new {which} {turn}", parent=str(d)))[0])
+                turn += 1
+
+    at_once(ADDERS + 1, one_of_them)
+    ended = deadlocks() - before
+    expect(scenario, "the editor's answers that were not a redirect", [status for status, _ in moves if status != 302], [])
+    expect(scenario, "how many of the editor's moves were made", sum(1 for _, made in moves if made), MOVES_BESIDE)
+    expect(scenario, "the adds that were not answered with a redirect", [status for status in added if status != 302], [])
+    expect(scenario, "the pages added under the deep page, against the adds sent",
+           sql(f"select count(*) from {TABLE} where title like '{name} new %' and parent_id = {d}"), [str(len(added))])
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    expect(scenario, "the deep page is not above itself", d in above(d), False)
+    return len(added)
+
+
+# Four senders of moves, eight each, beside one editor's eight bulk actions over the same line.
+MOVERS, MOVES_EACH, ACTIONS_BESIDE = 4, 8, 8
+
+
+def moves_beside_an_editors_bulk_actions(number):
+    """A line of four published pages. Four senders each move a page of their own between the third
+    page of the line and the top, eight times, while an editor moves the first two pages of the line to
+    the Trash and restores them, eight times. A move holds its own page and the line above its parent
+    by their keys, and a bulk action its ticked pages by theirs: every change over these pages asks for
+    them in one order, so they wait for each other and none is ended. The server's own count of
+    deadlocks is what it was, every bulk action is made, and every move is answered. Returns the
+    slowest of the editor's actions, in seconds."""
+    scenario = "moves beside an editor's bulk actions over the same line"
+    eves = login("editor@example.test")
+    senders = [login("editor@example.test") for _ in range(MOVERS)]
+    name = f"{RUN} mixed {number}"
+    line = a_line(eves, name, 4)
+    own = [add(eves, f"{name} own {which}", "draft", "pages") for which in range(MOVERS)]
+    before = deadlocks()
+    actions, moves = [], []
+
+    def one_of_them(which):
+        if which == MOVERS:
+            for turn in range(ACTIONS_BESIDE):
+                started = time.monotonic()
+                status, _ = call(eves, "POST", "/admin/pages/bulk",
+                                 {"action": ("trash", "restore")[turn % 2], "ids[]": [str(line[0]), str(line[1])]})
+                actions.append((status, time.monotonic() - started))
+        else:
+            for turn in range(MOVES_EACH):
+                parent = str(line[2]) if turn % 2 == 0 else ""
+                moves.append(call(senders[which], "PUT", f"/admin/pages/{own[which]}/edit",
+                                  fields(f"{name} own {which}", parent=parent))[0])
+
+    at_once(MOVERS + 1, one_of_them)
+    ended = deadlocks() - before
+    expect(scenario, "the editor's answers that were not a redirect", [status for status, _ in actions if status != 302], [])
+    expect(scenario, "how many of the editor's actions were answered", len(actions), ACTIONS_BESIDE)
+    expect(scenario, "the moves that were not answered with a redirect", [status for status in moves if status != 302], [])
+    expect(scenario, "how many moves were answered", len(moves), MOVERS * MOVES_EACH)
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    # The last action restored them, and the last move of each page took it to the top.
+    expect(scenario, "the two pages after the last action",
+           sql(f"select count(*) from {TABLE} where id in ({line[0]}, {line[1]}) and status = 'draft'"), ["2"])
+    expect(scenario, "the senders' pages after their last move", [row(page)[2] for page in own], [0] * MOVERS)
+    slowest = max((took for _, took in actions), default=0.0)
+    expect(scenario, f"none of the editor's actions waited long (the slowest took {slowest:.2f}s)", slowest < 5, True)
+    return slowest
 
 
 def a_change_the_database_ends_is_tried_again(number):
@@ -1049,11 +1160,13 @@ SCENARIOS = [
     standing_lost_while_a_save_waits,
     many_adds_of_one_title,
     pages_moved_under_each_other,
-    a_move_waits_for_the_line_above_its_parent_and_for_no_other_page,
+    a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing,
     a_parent_that_is_refused_holds_nothing,
     a_line_that_changes_while_it_is_waited_for_is_not_taken,
     refused_parents_beside_an_editors_changes,
     pages_added_under_one_deep_page_at_once,
+    allowed_adds_beside_an_editors_moves,
+    moves_beside_an_editors_bulk_actions,
     a_change_the_database_ends_is_tried_again,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,

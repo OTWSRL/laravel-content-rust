@@ -16,7 +16,7 @@ use otwdesign_admin::{AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fin
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
-use crate::bulk::held_by_key;
+use crate::bulk::rows_held_by_key;
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
 };
@@ -120,6 +120,35 @@ fn stored(kind: Kind, id: i64) -> Builder {
             "created_at",
         ])
         .add_select([known_as()])
+}
+
+/// The page `id` and the pages `line`, held: one statement, by their keys and in the order of
+/// their keys ([`rows_held_by_key`]). The page itself is read whole, as a save reads the entry
+/// it holds; of the pages of the line only what says where each stands is read, and neither
+/// body nor excerpt, which a page may have half a million characters of.
+fn page_and_line(kind: Kind, id: i64, line: &[(i64, Option<i64>)]) -> Builder {
+    let mut keys: Vec<i64> = line.iter().map(|(page, _)| *page).collect();
+    keys.push(id);
+
+    rows_held_by_key(kind, keys)
+        .select([
+            "id",
+            "title",
+            "slug",
+            "public_slug",
+            "status",
+            "trashed_status",
+            "author_id",
+            "parent_id",
+            "menu_order",
+            "published_at",
+            "created_at",
+        ])
+        .add_select([
+            db::raw!("case when id = {id} then body else '' end").alias("body"),
+            db::raw!("case when id = {id} then excerpt else '' end").alias("excerpt"),
+            known_as(),
+        ])
 }
 
 /// The entry `id` of `kind`, for someone with `sight`, read once for a request however many
@@ -385,12 +414,12 @@ const _: () = assert!(MAX_DEPTH == 10);
 /// judged by, read in one statement that holds nothing and answers with eleven rows at most
 /// however many pages there are.
 ///
-/// It is read with nothing held so that a refusal holds nothing. The statement this replaces
-/// held the line as it read it, and only then asked whether the parent was the person's to
-/// choose: someone with the least a page's screen asks for, naming the key of a page they
-/// aren't shown, held the rows of that page's line for the time of each refused request, and a
-/// flood of those ended an editor's changes to those pages (the fourth review). Whoever is
-/// refused here has held nothing but, for a move, their own page.
+/// It is read with nothing held so that a refusal holds nothing, and so that an add holds
+/// nothing at all. An earlier form held the line as it read it, and only then asked whether the
+/// parent was the person's to choose: someone with the least a page's screen asks for, naming
+/// the key of a page they aren't shown, held the rows of that page's line for the time of each
+/// refused request, and a flood of those ended an editor's changes to those pages (the fourth
+/// review). Whoever is refused here has held nothing but, for a move, their own page.
 ///
 /// The walk up goes from a page to the page its row names, by the key, one level past
 /// [`MAX_DEPTH`] at most. Whether a row of the line is a page is read from the row here, by the
@@ -409,10 +438,12 @@ const _: () = assert!(MAX_DEPTH == 10);
 /// one: they choose by their own estimate, which after many rows were written at once is of a
 /// table that is no longer there.
 ///
-/// The count is read here, with the moved page's own row already held by its save and nothing
-/// else. That is enough: whatever would put more under the moved page, a new page under one of
-/// them or another page moved there, holds the line above its new parent first, and the moved
-/// page is in that line.
+/// The count is read here, with nothing held. Another page that is MOVED under the moved one,
+/// or under a page below it, holds the line above its new parent, and the moved page is in that
+/// line: of the two moves one holds first, and the other then finds its line changed. A page
+/// that is ADDED there holds nothing and waits for nobody: added in the same moment as this
+/// move, it can come to stand an eleventh level deep. That is left as it is, and said in the
+/// README: a line is walked ten steps and no further wherever it is read, whatever is stored.
 async fn line_above(parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Above>> {
     let last = i64::try_from(MAX_DEPTH + 1)?;
     let signed = matches!(driver(), Some(Driver::MySql | Driver::MariaDb));
@@ -426,43 +457,10 @@ async fn line_above(parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Abov
          ) select id as line_id, step as line_step from line) line \
          join content_entries on content_entries.id = line.line_id"
     );
-    let below = match (moved, signed) {
-        (None, true) => db::raw!("cast(0 as signed)"),
-        (None, false) => db::raw!("cast(0 as bigint)"),
-        (Some(moved), true) => db::raw!(
-            "(select cast(coalesce(max(case \
-                 when c9.id is not null then 9 when c8.id is not null then 8 \
-                 when c7.id is not null then 7 when c6.id is not null then 6 \
-                 when c5.id is not null then 5 when c4.id is not null then 4 \
-                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as signed) \
-             from content_entries c1 force index (content_entries_parent_id_index) \
-             left join content_entries c2 force index (content_entries_parent_id_index) on c2.parent_id = c1.id and c2.id <> {moved} \
-             left join content_entries c3 force index (content_entries_parent_id_index) on c3.parent_id = c2.id and c3.id <> {moved} \
-             left join content_entries c4 force index (content_entries_parent_id_index) on c4.parent_id = c3.id and c4.id <> {moved} \
-             left join content_entries c5 force index (content_entries_parent_id_index) on c5.parent_id = c4.id and c5.id <> {moved} \
-             left join content_entries c6 force index (content_entries_parent_id_index) on c6.parent_id = c5.id and c6.id <> {moved} \
-             left join content_entries c7 force index (content_entries_parent_id_index) on c7.parent_id = c6.id and c7.id <> {moved} \
-             left join content_entries c8 force index (content_entries_parent_id_index) on c8.parent_id = c7.id and c8.id <> {moved} \
-             left join content_entries c9 force index (content_entries_parent_id_index) on c9.parent_id = c8.id and c9.id <> {moved} \
-             where c1.parent_id = {moved} and c1.id <> {moved})"
-        ),
-        (Some(moved), false) => db::raw!(
-            "(select cast(coalesce(max(case \
-                 when c9.id is not null then 9 when c8.id is not null then 8 \
-                 when c7.id is not null then 7 when c6.id is not null then 6 \
-                 when c5.id is not null then 5 when c4.id is not null then 4 \
-                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as bigint) \
-             from content_entries c1 \
-             left join content_entries c2 on c2.parent_id = c1.id and c2.id <> {moved} \
-             left join content_entries c3 on c3.parent_id = c2.id and c3.id <> {moved} \
-             left join content_entries c4 on c4.parent_id = c3.id and c4.id <> {moved} \
-             left join content_entries c5 on c5.parent_id = c4.id and c5.id <> {moved} \
-             left join content_entries c6 on c6.parent_id = c5.id and c6.id <> {moved} \
-             left join content_entries c7 on c7.parent_id = c6.id and c7.id <> {moved} \
-             left join content_entries c8 on c8.parent_id = c7.id and c8.id <> {moved} \
-             left join content_entries c9 on c9.parent_id = c8.id and c9.id <> {moved} \
-             where c1.parent_id = {moved} and c1.id <> {moved})"
-        ),
+    let below = match moved {
+        None if signed => db::raw!("cast(0 as signed)"),
+        None => db::raw!("cast(0 as bigint)"),
+        Some(moved) => levels_below(moved, signed),
     };
 
     db::table(line)
@@ -482,6 +480,71 @@ async fn line_above(parent: i64, moved: Option<i64>) -> laravel::Result<Vec<Abov
         .order_by(db::raw!("line.line_step"))
         .get()
         .await
+}
+
+/// How many levels of pages are under the page `moved`, as an expression: see [`line_above`]
+/// for why it is written as nine joins and what MySQL and MariaDB are told.
+fn levels_below(moved: i64, signed: bool) -> db::Raw {
+    if signed {
+        db::raw!(
+            "(select cast(coalesce(max(case \
+                 when c9.id is not null then 9 when c8.id is not null then 8 \
+                 when c7.id is not null then 7 when c6.id is not null then 6 \
+                 when c5.id is not null then 5 when c4.id is not null then 4 \
+                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as signed) \
+             from content_entries c1 force index (content_entries_parent_id_index) \
+             left join content_entries c2 force index (content_entries_parent_id_index) on c2.parent_id = c1.id and c2.id <> {moved} \
+             left join content_entries c3 force index (content_entries_parent_id_index) on c3.parent_id = c2.id and c3.id <> {moved} \
+             left join content_entries c4 force index (content_entries_parent_id_index) on c4.parent_id = c3.id and c4.id <> {moved} \
+             left join content_entries c5 force index (content_entries_parent_id_index) on c5.parent_id = c4.id and c5.id <> {moved} \
+             left join content_entries c6 force index (content_entries_parent_id_index) on c6.parent_id = c5.id and c6.id <> {moved} \
+             left join content_entries c7 force index (content_entries_parent_id_index) on c7.parent_id = c6.id and c7.id <> {moved} \
+             left join content_entries c8 force index (content_entries_parent_id_index) on c8.parent_id = c7.id and c8.id <> {moved} \
+             left join content_entries c9 force index (content_entries_parent_id_index) on c9.parent_id = c8.id and c9.id <> {moved} \
+             where c1.parent_id = {moved} and c1.id <> {moved})"
+        )
+    } else {
+        db::raw!(
+            "(select cast(coalesce(max(case \
+                 when c9.id is not null then 9 when c8.id is not null then 8 \
+                 when c7.id is not null then 7 when c6.id is not null then 6 \
+                 when c5.id is not null then 5 when c4.id is not null then 4 \
+                 when c3.id is not null then 3 when c2.id is not null then 2 else 1 end), 0) as bigint) \
+             from content_entries c1 \
+             left join content_entries c2 on c2.parent_id = c1.id and c2.id <> {moved} \
+             left join content_entries c3 on c3.parent_id = c2.id and c3.id <> {moved} \
+             left join content_entries c4 on c4.parent_id = c3.id and c4.id <> {moved} \
+             left join content_entries c5 on c5.parent_id = c4.id and c5.id <> {moved} \
+             left join content_entries c6 on c6.parent_id = c5.id and c6.id <> {moved} \
+             left join content_entries c7 on c7.parent_id = c6.id and c7.id <> {moved} \
+             left join content_entries c8 on c8.parent_id = c7.id and c8.id <> {moved} \
+             left join content_entries c9 on c9.parent_id = c8.id and c9.id <> {moved} \
+             where c1.parent_id = {moved} and c1.id <> {moved})"
+        )
+    }
+}
+
+/// How many levels of pages are under the page `moved`, read again once a move holds its
+/// rows: one statement.
+///
+/// The look counted them with nothing held, and between the look and the hold another move may
+/// have put a page under the moved one. Whoever does that holds the line above its new parent,
+/// and the moved page is in that line: so once this move holds the moved page, no other move
+/// can, and what is counted now stands until this move is kept. (A page ADDED there holds
+/// nothing: see [`takes_a_new_page`].)
+///
+/// It is the first plain read of the move's transaction, and comes after the hold. MySQL and
+/// MariaDB read every plain statement of a transaction as of its first one: read before the
+/// hold, the count would be the one the look already had.
+async fn levels_under(moved: i64) -> laravel::Result<usize> {
+    let signed = matches!(driver(), Some(Driver::MySql | Driver::MariaDb));
+    let below: Option<i64> = db::table(TABLE)
+        .filter(Entry::id.eq(moved))
+        .select([levels_below(moved, signed).alias("below")])
+        .value("below")
+        .await?;
+
+    Ok(below.map_or(0, |below| usize::try_from(below).unwrap_or(MAX_DEPTH)))
 }
 
 /// The line of pages above and including `parent`, nearest first, as `(page, the page above
@@ -533,73 +596,117 @@ fn no_such_parent() -> Invalid {
     Invalid::field(PARENT, "Choose one of the options for Parent.")
 }
 
-/// Whether `editing` may put the page `moved` (`None` for a new one) under the page `parent`:
-/// the parent is a page they could choose, as it is now, and the page fits under it with what
-/// is under it.
-///
-/// Two statements. The first reads the line above the parent with nothing held
-/// ([`line_above`]) and judges everything by it. A parent the person isn't shown, one in the
-/// Trash, one that isn't there, a post's key, the page itself or one under it, and a parent
-/// with no room all end there, each with nothing held, and the first five with one answer.
-///
-/// Only a parent that is theirs to choose has its line held, by the second: the line's rows by
-/// their keys, in the order of their keys, as a bulk action holds the rows it acts on
-/// ([`held_by_key`]). So two changes that hold some of the same pages ask for them in one
-/// order. A page is moved by writing its own row, which its move holds first; once a move or an
-/// add holds the line above its parent, no page of that line can go anywhere, and in particular
-/// not under the page being moved. Of two moves that would each put a page under the other,
-/// each holds its own page and then waits for the other's: the database ends one of the two,
-/// [`actor::change`] runs it again, and it finds its own page in the line. Two moves at once
-/// leave no loop among the pages.
-///
-/// What was judged is the line as it was read, and what is held is the line as it is then: the
-/// pointers of the held rows are held against the ones read, and the parent is asked again
-/// whether it is the person's to choose.
-async fn takes(
+/// What a person is told when their page, or a page above the parent they asked for, went on
+/// being moved for as long as their save was tried.
+const MOVED_MEANWHILE: &str =
+    "This page, or a page above that parent, was moved while this was saved. Nothing was changed: save again.";
+
+/// The line above a parent, as the look with nothing held read it, and what was read with it.
+struct Looked {
+    parent: i64,
+    /// `(page, the page above it)`, the parent first. Empty when the parent is no page.
+    line: Vec<(i64, Option<i64>)>,
+    /// Whether the parent, as it was read, is one `editing` could choose.
+    offered: bool,
+    /// How many levels the page takes that is to go there: itself and what is under it.
+    levels: usize,
+}
+
+/// Looks at the line above `parent` for the page `moved` (`None` for a new one), with nothing
+/// held: one statement ([`line_above`]).
+async fn looked(
     kind: Kind,
     editing: &Editing,
     now: Timestamp,
     moved: Option<i64>,
     parent: i64,
-) -> laravel::Result<Result<(), Invalid>> {
+) -> laravel::Result<Looked> {
     let read = line_above(parent, moved).await?;
     let line = line(kind, parent, &read);
     let offered = !line.is_empty() && read.first().is_some_and(|page| page.offered(editing, now));
-    if !offered {
-        return Ok(Err(no_such_parent()));
-    }
     // The page itself, and the levels of pages under it.
     let levels = 1 + read
         .first()
         .map_or(0, |page| usize::try_from(page.below).unwrap_or(MAX_DEPTH));
-    match fits(&line, moved, levels) {
-        Ok(()) => {}
-        Err(Misfit::Itself) => return Ok(Err(no_such_parent())),
-        Err(Misfit::TooDeep) => {
-            return Ok(Err(Invalid::field(
-                PARENT,
-                format!(
-                    "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
-                ),
-            )));
-        }
+
+    Ok(Looked {
+        parent,
+        line,
+        offered,
+        levels,
+    })
+}
+
+impl Looked {
+    /// Whether the page `moved` (`None` for a new one) may go under this parent, by what the
+    /// look read.
+    fn takes(&self, moved: Option<i64>) -> Result<(), Invalid> {
+        takes(&self.line, self.levels, moved, self.offered)
     }
-    let keys: Vec<i64> = line.iter().map(|(id, _)| *id).collect();
-    let held = held_by_key(kind, keys).await?;
-    let pointers: Vec<(i64, Option<i64>)> = held.iter().map(|page| (page.id, page.parent_id.0)).collect();
-    if !as_read(&line, &pointers) {
-        return Ok(Err(Invalid::field(
+}
+
+/// Whether a page that takes `levels` levels, the page `moved` or a new one, may go under the
+/// parent whose `line` this is: the parent is one to choose (`offered`, as whoever asks judges
+/// it), and the page fits under it.
+///
+/// A parent the person isn't shown, one in the Trash, one that isn't there, a post's key, and
+/// the page itself or one under it are told apart by nothing: one answer.
+fn takes(line: &[(i64, Option<i64>)], levels: usize, moved: Option<i64>, offered: bool) -> Result<(), Invalid> {
+    if !offered {
+        return Err(no_such_parent());
+    }
+    match fits(line, moved, levels) {
+        Ok(()) => Ok(()),
+        Err(Misfit::Itself) => Err(no_such_parent()),
+        Err(Misfit::TooDeep) => Err(Invalid::field(
             PARENT,
-            "A page above that parent was moved while this was saved. Nothing was changed: save again.",
-        )));
+            format!(
+                "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
+            ),
+        )),
     }
-    let still = held.iter().find(|page| page.id == parent).is_some_and(|page| {
-        let standing = page.standing();
+}
 
-        !standing.in_trash() && editing.sees(&standing, now)
-    });
+/// Whether `editing` may put a NEW page under the page `parent`: one statement, which reads the
+/// line above the parent with nothing held, and nothing more.
+///
+/// An add holds no row of any page. So it waits for nobody and nobody waits for it: it can't
+/// end an editor's move, and no move can end it or make it fail. (Twice an add held the line
+/// above its parent: walking up, and then by the keys from the lowest. Both times allowed adds
+/// from whoever may add a page ended an editor's changes to the pages of that line; the fourth
+/// and fifth reviews.) What an add gives up for that is said in the README under "Left as it
+/// is": added in the same moment as a move above it, a page can come to stand an eleventh level
+/// deep, and added under a page that goes to the Trash or is deleted in that moment, it keeps
+/// that parent.
+async fn takes_a_new_page(
+    kind: Kind,
+    editing: &Editing,
+    now: Timestamp,
+    parent: i64,
+) -> laravel::Result<Result<(), Invalid>> {
+    let looked = looked(kind, editing, now, None, parent).await?;
 
-    Ok(if still { Ok(()) } else { Err(no_such_parent()) })
+    Ok(looked.takes(None))
+}
+
+/// What a move holds beside the page it moves: the line above the new parent, as it was read
+/// with nothing held and found unchanged once it was held, and the parent's own row as held.
+struct Leaning<'a> {
+    looked: &'a Looked,
+    /// Where the parent stands now that its row is held.
+    parent: Standing,
+    /// How many levels the moved page takes, counted again behind the hold.
+    levels: usize,
+}
+
+impl Leaning<'_> {
+    /// Asked again: of the parent as it is held, of the person as they are now, and of what is
+    /// under the moved page now that it is held.
+    fn takes(&self, editing: &Editing, now: Timestamp, moved: i64) -> Result<(), Invalid> {
+        let offered = !self.parent.in_trash() && editing.sees(&self.parent, now);
+
+        takes(&self.looked.line, self.levels, Some(moved), offered)
+    }
 }
 
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
@@ -991,11 +1098,12 @@ async fn slug_for(
 ///
 /// A form that asks for the parent the page has, or for none, is answered from the form and
 /// the page's own row: nothing is read of any other page. One that asks for another parent is
-/// a move, and is judged by [`takes`].
+/// a move when the page is there already (`leaning`: what [`save`] looked at and holds for it),
+/// and for a new page it is judged by one look ([`takes_a_new_page`]).
 async fn place(
     kind: Kind,
     editing: &Editing,
-    current: Option<&Stored>,
+    current: Option<(&Stored, Option<&Leaning<'_>>)>,
     values: &Values,
     now: Timestamp,
 ) -> laravel::Result<Result<(Option<i64>, i32), Invalid>> {
@@ -1011,12 +1119,20 @@ async fn place(
             }
         },
     };
-    let stored = current.and_then(|entry| entry.parent_id.0);
+    let stored = current.and_then(|(entry, _)| entry.parent_id.0);
     let parent = match asked_parent(values) {
         Ok(asked) if asked == stored => stored,
         Ok(None) => None,
         Ok(Some(parent)) => {
-            if let Err(invalid) = takes(kind, editing, now, current.map(|entry| entry.id), parent).await? {
+            let taken = match current {
+                None => takes_a_new_page(kind, editing, now, parent).await?,
+                Some((entry, Some(leaning))) if leaning.looked.parent == parent => {
+                    leaning.takes(editing, now, entry.id)
+                }
+                // A move that was not looked at and held for is none this save makes.
+                Some(_) => Err(Invalid::field(PARENT, MOVED_MEANWHILE)),
+            };
+            if let Err(invalid) = taken {
                 return Ok(Err(invalid));
             }
             Some(parent)
@@ -1154,36 +1270,103 @@ impl Showed {
     }
 }
 
+/// What a save's request brought, and what it knew when it arrived.
+#[derive(Clone, Copy)]
+struct Arrived<'a> {
+    entered: &'a Entered,
+    values: &'a Values,
+    /// What the form says it showed, when it says.
+    drawn: Option<&'a str>,
+    showed: Showed,
+}
+
 /// What a save found once it held the entry and had read everything again.
 enum Saved {
-    Done { actor: i64, entry: i64, status: Status },
+    Done {
+        actor: i64,
+        entry: i64,
+        status: Status,
+    },
     Gone,
     Refused(Invalid),
+    /// The page was moved, or a page of the line above the parent it asks for was, between
+    /// what this try knew and what it then held. Nothing was written. It carries the parent the
+    /// page's row names now, for the next try to go by.
+    Meanwhile(Option<i64>),
 }
 
 /// Saves an entry, inside a transaction.
 ///
-/// The entry's own row is the one row a save holds, unless it moves a page: a move then holds
-/// the line of pages above the parent it asks for, a handful of rows ([`line_above`]).
+/// A save that moves nothing holds one row, the entry's own. A save that MOVES a page holds
+/// that page and the line of pages above the parent it asks for, eleven rows at most, and all
+/// of them in one statement, by their keys and in the order of their keys
+/// ([`rows_held_by_key`]): there is one order in which a change holds the rows of this table,
+/// and a move has no other, its own page included.
 ///
-/// `showed` is the parent the page's form shows, as this request read it on its way in.
+/// So that the page's own row is not held first, whether the save is a move is decided before
+/// anything is held, by [`update`]: from `named`, the parent the page's row was last seen to
+/// name. A move comes here with `looked`, the line above the parent it asks for as it was read
+/// with nothing held, and found to be one the person may choose and one with room: a move that
+/// is refused never comes here, and holds nothing. Here the rows are held, and what is held is
+/// held against what was known: the parent the page names, and every pointer of the line. Where
+/// either changed meanwhile, nothing is written and the answer is [`Saved::Meanwhile`]:
+/// [`update`] looks again and runs the save again, by what the rows said. What is under the
+/// moved page is counted again behind the hold ([`levels_under`]).
+///
+/// Of two moves that would each put a page under the other, both ask for the same rows in the
+/// same order: one holds them first and is made, and the other then finds the line changed,
+/// looks again, and finds its own page in the line above the parent it asked for. Two moves at
+/// once leave no loop among the pages, and the database has no deadlock to break between them.
+///
+/// `request.showed` is the parent the page's form shows, as the request read it on its way in.
 async fn save<U: AdminUser>(
     kind: Kind,
     id: i64,
-    entered: &Entered,
-    values: &Values,
-    drawn: Option<&str>,
-    showed: Showed,
+    request: &Arrived<'_>,
+    named: Option<i64>,
+    looked: Option<&Looked>,
 ) -> laravel::Result<Saved> {
-    // One row, asked for as every held row is: in the order of the keys.
-    let entry: Vec<Stored> = stored(kind, id)
-        .order_by(Entry::id.asc())
-        .lock_for_update()
-        .get()
-        .await?;
-    let Some(entry) = entry.into_iter().next() else {
-        return Ok(Saved::Gone);
+    let Arrived {
+        entered,
+        values,
+        drawn,
+        showed,
+    } = *request;
+    let (entry, leaning) = match looked {
+        None => {
+            // One row, asked for as every held row is: in the order of the keys.
+            let entry: Vec<Stored> = stored(kind, id)
+                .order_by(Entry::id.asc())
+                .lock_for_update()
+                .get()
+                .await?;
+            let Some(entry) = entry.into_iter().next() else {
+                return Ok(Saved::Gone);
+            };
+
+            (entry, None)
+        }
+        Some(looked) => {
+            let held: Vec<Stored> = page_and_line(kind, id, &looked.line).get().await?;
+            let (mut own, line): (Vec<Stored>, Vec<Stored>) = held.into_iter().partition(|row| row.id == id);
+            let Some(entry) = own.pop() else {
+                return Ok(Saved::Gone);
+            };
+            let pointers: Vec<(i64, Option<i64>)> = line.iter().map(|page| (page.id, page.parent_id.0)).collect();
+            let parent = line.iter().find(|page| page.id == looked.parent).map(Stored::standing);
+            let Some(parent) = parent.filter(|_| as_read(&looked.line, &pointers)) else {
+                return Ok(Saved::Meanwhile(entry.parent_id.0));
+            };
+            let levels = 1 + levels_under(id).await?;
+
+            (entry, Some(Leaning { looked, parent, levels }))
+        }
     };
+    // The parent the row names is the one this try went by, or the try was decided by what is
+    // no longer so: a page that was moved meanwhile.
+    if kind == Kind::Page && entry.parent_id.0 != named {
+        return Ok(Saved::Meanwhile(entry.parent_id.0));
+    }
     // Who is asking, read again now that the entry is held.
     let actor = actor::now::<U>(entered, kind, Door::Save).await?;
     let editing = actor.editing(kind).await?;
@@ -1228,7 +1411,7 @@ async fn save<U: AdminUser>(
     };
     let was_published = standing.status == Status::Publish;
     let date = date_after_save(now, entry.date(), chosen, was_published, asked == Status::Publish);
-    let (parent_id, menu_order) = match place(kind, &editing, Some(&entry), values, now).await? {
+    let (parent_id, menu_order) = match place(kind, &editing, Some((&entry, leaning.as_ref())), values, now).await? {
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
@@ -1297,15 +1480,48 @@ pub(crate) async fn update<U: AdminUser>(
     let (values, drawn) = (values.clone(), seen(request).map(str::to_owned));
 
     let saved = actor::to_the_end(async move {
-        let saved = actor::change(async |_| {
-            Ok(
-                match save::<U>(kind, id, &entered, &values, drawn.as_deref(), showed).await? {
+        let request = Arrived {
+            entered: &entered,
+            values: &values,
+            drawn: drawn.as_deref(),
+            showed,
+        };
+        // The parent the page's row was last seen to name: as the request read it, and then as
+        // each try found it.
+        let (mut tries, mut named) = (0, showed.named);
+        let saved = loop {
+            tries += 1;
+            // Whether this save moves the page, by the parent its row was last seen to name. A
+            // move looks at the line above the parent it asks for before any transaction is
+            // begun and with nothing held, and is judged there by what the person held when the
+            // request arrived: one that is refused holds nothing, its own page included.
+            let looked = match asked_parent(&values) {
+                Ok(Some(parent)) if kind == Kind::Page && Some(parent) != named => {
+                    let looked = looked(kind, &editing, laravel::now().timestamp(), Some(id), parent).await?;
+                    if let Err(invalid) = looked.takes(Some(id)) {
+                        break Ok(Err(invalid));
+                    }
+                    Some(looked)
+                }
+                _ => None,
+            };
+            let saved = actor::change(async |_| {
+                Ok(match save::<U>(kind, id, &request, named, looked.as_ref()).await? {
                     Saved::Refused(invalid) => Err(invalid),
                     saved => Ok(saved),
-                },
-            )
-        })
-        .await;
+                })
+            })
+            .await;
+            // A save that found the page, or the line above its new parent, moved between what
+            // it knew and what it held wrote nothing and has let go of everything. It is run
+            // again from its start, in a transaction of its own, by what the rows said; after
+            // as many tries as a change the database ended is given, the person is told.
+            match saved {
+                Ok(Ok(Saved::Meanwhile(now))) if tries < actor::ATTEMPTS => named = now,
+                Ok(Ok(Saved::Meanwhile(_))) => break Ok(Err(Invalid::field(PARENT, MOVED_MEANWHILE))),
+                saved => break saved,
+            }
+        };
         let saved = slug_taken(saved)?;
         // Said once the change is kept, and by the task that made it.
         if let Ok(Saved::Done { actor, entry, status }) = &saved {
