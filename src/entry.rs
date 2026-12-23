@@ -507,10 +507,11 @@ fn public_now(kind: Kind) -> Builder<Entry> {
 /// };
 /// ```
 ///
-/// The database is asked for the slug and compares it its own way, which is also how its unique
-/// index holds two slugs apart. PostgreSQL and SQLite find an entry under its slug's exact
-/// spelling. MySQL and MariaDB hold `Summer-Sale`, `summér-sale` and `summer-sale` for one slug:
-/// only one entry can have it, and it is found under each.
+/// An entry is found under its public slug as it is stored, letter for letter, on every
+/// database. The database finds the row by its unique index, which on MySQL and MariaDB holds
+/// `Summer-Sale`, `summér-sale` and `summer-sale` for one slug, and on MariaDB `summer-sale `
+/// with a space after it too; the row it finds is then held against the slug asked for, so
+/// none of those answers for another.
 ///
 /// # Errors
 ///
@@ -527,7 +528,12 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     // twenty thousand posts).
     let found = public_now(kind).filter(Entry::public_slug.eq(slug)).get().await?;
 
-    Ok(found.into_iter().next())
+    // The database compared the slug its own way. The entry's address is the one spelling it
+    // is stored under: a page that answered at every spelling the database folds into it
+    // would have no end of addresses.
+    Ok(found
+        .into_iter()
+        .find(|entry| entry.public_slug.as_deref() == Some(slug)))
 }
 
 #[cfg(test)]

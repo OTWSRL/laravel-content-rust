@@ -276,12 +276,13 @@ the entry is published or scheduled and nothing otherwise, on all four databases
 review and an entry in the Trash keep the slug their author asked for, whoever else has it: they take no slug away
 from anyone. A post and a page may share a slug.
 
-Whether two slugs are one is the database's to say, and it is asked: which slugs are taken, and which entry a slug
-finds, are comparisons the database makes, the way its unique index makes them. For the slugs the package writes
-(lowercase letters, digits and hyphens) every database agrees. For a slug that something else stored with a
-capital or an accent they don't: PostgreSQL and SQLite hold `Hello`, `héllo` and `hello` for three slugs, MySQL
-and MariaDB for one. So on those two an entry published as `hello` beside a stored `Hello` is given `hello-2`, at
-its first save (`a_slug_another_spelling_holds_is_taken_where_the_database_says_so`).
+Whether a slug is taken is the database's to say, and it is asked: which slugs are taken is a comparison the
+database makes, the way its unique index makes it. For the slugs the package writes (lowercase letters, digits and
+hyphens) every database agrees. For a slug that something else stored with a capital or an accent they don't:
+PostgreSQL and SQLite hold `Hello`, `héllo` and `hello` for three slugs, MySQL and MariaDB for one. So on those two
+an entry published as `hello` beside a stored `Hello` is given `hello-2`, at its first save
+(`a_slug_another_spelling_holds_is_taken_where_the_database_says_so`). Which entry a slug finds is narrower: the
+entry whose public slug is that slug letter for letter, on every database (see "Reading what is published").
 
 - Left empty, the slug is made from the title, by Spatie's sluggable package: `Crème brûlée` is `creme-brulee`,
   `Привет, мир` is `privet-mir`, punctuation is dropped. A title that leaves nothing, such as `!!!`, gives `post` or
@@ -382,12 +383,13 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
 - `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
   `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Don't `.get()` every entry with
   its body to show ten titles.
-- `find_published(kind, slug)` is one entry or `None`. The database compares the slug, as its unique index does:
-  see "Slugs". On PostgreSQL and SQLite an entry is found under its public slug's exact spelling and no other. On
-  MySQL and MariaDB it is also found under the spellings those two hold for the same slug (`Summer-Sale`,
-  `summér-sale`), so one entry there can answer at more than one address; no two entries can answer at one. A
-  slug that something else stored with a capital or an accent has a page under its own spelling everywhere
-  (`an_entry_is_found_under_its_slug_as_the_database_compares_it`).
+- `find_published(kind, slug)` is one entry or `None`. An entry is found under its public slug's own spelling and
+  no other, on all four databases: MySQL and MariaDB hold `Summer-Sale` and `summér-sale` for the slug
+  `summer-sale`, and MariaDB `summer-sale ` with a space after it too, and the row they find is held against the
+  slug that was asked for before it is handed out. So one entry answers at one address, and no two entries at
+  one. A slug that something else stored with a capital or an accent has a page under that spelling
+  (`an_entry_is_found_under_its_public_slugs_own_spelling_and_no_other`). The slug is compared as it is handed
+  in: a route that takes it from an address hands in what the framework decoded.
 - Neither hands out an entry before its date, whatever wrote the row and however its date is spelled, and
   `.count()` counts what `.get()` hands out. PostgreSQL, MySQL and MariaDB keep a date as a moment. SQLite keeps
   it as text and compares it as text: there a date in another spelling than the framework's makes the row one

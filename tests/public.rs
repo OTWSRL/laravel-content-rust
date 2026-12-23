@@ -94,8 +94,11 @@ async fn only_what_is_published_and_due_comes_out(app: Application) -> laravel::
     ] {
         assert!(find_published(Kind::Post, other).await?.is_none(), "{other:?}");
     }
-    // Capitals, an accent and a space at the end are the database's to compare, as its unique
-    // index compares them: see `an_entry_is_found_under_its_slug_as_the_database_compares_it`.
+    // Nor do capitals, an accent or a space at the end, which MySQL and MariaDB compare as the
+    // slug itself: see `an_entry_is_found_under_its_public_slugs_own_spelling_and_no_other`.
+    for other in ["Older", "OLDER", "ölder", "older ", "older\t"] {
+        assert!(find_published(Kind::Post, other).await?.is_none(), "{other:?}");
+    }
     // The body comes out as it is stored.
     let older = find_published(Kind::Post, "older").await?.unwrap();
     assert_eq!(older.body, "<p>Older</p>");
@@ -399,13 +402,13 @@ async fn a_published_row_with_a_remembered_status_nobody_knows_is_not_public(app
     Ok(())
 }
 
-/// A slug is looked up by the database, which compares it its own way: the way its unique index
-/// holds two slugs apart. So a stored slug with a capital or an accent, which only something
-/// else could have written, has a page under its own spelling on every database. PostgreSQL and
-/// SQLite find it under that spelling alone. MySQL and MariaDB hold `Pub-Capital` and
-/// `pub-capital` for one slug, which only one entry can have, and find the entry under each.
+/// An entry answers at one address: its public slug, spelled exactly as it is stored. MySQL and
+/// MariaDB hold `Pub-Capital` and `pub-capital` for one slug, and MariaDB a slug with a space
+/// after it too: their unique index lets only one entry have it, and the lookup finds that
+/// entry's row by it. The row found is then held against the slug asked for, so the entry is
+/// found under its own spelling and no other, on every database.
 #[laravel::test(app = create)]
-async fn an_entry_is_found_under_its_slug_as_the_database_compares_it(app: Application) -> laravel::Result<()> {
+async fn an_entry_is_found_under_its_public_slugs_own_spelling_and_no_other(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));
     let eve = account_as("Eve", "editor").await?;
     let at = moment("2026-12-01T00:00:00Z");
@@ -428,24 +431,25 @@ async fn an_entry_is_found_under_its_slug_as_the_database_compares_it(app: Appli
         let found = find_published(Kind::Post, stored_as).await?;
         assert_eq!(found.map(|entry| entry.title).as_deref(), Some(title), "{stored_as:?}");
     }
-    // Under another spelling, it is found where the database holds the two for one slug, which
-    // is where its unique index would refuse a second entry under the other spelling.
+    // Under another spelling it is found nowhere, though MySQL and MariaDB hold the two for one
+    // slug: there the unique index refuses a second entry under the other spelling.
     let folds = matches!(driver().as_str(), "mysql" | "mariadb");
     // MariaDB's collations hold a space at the end for nothing; MySQL 8's default doesn't.
     let pads = driver() == "mariadb";
-    for (asked, title, one_slug) in [
-        ("pub-capital", "Capital", folds),
-        ("PUB-CAPITAL", "Capital", folds),
-        ("pub-accent", "Accent", folds),
-        ("PUB-PLAIN", "Plain", folds),
-        ("pub-trailing", "Trailing", pads),
-        ("pub-plain ", "Plain", pads),
-        ("pub-plain-", "Plain", false),
-        ("pub_plain", "Plain", false),
+    for (asked, one_slug) in [
+        ("pub-capital", folds),
+        ("PUB-CAPITAL", folds),
+        ("pub-accent", folds),
+        ("PUB-PLAIN", folds),
+        ("pub-trailing", pads),
+        ("pub-plain ", pads),
+        ("pub-plain  ", pads),
+        ("pub-plain-", false),
+        ("pub_plain", false),
     ] {
         let found = find_published(Kind::Post, asked).await?.map(|entry| entry.title);
-        assert_eq!(found.as_deref(), one_slug.then_some(title), "{asked:?}");
-        // The unique index says the same of the two spellings.
+        assert_eq!(found, None, "{asked:?}");
+        // The unique index is what holds the two spellings for one slug, where the database does.
         let second = db::table(TABLE)
             .insert(values! {
                 "type": "post",
@@ -466,7 +470,7 @@ async fn an_entry_is_found_under_its_slug_as_the_database_compares_it(app: Appli
         assert_eq!(
             second.is_err(),
             one_slug,
-            "{asked:?}: the index and the lookup compare alike"
+            "{asked:?}: the index holds this spelling for a slug that is taken"
         );
         db::table(TABLE).filter(db::col("title").eq("Second")).delete().await?;
     }
