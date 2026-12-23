@@ -416,6 +416,14 @@ impl<U: AdminUser> Resource for Entries<U> {
         Ok(self.kind == Kind::Page && key == form::PARENT)
     }
 
+    /// Yes: an add and a save ask the transaction they write in whether a body the admin's
+    /// filter wrote is stored whole there, and are refused where it isn't
+    /// (`Entered::body_is_stored_whole`). The admin's own look, on a connection that may not be
+    /// the one that writes, is then not taken.
+    fn asks_its_own_connection(&self) -> bool {
+        true
+    }
+
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
         form::create::<U>(self.kind, request, values).await
     }

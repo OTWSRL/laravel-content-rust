@@ -6,7 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, filtered, kept_as_stored, stores_text_whole};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -121,6 +121,9 @@ pub(crate) struct Entered {
     actor: Actor,
     password: Kept,
     body: Body,
+    /// Whether the admin's filter wrote the body this request carries
+    /// ([`filtered`](otwdesign_admin::filtered)): a text that is safe only whole.
+    filter_wrote_the_body: bool,
 }
 
 impl Entered {
@@ -147,6 +150,27 @@ impl Entered {
             _ => Ok(held == Some(sent)),
         }
     }
+
+    /// Whether the body this request carries is stored whole, or not at all, by the connection
+    /// the change writes on: asked of `tx`, the change's own transaction, before the body is
+    /// written.
+    ///
+    /// A body the admin's filter wrote is made of tags the filter closed. MySQL and MariaDB
+    /// outside strict mode shorten a text that doesn't fit its column, or its connection's
+    /// character set, and store the rest: a body cut inside a tag leaves it open, and whatever
+    /// a page prints next is read as part of it, which the same person's next text can finish
+    /// with a handler of their own. The column here holds every body the form takes; the
+    /// table's owner may have changed it, and the connection is the application's. So the
+    /// connection is asked, here and each time: one statement on MySQL and MariaDB
+    /// ([`stores_text_whole`]), none on PostgreSQL and SQLite, and none anywhere for a body the
+    /// filter did not write (from someone who writes any HTML, sent back as it is stored, or
+    /// empty). It is asked on the transaction that writes, since the mode is a connection's
+    /// own and another connection of the pool may be in another; the screens tell the admin so
+    /// ([`asks_its_own_connection`](otwdesign_admin::Resource::asks_its_own_connection)), and
+    /// the admin then asks nothing of its own.
+    pub(crate) async fn body_is_stored_whole(&self, tx: &mut Transaction<'_>) -> laravel::Result<bool> {
+        Ok(!self.filter_wrote_the_body || stores_text_whole(tx).await?)
+    }
 }
 
 /// The account behind this request, as it was when the request arrived. `body` is the key of
@@ -160,6 +184,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>)
     let actor = Actor::of(request)?;
     // The admin's own two answers, of what it read when the request arrived: the one it asked
     // before it handed the body on, and what it then did with a body it didn't filter.
+    let sent = body;
     let body = match body {
         Some(_) if actor.access.writes_any_html().await? => Body::AsWritten,
         Some(body) if kept_as_stored(request, body) => Body::AsStored,
@@ -170,6 +195,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>)
         actor,
         password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
         body,
+        filter_wrote_the_body: sent.is_some_and(|key| filtered(request, key)),
     })
 }
 

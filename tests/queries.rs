@@ -389,3 +389,63 @@ fn changes() -> [(&'static str, usize); 17] {
         ("delete a page that has no child", 9),
     ]
 }
+
+/// One number is above 0.1.0's, on two of the four databases and for one kind of save: a body
+/// the admin's filter wrote (someone whose HTML is filtered typed or changed it, and it says
+/// something) costs one statement more on MySQL and MariaDB, at an add and at a save.
+///
+/// The statement asks the connection the change writes on for its `sql_mode`, inside the
+/// change's own transaction. Outside strict mode those two servers shorten a text that doesn't
+/// fit and store the rest, and a filtered body cut inside a tag is finished by the same
+/// person's next text with a handler of their own: a script on the site (the fifth review ran
+/// it through the admin's own form). The mode is a connection's own, so it is asked on the
+/// connection that writes, each time, and nothing is remembered. PostgreSQL and SQLite are
+/// asked nothing, and neither is any server for a body from someone who writes any HTML, a
+/// body sent back as it is stored, or no body.
+#[laravel::test(app = create)]
+async fn a_filtered_body_costs_one_statement_where_the_server_can_shorten_it(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
+    let own = plant(
+        Kind::Post,
+        &people.author,
+        "Art's draft",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let edit = format!("/admin/posts/{}/edit", own.id);
+    let queries = Queries::listen();
+    let asks = usize::from(["mysql", "mariadb"].contains(&driver().as_str()));
+    let read_back = usize::from(driver() == "mysql");
+    let count = async |request: laravel::testing::TestRequest, session: &TestResponse| {
+        queries.take();
+        request.with_cookies_from(session).await.assert_redirect();
+        queries.take().len()
+    };
+    let add = |title: &str, body: &str| {
+        app.post("/admin/posts")
+            .form(form(&[("title", title), ("status", "draft"), ("body", body)]))
+    };
+    let save = |title: &str, body: &str| {
+        app.put(&edit)
+            .form(form(&[("title", title), ("status", "draft"), ("body", body)]))
+    };
+
+    let plain = count(add("No body", ""), &arts).await;
+    assert_eq!(plain, 5 + read_back, "an author's add with no body");
+    assert_eq!(count(add("A body", "<p>Text</p>"), &arts).await, plain + asks);
+    assert_eq!(count(add("An editor's body", "<p>Text</p>"), &eves).await, plain);
+    // The first save writes the body; the second sends it back as it is stored.
+    let changed = count(save("Saved", "<p>Text</p>"), &arts).await;
+    let kept = count(save("Saved again", "<p>Text</p>"), &arts).await;
+    assert_eq!(
+        changed,
+        kept + asks,
+        "a save that changes the body, beside one that keeps it"
+    );
+    assert_eq!(kept, 8, "an author's save with the body kept");
+    assert_eq!(count(save("An editor's", "<p>Other text</p>"), &eves).await, kept);
+
+    Ok(())
+}

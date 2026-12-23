@@ -137,6 +137,38 @@ whatever they may do in the admin, can have a body read up to the raised limit b
 admin's README, "The application's own rules", says the same; `a_raised_limit_is_for_the_forms_that_carry_a_body`
 sends both.)
 
+### A filtered body is stored whole or not at all
+
+A body from someone whose HTML is filtered (an Author or a Contributor as installed) is made of tags the admin's
+filter wrote and closed. Cut short inside a tag it is no longer safe: the tag is left open, and the same person's
+next text can finish it with a handler of their own, a script on the site. MySQL and MariaDB outside strict mode
+cut a text that doesn't fit its column or its connection's character set, and store the rest.
+
+The table as this package makes it holds every body the form takes, and both servers start in strict mode. Neither
+is this package's to keep that way: the table is its owner's to change, and the mode is each connection's own. So
+an add and a save whose body the filter wrote ask the connection they write on, inside their own transaction and
+just before the row is written, with one statement (`select @@SESSION.sql_mode`). Outside strict mode
+(`STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES`) the body is not stored, nothing else of the save is, and the form
+comes back with the body's own error: "Body can't be saved as formatted text on this site yet: its database
+shortens a text that doesn't fit, and formatted text that is cut short isn't safe to show. The site's owner has to
+switch the database's strict mode on." In strict mode the body is stored, and one that doesn't fit is the server's
+error with nothing stored.
+
+- **Who is asked, and what it costs:** one statement more on MySQL and MariaDB for such a save, and none on
+  PostgreSQL or SQLite, which don't cut. Nothing is asked for a body from someone who writes any HTML (an Editor
+  or an Administrator as installed), a body sent back as it is stored, or no body
+  (`a_filtered_body_costs_one_statement_where_the_server_can_shorten_it`).
+- **Nothing is remembered.** The next save may write on another connection of the pool, in another mode, so each
+  one asks its own. There is nothing here to fill, and nothing that holds.
+- **The screens tell the admin that they ask** (`Resource::asks_its_own_connection`), and the admin's own look,
+  on a connection that may not be the one that writes, is then not taken.
+- **Who it turns away:** only people whose HTML is filtered, on a site whose owner switched strict mode off, until
+  the owner switches it on. What they wrote comes back in the form.
+
+`a_filtered_body_is_not_stored_on_a_connection_that_would_shorten_it` puts every connection of the tests' pool
+outside strict mode and has an author add and save a body: refused, nothing stored, the entry as it was, on MySQL
+and on MariaDB; `in_strict_mode_a_filtered_body_is_stored_and_the_connection_asked_once` is the other half.
+
 ## Upgrading from 0.1.0
 
 What changes for a site that ran 0.1.0. Everything else works as it did.
@@ -147,7 +179,8 @@ What changes for a site that ran 0.1.0. Everything else works as it did.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
-- **No page and no change costs a statement more than in 0.1.0.** A page added under a parent costs six (seven on MySQL) and a move eleven, as before; the others cost what they did or less ("What a page costs").
+- **One change costs a statement more than in 0.1.0, on MySQL and MariaDB:** an add or a save whose body the admin's filter wrote (someone whose HTML is filtered typed or changed it) asks its connection whether it stores a text whole. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
+- **On MySQL and MariaDB outside strict mode, a body from someone whose HTML is filtered is no longer saved.** The form comes back with the body's own error until the site's owner switches strict mode on (`STRICT_TRANS_TABLES`, which both servers start with). 0.1.0 stored what fitted, cut where the column or the connection's character set ended. Editors' and Administrators' bodies are saved as before.
 - **A page of a loop can be moved under another page.** Where 0.1.0, an import or two moves at once left pages in a loop, a page of it is moved out to the top or under any page that has room; two moves at once no longer make such a loop.
 - **A save that sends a body back as it is stored is refused as out of date when the body was changed meanwhile**, for someone whose own HTML is filtered. 0.1.0 stored the old body again.
 - **A draft whose stored slug is empty is published under a slug made from its title.** 0.1.0 published it at no address.
@@ -687,7 +720,9 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
 The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
-number. None of them is above 0.1.0's. A save's count includes what the admin itself reads of the form before it hands the save on, and the
+number. One of them is above 0.1.0's, on two of the four databases: an add or a save whose body the admin's filter
+wrote runs one statement more on MySQL and MariaDB, the question whether the connection stores a text whole
+("A filtered body is stored whole or not at all"). Every other number is 0.1.0's or below it. A save's count includes what the admin itself reads of the form before it hands the save on, and the
 account and its grants read again inside the transaction.
 
 A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:

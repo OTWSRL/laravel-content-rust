@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use laravel::db::{self, Builder, Condition, Driver};
+use laravel::db::{self, Builder, Condition, Driver, Transaction};
 use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::prelude::Request;
@@ -27,6 +27,7 @@ use crate::when::Zone;
 const TITLE: &str = "title";
 const SLUG: &str = "slug";
 const BODY: &str = "body";
+const BODY_LABEL: &str = "Body";
 const EXCERPT: &str = "excerpt";
 const STATUS: &str = "status";
 const DATE: &str = "published_at";
@@ -744,7 +745,7 @@ fn form_fields(
             .max(slug::MAX)
             .under_title()
             .help(slug_help(address)),
-        Field::rich_text(BODY, "Body").max(MAX_BODY),
+        Field::rich_text(BODY, BODY_LABEL).max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
             .required()
@@ -1166,8 +1167,13 @@ fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result
     }
 }
 
-/// Adds an entry, inside a transaction.
-async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> laravel::Result<Result<Entry, Invalid>> {
+/// Adds an entry, inside the transaction `tx`.
+async fn add<U: AdminUser>(
+    tx: &mut Transaction<'_>,
+    kind: Kind,
+    entered: &Entered,
+    values: &Values,
+) -> laravel::Result<Result<Entry, Invalid>> {
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
@@ -1198,6 +1204,11 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
         Ok(slugs) => slugs.slug,
         Err(invalid) => return Ok(Err(invalid)),
     };
+    // The last thing asked before the row is written, so that a request refused for anything
+    // else has not cost its statement.
+    if !entered.body_is_stored_whole(tx).await? {
+        return Ok(Err(Invalid::shortened(BODY, BODY_LABEL)));
+    }
     // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
     let entry = create!(Entry {
         kind: kind,
@@ -1228,7 +1239,7 @@ pub(crate) async fn create<U: AdminUser>(
     let values = values.clone();
 
     actor::to_the_end(async move {
-        let added = slug_taken(actor::change(async |_| add::<U>(kind, &entered, &values).await).await)?;
+        let added = slug_taken(actor::change(async |tx| add::<U>(tx, kind, &entered, &values).await).await)?;
         // Said once the entry is kept, and by the task that added it.
         if let Ok(entry) = &added {
             tracing::info!(
@@ -1320,6 +1331,7 @@ enum Saved {
 ///
 /// `request.showed` is the parent the page's form shows, as the request read it on its way in.
 async fn save<U: AdminUser>(
+    tx: &mut Transaction<'_>,
     kind: Kind,
     id: i64,
     request: &Arrived<'_>,
@@ -1419,6 +1431,10 @@ async fn save<U: AdminUser>(
         Ok(slugs) => slugs,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
+    // The last thing asked before the row is written, as at an add.
+    if !entered.body_is_stored_whole(tx).await? {
+        return Ok(Saved::Refused(Invalid::shortened(BODY, BODY_LABEL)));
+    }
     // The row is written by its key: it is held. Every column a row this version knows depends
     // on is written, so a row that something else wrote in some other shape is from here on one
     // this version knows: its public slug follows the status and the slug, or stays the address
@@ -1505,8 +1521,8 @@ pub(crate) async fn update<U: AdminUser>(
                 }
                 _ => None,
             };
-            let saved = actor::change(async |_| {
-                Ok(match save::<U>(kind, id, &request, named, looked.as_ref()).await? {
+            let saved = actor::change(async |tx| {
+                Ok(match save::<U>(tx, kind, id, &request, named, looked.as_ref()).await? {
                     Saved::Refused(invalid) => Err(invalid),
                     saved => Ok(saved),
                 })
