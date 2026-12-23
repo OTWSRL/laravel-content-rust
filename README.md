@@ -141,13 +141,13 @@ sends both.)
 
 What changes for a site that ran 0.1.0. Everything else works as it did.
 
-- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
+- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. A table that is in `utf8mb4` itself keeps the collation its owner gave it, and its text columns are converted to that one; a table in another character set takes the collation the server gives `utf8mb4`. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs the admin's 0.1.1, and a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
-- **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when a page above the new parent was moved in the same moment: save again.
+- **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
-- **Adding a page under a parent costs one statement more: seven.** The parent's line is read with nothing held before it is held, so that a refused request holds no row of anyone's. Every other page and change costs what it did in 0.1.0 or less; a move costs eleven, as before.
+- **No page and no change costs a statement more than in 0.1.0.** A page added under a parent costs six (seven on MySQL) and a move eleven, as before; the others cost what they did or less ("What a page costs").
 - **A page of a loop can be moved under another page.** Where 0.1.0, an import or two moves at once left pages in a loop, a page of it is moved out to the top or under any page that has room; two moves at once no longer make such a loop.
 - **A save that sends a body back as it is stored is refused as out of date when the body was changed meanwhile**, for someone whose own HTML is filtered. 0.1.0 stored the old body again.
 - **A draft whose stored slug is empty is published under a slug made from its title.** 0.1.0 published it at no address.
@@ -195,6 +195,11 @@ its author and its status as they are then:
 The same rules decide at every door: what the list shows shut, what the edit screen opens, what a save writes and
 what each bulk action does to each ticked entry. A bulk action in which one ticked entry is not the person's to
 delete is refused whole, and changes nothing.
+
+A ticked entry is named by its key as a number is written: digits, and nothing else. White space around it is
+the form's and not the key's, as for every field the admin reads, so ` 7` names entry 7; another spelling of the
+number (`07`, `+7`, `7.0`) names nobody, and the action is refused whole. Either way the rules above are asked
+of the entry that was found (`an_id_a_view_and_a_search_are_taken_as_what_they_are`).
 
 ### What a person is shown
 
@@ -440,28 +445,54 @@ enough to hold a site up (the numbers are under "What a page costs"). Now:
   with nothing held (`a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there`).
 - **A save that leaves a page where it is reads no other page**, beyond asking, by its key, whether the parent
   it has is a page that is there.
-- **A move, and a page added under a parent, look first and hold afterwards.** One statement, holding nothing,
-  walks up from the asked parent, a page at a time and eleven at most, and for a move counts how many levels of
-  pages are under the page being moved. Everything is judged by that answer: whether the parent is the
-  person's to choose, whether the page itself is in that line (it would go under itself), and whether the line
-  and what is under the page would together make an eleventh level. Whoever is refused there has held no row of
-  anyone's. Only then are the pages of the line held, by their keys and in the order of their keys, as a bulk
-  action holds its rows; the held rows are compared with the ones read, and the parent is asked once more
-  whether it is one to choose. Where a page of the line was moved or deleted between the look and the hold, the
-  page is not put there ("A page above that parent was moved while this was saved. Nothing was changed: save
-  again.").
+- **A page added under a parent holds nothing.** One statement, holding nothing, walks up from the asked
+  parent, a page at a time and eleven at most. The add is judged by that answer (whether the parent is the
+  person's to choose, and whether the line would make an eleventh level), and the page is written. It costs
+  what it did in 0.1.0: six statements, seven on MySQL. A parent that is refused costs that one statement
+  (`a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there` reads from the statements sent that an
+  add, refused or made, holds no row). What an add that holds nothing leaves open is under "Left as it is",
+  below.
+- **A move has one order.** With nothing held it looks: the same walk up from the asked parent, and a count
+  of the levels of pages under the page being moved. Everything is judged by that answer: whether the parent
+  is the person's to choose, whether the page itself is in that line (it would go under itself), and whether
+  the line and what is under the page would together make an eleventh level. Whoever is refused there has
+  held no row of anyone's. Only then is anything held, and all of it in one statement: the page itself and
+  the pages of the line, by their keys and in the order of their keys, through the same function a bulk
+  action holds its rows with (`bulk::rows_held_by_key`; every change of this package that holds more than one
+  row holds them through it, and a save that moves nothing holds its one row). That is ten rows at most: the
+  page and a line of nine, a longer line having been refused at the look. Behind the hold the rows are
+  compared with what the look read: the page's own parent, and every pointer of the line. The parent is asked
+  once more whether it is one to choose, and the levels under the page are counted once more, since a page
+  may have been put under it meanwhile. Where the page or a page of the line was moved or deleted between
+  the look and the hold, the save lets go of everything and starts again from its look, three times in all,
+  and is then told "This page, or a page above that parent, was moved while this was saved. Nothing was
+  changed: save again."
 
-  Until 0.1.1's last review the line was held as it was read, and judged afterwards. Someone with the least a
-  page's screen asks for could then name the key of a page they aren't shown and hold its line for the time of
-  each refused request: a flood of those ended an editor's changes to those pages (13 to 56 transactions ended
-  by the server, an action answered "Other changes ... were in the way"), and a refused request waited behind
-  whoever was changing that line. `a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there` reads
-  from the statements sent that a refused add holds nothing and a refused save its own page alone;
-  `a_parent_that_is_refused_holds_nothing` of `tests/concurrency.py` holds the top of a line while such
-  requests are answered, `refused_parents_beside_an_editors_changes` floods an editor's bulk actions with them
-  and reads the server's own count of deadlocks, which stays where it was, and
-  `a_line_that_changes_while_it_is_waited_for_is_not_taken` changes the line, and then the parent, while an add
-  waits for it.
+  The two forms before this one each had two orders, and two reviews found what that costs. Held as it was
+  read, walking up, the line was held in the order of the tree, and a parent sent by hand held a line its
+  sender isn't shown (the fourth review). Held by its keys after the page's own row, a move held its page
+  first and the line second, and an add held the same line: one account with the least a page's screen asks
+  for, adding pages under a deep page on two to four connections, had the server end an editor's move of a
+  page of that line again and again, until the move was answered "Other changes ... were in the way" (the
+  fifth review: 10 of 12 moves on MySQL with two senders, 12 of 12 with four). With one order there is
+  nothing for the server to end. Run here on a release build, 23 December 2026, on PostgreSQL, MySQL and
+  MariaDB: that review's flood of adds on 1, 2, 4 and 16 connections, all 12 of the editor's moves made
+  each time, the slowest in 0.28 s; its burst of one move and eight adds in the same moment, thirty times,
+  30 moves and 240 adds made; a flood of the same account's moves of its own pages between two pages of
+  that line, all 12 made, the slowest in 0.52 s; and no deadlock on this table in any of them. (MySQL's own
+  count is not nought at sixteen senders. Its log of every deadlock, switched on for one such run, named
+  sixteen, each between two writes of the host's rate limiter to its `cache` table, and none on
+  `content_entries`.) `allowed_adds_beside_an_editors_moves`, `moves_beside_an_editors_bulk_actions` and
+  `pages_moved_under_each_other` of `tests/concurrency.py` run adds, moves, bulk actions and moves that cross
+  beside each other and read the server's own count of deadlocks, which stays where it was;
+  `a_parent_that_is_refused_holds_nothing` holds the top of a line while refused requests are answered, and
+  `a_line_that_changes_while_it_is_waited_for_is_not_taken` changes the line, and then the parent, while a
+  move waits for it.
+
+  Why not one lock for the whole tree, which would be simpler to reason about: there is no row of this
+  package's to hold for a kind without a new table; a named lock on MySQL and MariaDB belongs to a session
+  and not to a transaction, so it outlives a change that ends badly; and it would make every move of a kind
+  wait for every other, where now two moves wait for each other only when a page is in both their lines.
 - **The levels under a moved page are counted with no walk down.** The statement joins a page to the pages that
   name it as their parent, nine times, in the order written; each step asks for rows by the page they are
   under and by nothing else, so each goes by the index on the parent (MySQL and MariaDB are told to), and the
@@ -471,24 +502,71 @@ enough to hold a site up (the numbers are under "What a page costs"). Now:
   minutes, visitors' pages answering with an error meanwhile. The same move now takes 0.02 s there (the
   numbers are under "What a page costs"). The moved page itself is left out of the count at every step.
 
-**Two moves at once leave no loop.** A page is moved by writing its own row, which its move holds first; then
-the move holds the line above its new parent. Two moves that would each put a page under the other each hold
-their own page and then ask for the other's: the database ends one of the two, which is run again and then
-finds its own page in the line (see "What a change holds"). One of them is refused, and no page becomes its
-own ancestor. The same holds for a line that two moves at once would make deeper than ten levels. While
-nothing held the tree a reviewer found loops in 13 to 20 of 20 such tries on each server;
-`pages_moved_under_each_other` of `tests/concurrency.py` sends two pages each under the other, three in a ring
-and two lines of five levels each under the other's end, and a single loop or eleventh level is a round that
-ended wrong. Forty rounds of it on each server (debug build, 23 December 2026) sent 480 such sets of pages a
-server: 720 of their moves were made, which is every move that could be without closing a loop, and no page was
-left above itself on PostgreSQL, MySQL or MariaDB. Run against 0.1.0 the same round ends wrong with pages above
-themselves. On SQLite one change is written at a time, and the question does not arise.
+**Two moves at once leave no loop, and make no eleventh level.** Two moves that would each put a page under
+the other both ask for both pages, in the order of the keys: one waits for the other, then finds its own page
+moved and looks again, and at that look finds itself in the line. One of them is refused, and no page becomes
+its own ancestor. The same holds for a line two moves at once would make deeper than ten levels. While nothing
+held the tree a reviewer found loops in 13 to 20 of 20 such tries on each server; `pages_moved_under_each_other`
+sends two pages each under the other, three in a ring and two lines of five levels each under the other's end,
+and a single loop, eleventh level or deadlock is a round that ended wrong. The fifth review's own races
+(forty rounds of each on each server, release build, 23 December 2026): moves against moves in five shapes,
+no page above itself, no eleventh level, every request answered, and no deadlock. Run against 0.1.0 the same
+rounds end with pages above themselves. On SQLite one change is written at a time, and the question does not
+arise.
 
-What a move costs others: a move, and a new page added under a parent, wait while someone else's change holds a
-page of that line, and hold those few rows until they are done. Several pages added under one parent in the
-same moment ask for the same rows in the same order, and go one after another
-(`pages_added_under_one_deep_page_at_once`). A save that moves nothing, a deletion and everything about posts
-ask for none of them (`a_move_waits_for_the_line_above_its_parent_and_for_no_other_page`).
+**What a move's hold costs others**, measured (release build, 23 December 2026; an account with `edit_pages`
+alone moving sixteen draft pages of its own between two pages of one section as fast as sixteen connections
+send, 490 to 680 moves made in a run; an editor meanwhile moving a page of that section, saving another
+without moving it, and running bulk actions over the section and four of the flood's pages, twelve of each):
+
+| | PostgreSQL | MySQL | MariaDB |
+| --- | --- | --- | --- |
+| The editor's slowest move, of 12 made | 0.09 s | 0.69 s | 0.10 s |
+| The editor's slowest save, of 12 made | 0.04 s | 0.48 s | 0.05 s |
+| The editor's slowest bulk action, of 12 made | 0.08 s | 0.16 s | 0.06 s |
+| A visitor's front page meanwhile, the slowest | 0.04 s | 0.26 s | 0.04 s |
+| The same four with four connections | 0.05, 0.04, 0.13, 0.05 s | 0.11, 0.04, 0.09, 0.06 s | 0.04, 0.07, 0.04, 0.02 s |
+
+- **Who can take the hold:** whoever may save a page they are shown, for a parent they are shown. A refused
+  parent holds nothing.
+- **Whom it makes wait, and how long:** another change that asks for one of those rows (a move through that
+  line, a save or a bulk action of one of those pages), for the time of one save: the numbers above. A
+  visitor's page asks for no held row; what it shares with a waiting change is the pool of connections.
+- **What releases it:** the end of the move's transaction. A move whose client is gone still runs to its end,
+  as every change does: cut while it waited for a row another session held, it went on waiting, was made when
+  that session let go, and then held nothing. So a move waits as long as whatever holds a row of its line: a
+  change of this package for milliseconds, and something else for as long as the server lets a statement wait
+  (see "A change the database ends", under "What a change holds").
+- **What it costs:** ten rows held at most, and eleven statements in all, as in 0.1.0.
+
+A save that moves nothing, a deletion, an added page and everything about posts ask for no line
+(`a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`: an add under a page whose line is held
+is answered while it is held, and a move there waits).
+
+**Left as it is**, each measured with the fifth review's probes and the numbers of 23 December 2026:
+
+- **An add beside a move can make an eleventh level.** An add holds nothing, so a page added under the
+  deepest page of a line, in the same moment that line is moved a level down, is added where it was allowed
+  when it looked. In forty rounds of each of three such races that happened in 9, 7 and 7 on PostgreSQL, 19,
+  12 and 10 on MySQL and 15, 2 and 5 on MariaDB. It takes two people or one person twice; no loop comes of
+  it; the page opens, is listed and published like any other, and can be moved up. Holding the line for an
+  add is what the fifth review found one account can turn against every move of that line, which is worse.
+- **Someone who owns a page above other people's pages can keep moves under those pages from being made** by
+  moving their own page over and over: each such move changes the line, and a move below it starts again
+  from its look, three times. With sixteen connections moving one page between two parents, 1 of an editor's
+  20 moves under a page below it was told to save again on PostgreSQL, 12 on MySQL and 16 on MariaDB; with
+  four connections 1, 3 and none. Nothing is changed or shown by it, the editor's pages added there were all
+  made (20 of 20, each server), and what stops it is moving that page from above them or putting it in the
+  Trash, which whoever may edit other people's pages can.
+  Closing it needs the changed line held as it is found, which is the second order again.
+- **The isolation level is each server's own default**: read committed on PostgreSQL, repeatable read on MySQL
+  and MariaDB, and SQLite's one writer. With PostgreSQL's database set to `repeatable read`, the count of the
+  levels under a moved page reads what the transaction saw when it began, and two moves at once can make an
+  eleventh level: in 5, 10 and 10 of forty rounds of the three races where a page is put under a page that
+  is being moved (and an add beside a move in 28, 10 and 15). No page came above itself in any round. The
+  framework's own session store answered 3 of the run's requests with an error page there ("could not
+  serialize access", on its `sessions` table). With
+  `serializable` on any server nothing here was run: use the default.
 
 Rows written by something else, or by 0.1.0, can still be in any shape: a loop, a line deeper than ten levels, a
 parent that isn't there or isn't a page. Every reading is bounded whatever the rows say: the walk up stops one
@@ -601,18 +679,15 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding a post as a draft | 5 (6 on MySQL, which reads the new row back) |
 | Adding a post that is published | 6 (7 on MySQL): one more, for the slugs that are taken |
 | Saving a post | 8; 9 when it is published under a slug it didn't have; and one more when the form says what it showed |
-| Adding a page under another | 7 (8 on MySQL), one more than in 0.1.0: the line above the parent is read with nothing held, and then held by its keys |
+| Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
-| Moving a page under another | 11, as in 0.1.0: the same two statements, the first with the levels under the page |
+| Moving a page under another | 11, as in 0.1.0: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
 | Moving entries to the Trash | 10 at most: one statement for each status among them |
 | Restoring entries, or deleting posts for good | 8 |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
 The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
-number. One of them is above 0.1.0's: a page added under a parent runs one statement more. The look that holds
-nothing is what keeps a refused request from holding other people's rows, and the hold by the keys is what
-keeps the pages free of loops; MySQL and MariaDB hold rows in the order a statement reads them, so one
-statement can't look first and then hold in the order of the keys. Every other number is 0.1.0's or below it. A save's count includes what the admin itself reads of the form before it hands the save on, and the
+number. None of them is above 0.1.0's. A save's count includes what the admin itself reads of the form before it hands the save on, and the
 account and its grants read again inside the transaction.
 
 A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:
@@ -701,8 +776,9 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 A change holds the rows of the entries it changes: the entry a form saves, and the ticked entries that are the
 person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds each
-child as it writes it. And a move of a page, or a new page added under a parent, holds the line of pages above
-that parent: eleven rows at most, each fetched by its key (see "Pages").
+child as it writes it. And a move of a page holds, with its own row and in the same statement, the line of pages
+above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page added under a parent holds
+nothing.
 
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
   held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
@@ -712,8 +788,9 @@ that parent: eleven rows at most, each fetched by its key (see "Pages").
   now 0.06 s and 0.02 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
   the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
   it, and then ticks forty posts of their own: the answers come back while it is still held.
-- **Rows are held in the order of their keys, on every database**, so two changes over the same entries never
-  each wait for a row the other has. PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
+- **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
+  each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,
+  two points down.) PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
   every row a statement passes on its way, a write's as well as a read's, and choose that way themselves: there the
   read that holds rows and every write of rows named by their keys is told to go by the key, and then passes the
   rows it names and no others. Without either, bulk actions over the same posts ended each other: with eight
@@ -730,38 +807,76 @@ that parent: eleven rows at most, each fetched by its key (see "Pages").
   order of their keys; on MySQL and MariaDB it is told to go by the index on the parent, and so passes the pages
   under the deleted ones and no others. What it can't do is hold the children before the page above them is held.
   So a deletion and another change over those children can each hold a row the other asks for next, and the
-  database then ends one of the two, which is run again (the next point). Measured on a debug build, with
-  `a_page_deleted_while_its_child_pages_are_changed` of `tests/concurrency.py` (a page with two hundred child pages
-  deleted while five other people trash, restore and save those children, forty times on each server): the server
-  ended 42 transactions on PostgreSQL, 35 on MySQL and 38 on MariaDB, each was run again, and none of the 1,000
-  requests on each server was answered with an error; every child stood under the deleted page's parent.
-- **A move holds its own page first, and then the line above its new parent in the order of the keys.** The
-  line is read before, with nothing held, and only a line whose parent is the person's to choose is held at
-  all (see "Pages"). Two moves that each ask for a row the other holds, which is what two moves that would
-  close a loop do, are one of the cases the next point is for.
+  database then ends one of the two, which is run again (the next point). **This is the one place left where
+  rows are held in two orders, and a deletion can lose by it.** Measured on a release build, 23 December
+  2026: a page in the Trash with two hundred child pages, whose keys are smaller than its own, deleted for
+  good in the same moment as four people move 24 of those children (half under another child, whose line
+  holds the page being deleted) and two save 12 more, ten times on each server. On PostgreSQL the server
+  ended 64 transactions, and 6 of the 10 deletions and 4 of the 240 moves were told "Other changes to the
+  same entries were in the way, and this one was not made"; on MariaDB 32, and 1 of the 10 deletions; on
+  MySQL 35, and every deletion and move was made. Nobody was answered with an error page, a deletion that
+  was not made left the page and every child as they were, and one that was made left every child under the
+  deleted page's parent. Who can cause it: whoever may move a page that is under the one being deleted, and
+  keeps moving it under another of its children. What it costs the other: the deletion is not made, says so,
+  and is made when it is sent again without the moves beside it. With only bulk actions and saves beside the
+  deletion (`a_page_deleted_while_its_child_pages_are_changed` of `tests/concurrency.py`, forty rounds a
+  server on a debug build) the server ended 42, 35 and 38 transactions, each was run again, and all 1,000
+  requests on each server were made. Closing it means reading a deleted page's children before anything is
+  held and holding them with the page in the order of their keys, a statement more for every deletion of
+  pages and a page's every child in the application's memory: not done in this version.
+- **A move holds its own page and the line above its new parent in one statement, in the order of the keys,**
+  as a bulk action holds its rows and through the same function. The line is read before, with nothing held,
+  and only a line whose parent is the person's to choose is held at all (see "Pages"). Two moves that cross
+  wait for each other, and neither is ended.
 - **A change the database ends is run again**, up to three times, from the start, reading again everything that
-  decides it. That is a second line: bulk actions over the same entries, in the order of their keys, never need
-  it. Three things do. One is what a unique index does on MySQL and MariaDB when several changes publish under one
-  slug in the same moment and one of them is taken back. Another is a deletion of pages while their child pages
-  are being changed, as said above. The third is two moves of pages that each hold a row the other asks for.
-  In forty rounds a server of the moves that cross (debug build, 23 December 2026) the server ended 410
-  transactions on PostgreSQL, 265 on MySQL and 247 on MariaDB; each was run again, and no request was answered
-  with an error. On PostgreSQL the two wait for the server to notice, a second by its default
-  (`deadlock_timeout`), so two moves that cross are slow, and right.
+  decides it. That is a second line: bulk actions and moves over the same entries, in the order of their keys,
+  never need it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes
+  publish under one slug in the same moment and one of them is taken back. The other is a deletion of pages
+  while their child pages are being changed, as said above.
   A change the database goes on ending has changed nothing, and is no error of the site's: the person is sent
   back to the form, or to the list, and told "Other changes to the same entries were in the way, and this one
-  was not made. Nothing was changed: send it again." (`a_change_the_database_ends_is_run_again_up_to_three_times`
-  hands a save, an add and a bulk action SQLite's own refusal once, twice, three and four times.) Until 0.1.1
-  that was an error page. Which refusals count as the database saying "not now" is read from the database's own
-  error as the framework reads it to decide a retry (`laravel-rust` 0.4: a deadlock, a serialization failure, a
-  busy or locked SQLite, and MySQL's 1020, 1205 and 1213), and one more that the framework does not run again:
-  PostgreSQL's word for a lock it gave up waiting for (SQLSTATE `55P03`), which it says only where an operator
-  set `lock_timeout`. A change that meets it is told the same words, after its one try: the wait the operator
-  allowed has been spent. (The last review set that limit and was answered with an error page; the same test
-  now has a second session of PostgreSQL hold a lock past it.)
+  was not made. Nothing was changed: send it again." Until 0.1.1 that was an error page. These are the ways
+  each server ends a change that waits or collides, read from the server's own error, and what becomes of each:
 
-Left as it is: a page put under a page that is deleted in the same moment keeps that parent, and is read from
-then on as a top page.
+  | Server | Its refusal | Run again? | Then told |
+  | --- | --- | --- | --- |
+  | PostgreSQL | a deadlock (`40P01`), a serialization failure (`40001`) | three tries | "in the way" |
+  | PostgreSQL | a lock it gave up waiting for (`55P03`, only where `lock_timeout` is set) | no | "in the way" |
+  | PostgreSQL | a statement out of time or cancelled (`57014`: `statement_timeout`, an operator's cancel) | no | "in the way" |
+  | MySQL, MariaDB | a deadlock (1213), a lock wait given up (1205, `innodb_lock_wait_timeout`), a row changed under the read (1020) | three tries | "in the way" |
+  | MySQL | a statement out of time (3024, `max_execution_time`) | no | "in the way" |
+  | MariaDB | a statement out of time (1969, `max_statement_time`) | no | "in the way" |
+  | SQLite | busy, locked | three tries | "in the way" |
+
+  The ones that are not run again have spent the wait an operator allowed, once. A connection the server
+  closed (PostgreSQL's `idle_in_transaction_session_timeout`, a killed session, a server going down) is not
+  in the table: it is an error, and the change was not made. `a_change_the_database_ends_is_run_again_up_to_three_times`
+  provokes them: SQLite's own refusal handed to a save, an add and a bulk action once, twice, three and four
+  times; on PostgreSQL a statement that really runs past `statement_timeout` and a second session that really
+  holds a lock past `lock_timeout`; on MySQL and MariaDB a statement that really runs past the session's
+  time limit. Each is told the words above, at each of the three doors, and none is an error page. The
+  deadlocks of the three servers are made for real by `tests/concurrency.py`
+  (`a_change_the_database_ends_is_tried_again`, and the deletion above). A lock wait given up (1205) is in no
+  test, since the limit is the server's or the session's own and the tests can't set it for the site's
+  connections. It was provoked by hand, on 23 December 2026: against a site whose connections wait two
+  seconds, a save of a row another session held was answered after three waits, 6.0 s, with the words above
+  and nothing changed, on MySQL and on MariaDB.
+
+Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
+there is (see "Pages"):
+
+- **A page added under a page that is deleted in the same moment keeps that parent.** An add holds nothing. A
+  move holds its new parent's row, and is refused instead.
+- **Two deletions at once, of a page and of the page above it, can leave the first page's child pages naming
+  the deleted parent, on PostgreSQL.** Each deletion gives the children it finds to the page above; the
+  second one's statement had read its rows before the first one's children arrived. Run on 23 December 2026,
+  twenty rounds a server with thirty child pages: 19 of 20 on PostgreSQL, none on MySQL or MariaDB, where the
+  children stood under the page above both. Closing it means a deletion also holds the pages its children go
+  to, in the same statement and order as the pages it deletes: rows that are not the deleting person's own,
+  which this version holds for nobody.
+- **MySQL and MariaDB set to `SERIALIZABLE`** are outside what was run, as PostgreSQL's two higher levels are:
+  every plain read holds its rows there, and what is said here about who waits for whom is said of each
+  server's default.
 
 ## Deleting users
 
