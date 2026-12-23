@@ -739,3 +739,147 @@ async fn a_slug_is_plain_whatever_makes_it(app: Application) -> laravel::Result<
 
     Ok(())
 }
+
+/// The slug field's help, as the edit form of `id` shows it.
+async fn slug_help(app: &Application, session: &TestResponse, id: i64) -> String {
+    let props = page(app, session, &format!("/admin/posts/{id}/edit")).await;
+    props["fields"]
+        .as_array()
+        .expect("a form has fields")
+        .iter()
+        .find(|field| field["key"] == "slug")
+        .and_then(|field| field["help"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A published entry's address is its public slug, and a save that leaves the slug field as it
+/// is shown never moves it. An import may store a public slug that is not the entry's slug:
+/// mending a typo in such an entry's title left the old address answering nothing. The form
+/// says where the entry is, and the address moves when the person changes the slug, and only
+/// then.
+#[laravel::test(app = create)]
+async fn a_published_entry_keeps_its_address_until_its_slug_is_changed(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment("2026-12-22T10:00:00Z"));
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let address = async |id: i64| -> laravel::Result<(String, Option<String>)> {
+        let now = stored(id).await?.unwrap();
+        Ok((now.slug, now.public_slug))
+    };
+
+    // An imported row: published at one name, with another in its slug.
+    let imported = plant(Kind::Post, &eve, "Imprted", Status::Publish, at).await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(imported.id))
+        .update(values! { slug: "asked-for", public_slug: "given-address" })
+        .await?;
+    let edit = format!("/admin/posts/{}/edit", imported.id);
+    // The form shows the slug, and says where the entry is published.
+    let help = slug_help(&app, &eves, imported.id).await;
+    assert!(help.contains("published under the slug given-address"), "{help}");
+    // A typo mended in the title, everything else as the form showed it.
+    for status in ["publish", "publish"] {
+        save(
+            &app,
+            &eves,
+            "posts",
+            imported.id,
+            &[("title", "Imported"), ("slug", "asked-for"), ("status", status)],
+        )
+        .await
+        .assert_redirect_to(&edit);
+        assert_eq!(
+            address(imported.id).await?,
+            ("asked-for".to_owned(), Some("given-address".to_owned()))
+        );
+        assert_eq!(
+            otwdesign_content::find_published(Kind::Post, "given-address")
+                .await?
+                .map(|entry| entry.title)
+                .as_deref(),
+            Some("Imported")
+        );
+    }
+    // The slug changed: the entry moves to it, and the form has nothing more to say.
+    save(
+        &app,
+        &eves,
+        "posts",
+        imported.id,
+        &[("title", "Imported"), ("slug", "moved-here"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(
+        address(imported.id).await?,
+        ("moved-here".to_owned(), Some("moved-here".to_owned()))
+    );
+    assert!(!slug_help(&app, &eves, imported.id).await.contains("given-address"));
+
+    // An address something else stored in a spelling of its own stays as it is, too.
+    db::table(TABLE)
+        .filter(db::col("id").eq(imported.id))
+        .update(values! { slug: "asked-for", public_slug: "Given <b>Address</b>" })
+        .await?;
+    save(
+        &app,
+        &eves,
+        "posts",
+        imported.id,
+        &[
+            ("title", "Imported again"),
+            ("slug", "asked-for"),
+            ("status", "publish"),
+        ],
+    )
+    .await
+    .assert_redirect_to(&edit);
+    assert_eq!(
+        address(imported.id).await?,
+        ("asked-for".to_owned(), Some("Given <b>Address</b>".to_owned()))
+    );
+    // Taken back to a draft it has no address, and published again it gets one from its slug.
+    for (status, public) in [("draft", None), ("publish", Some("asked-for"))] {
+        save(
+            &app,
+            &eves,
+            "posts",
+            imported.id,
+            &[("title", "Imported again"), ("slug", "asked-for"), ("status", status)],
+        )
+        .await
+        .assert_redirect_to(&edit);
+        assert_eq!(
+            address(imported.id).await?,
+            ("asked-for".to_owned(), public.map(str::to_owned))
+        );
+    }
+
+    // An entry the package numbered keeps its number when the first of the name has gone to
+    // the Trash and its own title is mended.
+    let first = published(&app, &eves, "posts", "Sale", "").await?;
+    let second = published(&app, &eves, "posts", "Sale", "").await?;
+    assert_eq!(second.public_slug.as_deref(), Some("sale-2"));
+    bulk(&app, &eves, "posts", "trash", &[first.id]).await;
+    assert_eq!(stored(first.id).await?.unwrap().public_slug, None);
+    save(
+        &app,
+        &eves,
+        "posts",
+        second.id,
+        &[("title", "Sale, mended"), ("slug", "sale-2"), ("status", "publish")],
+    )
+    .await
+    .assert_redirect_to(&format!("/admin/posts/{}/edit", second.id));
+    assert_eq!(
+        address(second.id).await?,
+        ("sale-2".to_owned(), Some("sale-2".to_owned()))
+    );
+    // Its slug is its address, so its form says nothing of another.
+    let help = slug_help(&app, &eves, second.id).await;
+    assert!(!help.is_empty() && !help.contains("published under"), "{help}");
+
+    Ok(())
+}

@@ -123,15 +123,9 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
     for (number, path) in ["/admin/posts", "/admin/direct/posts"].into_iter().enumerate() {
         let before = count().await? + 1;
         let (early, late) = (format!("Added in time {number}"), format!("Added late {number}"));
-        narrowed(
-            &session,
-            added(path, &early),
-            added(path, &late),
-            "access_admin",
-            "add",
-        )
-        .await?
-        .assert_forbidden();
+        narrowed(&session, added(path, &early), added(path, &late), "access_admin", "add")
+            .await?
+            .assert_forbidden();
         assert_eq!(count().await?, before, "{path}");
         assert_eq!(Entry::query().filter(Entry::title.eq(late)).count().await?, 0);
     }
@@ -154,17 +148,15 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
         for taken in ["access_admin", "edit_posts", "delete_posts"] {
             let first = plant(Kind::Post, &pat, "Ticked in time", Status::Draft, at).await?;
             let second = plant(Kind::Post, &pat, "Ticked late", Status::Draft, at).await?;
-            narrowed(
-                &session,
-                trash(path, first.id),
-                trash(path, second.id),
-                taken,
-                "bulk",
-            )
-            .await?
-            .assert_forbidden();
+            narrowed(&session, trash(path, first.id), trash(path, second.id), taken, "bulk")
+                .await?
+                .assert_forbidden();
             assert_eq!(stored(first.id).await?.unwrap().status, Status::Trash, "{path} {taken}");
-            assert_eq!(stored(second.id).await?.unwrap().status, Status::Draft, "{path} {taken}");
+            assert_eq!(
+                stored(second.id).await?.unwrap().status,
+                Status::Draft,
+                "{path} {taken}"
+            );
         }
     }
 

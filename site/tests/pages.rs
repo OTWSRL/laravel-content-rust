@@ -28,13 +28,19 @@ fn create() -> Application {
 }
 
 async fn row(title: &str, slug: &str, body: &str) -> laravel::Result<()> {
+    row_at(title, slug, slug, body).await
+}
+
+/// A published row whose slug is `slug` and whose address is `public`, as an import may write
+/// one.
+async fn row_at(title: &str, slug: &str, public: &str, body: &str) -> laravel::Result<()> {
     let at: Timestamp = "2026-12-01T00:00:00Z".parse().expect("a moment in time");
     db::table(TABLE)
         .insert(values! {
             "type": "post",
             title: title,
             slug: slug,
-            public_slug: slug,
+            public_slug: public,
             body: body,
             excerpt: "",
             status: "publish",
@@ -72,7 +78,7 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
     );
     assert!(!home.contains("href='"), "{home}");
     for escaped in [
-        "&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;a href=&#39;",
+        "<a href=\"/blog/%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E%3Ca%20href%3D%27\">",
         "&lt;b&gt;Loud&lt;/b&gt; &amp; &quot;quoted&quot;",
         "<a href=\"/blog/plain-slug\">&lt;i&gt;Plain slug&lt;/i&gt;</a>",
     ] {
@@ -128,6 +134,59 @@ async fn a_row_that_cannot_be_read_stops_no_page(app: Application) -> laravel::R
     app.get("/blog/real").await.assert_ok();
     for number in 0..3 {
         app.get(format!("/blog/odd-{number}")).await.assert_not_found();
+    }
+
+    Ok(())
+}
+
+/// The home page links each entry by the address it answers at: its public slug, written as one
+/// segment of a path. A row whose address is not its slug, which an import can store, was linked
+/// by its slug, to a page that isn't there; and a stored address with a space, a `?` or a `#` in
+/// it led somewhere else.
+#[laravel::test(app = create)]
+async fn the_home_page_links_each_entry_by_the_address_it_answers_at(app: Application) -> laravel::Result<()> {
+    let entries = [
+        ("Plain", "plain", "plain"),
+        ("Imported", "asked-for", "given-address"),
+        ("Spaced", "spaced", "two words"),
+        ("Marked", "marked", "what?x=1#top"),
+        ("Signed", "signed", "50%+1&more"),
+        ("Accented", "accented", "Crème-Brûlée"),
+        ("Slashed", "slashed", "a/b"),
+    ];
+    for (title, slug, public) in entries {
+        row_at(title, slug, public, &format!("<p>{title}</p>")).await?;
+    }
+
+    let home = app.get("/").await;
+    home.assert_ok();
+    let home = home.text();
+    let links: Vec<&str> = home
+        .split("<a href=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(links.len(), entries.len(), "{home}");
+    for (title, slug, public) in entries {
+        // Followed as a browser would follow it, the link leads to the entry.
+        let link = links
+            .iter()
+            .find(|link| home.contains(&format!("<a href=\"{link}\">{title}</a>")))
+            .unwrap_or_else(|| panic!("{title} is linked in {home}"));
+        assert!(
+            link.starts_with("/blog/")
+                && link[6..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(&byte)),
+            "{link}"
+        );
+        let page = app.get(*link).await;
+        page.assert_ok();
+        assert_eq!(page.text(), format!("<h1>{title}</h1><p>{title}</p>"), "{link}");
+        // And the slug that is not its address leads nowhere.
+        if slug != public {
+            app.get(format!("/blog/{slug}")).await.assert_not_found();
+        }
     }
 
     Ok(())

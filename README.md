@@ -298,6 +298,11 @@ entry whose public slug is that slug letter for letter, on every database (see "
   A typed slug so long that a number doesn't fit is refused with a message that says so.
 - A new title leaves the slug as it is. Empty the field to have it made again.
 - A slug that something else stored otherwise (an import) stays as it is until someone changes it.
+- A published or scheduled entry stays at its address through every save that sends its slug as the form showed
+  it: a mended title moves nothing. That holds for a row whose address is not its slug, which only something else
+  can have stored (see the import below): its form says under which slug it is published, and it moves to its
+  slug's address when someone changes the slug, and then only
+  (`a_published_entry_keeps_its_address_until_its_slug_is_changed`).
 
 Which slugs are taken is asked in one query however many entries share a title, and not at all for an entry that
 isn't being published. Twenty numbers are tried; past those the slug ends in a few characters made from the time of
@@ -310,7 +315,9 @@ came out as `summer-sale-hpb10e2i4o`. The editor can type another slug. Nothing 
 person schedules under one title.
 
 A row written through `Entry` gets its `public_slug` from its status and its slug as it is written. A row that an
-import writes straight into the table is public once its status is `publish` and its `public_slug` is set.
+import writes straight into the table is public once its status is `publish` and its `public_slug` is set. Its
+address is its `public_slug`, whatever its `slug` says: that is what `find_published` finds it by, and what a page
+that links to it writes into the link.
 
 ## Pages
 
@@ -370,6 +377,12 @@ let latest = published(Kind::Post).limit(10).get().await?;
 **Escape everything but the body.** The title, the excerpt, the slug and whatever else a page prints of an entry
 are text, and a row that something else wrote can hold anything in them: `site/src/pages.rs` shows it, and
 `site/tests/pages.rs` plants such a row.
+
+**Link an entry by its `public_slug`, as one segment of a path.** That is the name `find_published` finds it by;
+`slug` is what its author asked for, and is the same for every entry the admin wrote. In a link it is
+percent-encoded, as any text put into a path is: `site/src/pages.rs` has the few lines, and
+`the_home_page_links_each_entry_by_the_address_it_answers_at` follows each link for stored addresses with a space,
+`?`, `#`, `%`, `/` and an accent in them.
 
 **The body is HTML, printed as it is stored, and it is not always filtered.** As in WordPress, whoever holds the
 admin's `unfiltered_html` capability saves the HTML they wrote, scripts and styles included: as installed, an

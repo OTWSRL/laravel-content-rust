@@ -16,7 +16,7 @@ use otwdesign_admin::{AdminUser, Field, Invalid, Values, fingerprint, seen, show
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
-use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind, public_slug, shown_to};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, earliest, known_as, latest, of_kind, shown_to};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::when::Zone;
@@ -413,7 +413,17 @@ async fn shown_parent(kind: Kind, entry: &Stored) -> laravel::Result<Option<i64>
 /// The form's fields for someone who holds `editing`, for an entry that is `current` now
 /// (`None` on the add screen). The same fields are built again by the save, for what the form
 /// showed: so they depend on nothing but what is given here.
-fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: Vec<(String, String)>) -> Vec<Field> {
+///
+/// `address` is the slug a published entry is found under when that is not its slug, which only
+/// something else can have stored: the slug field then says so. It is help, and no part of
+/// what a form is held to have shown.
+fn form_fields(
+    kind: Kind,
+    editing: &Editing,
+    current: Option<Status>,
+    parents: Vec<(String, String)>,
+    address: Option<&str>,
+) -> Vec<Field> {
     let config = laravel::config::config();
     let zone = &config.section::<crate::ContentConfig>().timezone;
     let statuses = editing
@@ -431,11 +441,10 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
     };
     let mut fields = vec![
         Field::text(TITLE, "Title").required().title(),
-        Field::text(SLUG, "Slug").max(slug::MAX).under_title().help(
-            "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
-             from the title. When the entry is published and another published entry has the slug, it is given \
-             a number.",
-        ),
+        Field::text(SLUG, "Slug")
+            .max(slug::MAX)
+            .under_title()
+            .help(slug_help(address)),
         Field::rich_text(BODY, "Body").max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
@@ -458,6 +467,32 @@ fn form_fields(kind: Kind, editing: &Editing, current: Option<Status>, parents: 
     fields.push(Field::text(AUTHOR, "Author").disabled());
 
     fields
+}
+
+/// What the slug field says under it.
+fn slug_help(address: Option<&str>) -> String {
+    let help = "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
+                from the title. When the entry is published and another published entry has the slug, it is given \
+                a number.";
+    match address {
+        // Printed as text, and as it is stored: an import wrote it.
+        Some(address) => format!(
+            "{help} This entry is published under the slug {address}, which something else stored for it. It \
+             stays there until this slug is changed."
+        ),
+        None => help.to_owned(),
+    }
+}
+
+/// The slug a published entry is found under, when that is not the slug its form shows.
+fn other_address(entry: &Stored) -> Option<&str> {
+    let published = entry.standing().status == Status::Publish;
+
+    entry
+        .public_slug
+        .0
+        .as_deref()
+        .filter(|public| published && *public != entry.slug.0)
 }
 
 /// What the form shows of an entry. `parent` is the parent it shows for a page.
@@ -515,7 +550,8 @@ pub(crate) async fn fields<U: AdminUser>(
         Vec::new()
     };
     let current = entry.as_ref().map(|entry| entry.standing().status);
-    let mut fields = form_fields(kind, &editing, current, parents);
+    let address = entry.as_deref().and_then(other_address);
+    let mut fields = form_fields(kind, &editing, current, parents, address);
     // The add screen says who the author will be: whoever is adding.
     if id.is_none() {
         let me: Option<U> = request.user().await?;
@@ -651,14 +687,36 @@ fn last_resort(now: Timestamp) -> String {
     text.into_iter().rev().collect()
 }
 
-/// The slug the entry is saved under, which is the slug the public finds it by when `public`:
-/// the entry is to be published or scheduled.
+/// The two slugs a save writes: the entry's own, and the one the public finds it by, which is
+/// nothing unless the entry is to be published or scheduled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Slugs {
+    slug: String,
+    public: Option<String>,
+}
+
+impl Slugs {
+    /// `slug`, which is also the entry's address when it is to be `public`.
+    fn of(slug: String, public: bool) -> Self {
+        Self {
+            public: public.then(|| slug.clone()),
+            slug,
+        }
+    }
+}
+
+/// The slugs the entry is saved under. `public` says that it is to be published or scheduled.
 ///
 /// Only what is public needs an address of its own. A draft, an entry waiting for review and
 /// one in the Trash keep the slug their author asked for, whoever else has it, and nothing is
 /// asked of the database for them. An entry that is to be public is given the first of its
 /// slug's candidates that no other public entry of the kind has: one query says which are
 /// taken, however many entries share a title.
+///
+/// A published entry whose form sends the slug as it is stored stays where it is, slug and
+/// address both: nothing is asked and nothing is made again. That holds for a row whose
+/// address is not its slug, which an import can store. Mending such an entry's title used to
+/// move it to its slug, and left its old address answering nothing.
 ///
 /// Two saves at once may still choose the same slug. The table's unique index refuses the
 /// second, and [`slug_taken`] says so to the person.
@@ -668,14 +726,23 @@ async fn slug_for(
     values: &Values,
     public: bool,
     now: Timestamp,
-) -> laravel::Result<Result<String, Invalid>> {
+) -> laravel::Result<Result<Slugs, Invalid>> {
     let typed = value(values, SLUG);
     let kept = current.filter(|entry| typed == entry.slug.0);
-    // Left as it is, by an entry that stays as public or as private as it was.
-    if let Some(entry) = kept
-        && (!public || entry.public_slug.0.as_deref() == Some(entry.slug.0.as_str()))
-    {
-        return Ok(Ok(entry.slug.0.clone()));
+    if let Some(entry) = kept {
+        // Left as it is, by an entry that is not to be public: it needs no address.
+        if !public {
+            return Ok(Ok(Slugs::of(entry.slug.0.clone(), false)));
+        }
+        // Left as it is, by an entry that is published and stays so: it stays at its address.
+        if let Some(address) = entry.public_slug.0.as_deref()
+            && entry.standing().status == Status::Publish
+        {
+            return Ok(Ok(Slugs {
+                slug: entry.slug.0.clone(),
+                public: Some(address.to_owned()),
+            }));
+        }
     }
     // Asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose
     // kind is spelled in capitals, and a slug that only such a row has is taken all the same.
@@ -701,7 +768,7 @@ async fn slug_for(
         }
     };
     if !public {
-        return Ok(Ok(base));
+        return Ok(Ok(Slugs::of(base, false)));
     }
     let taken = slug::taken(others, slug::candidates(&base)).await?;
     let free = slug::first_free(&base, &taken, &last_resort(now));
@@ -712,7 +779,7 @@ async fn slug_for(
         )));
     }
 
-    Ok(Ok(free))
+    Ok(Ok(Slugs::of(free, true)))
 }
 
 /// A page's parent and its place among its siblings, as the form asks for them.
@@ -808,7 +875,7 @@ async fn add<U: AdminUser>(kind: Kind, entered: &Entered, values: &Values) -> la
         Err(invalid) => return Ok(Err(invalid)),
     };
     let slug = match slug_for(kind, None, values, asked == Status::Publish, now).await? {
-        Ok(slug) => slug,
+        Ok(slugs) => slugs.slug,
         Err(invalid) => return Ok(Err(invalid)),
     };
     // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
@@ -897,7 +964,7 @@ async fn save<U: AdminUser>(
     // someone else has since changed.
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
-        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new());
+        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new(), None);
         let parent = shown_parent(kind, &entry).await?;
         if drawn
             != fingerprint(&shown(
@@ -930,20 +997,21 @@ async fn save<U: AdminUser>(
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    let slug = match slug_for(kind, Some(&entry), values, asked == Status::Publish, now).await? {
-        Ok(slug) => slug,
+    let slugs = match slug_for(kind, Some(&entry), values, asked == Status::Publish, now).await? {
+        Ok(slugs) => slugs,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
     // The row is written by its key: it is held. Every column a row this version knows depends
     // on is written, so a row that something else wrote in some other shape is from here on one
-    // this version knows: its public slug and its month follow the status, the slug and the date
-    // as they do when the model writes them, an entry outside the Trash remembers no status, and
-    // a date or an author that couldn't be read is written as it was read.
+    // this version knows: its public slug follows the status and the slug, or stays the address
+    // a published entry already has, its month follows the date as it does when the model
+    // writes it, an entry outside the Trash remembers no status, and a date or an author that
+    // couldn't be read is written as it was read.
     let row = Entry::query().filter(Entry::id.eq(entry.id));
     update!(row {
         title: value(values, TITLE),
-        public_slug: public_slug(asked, &slug),
-        slug: slug,
+        public_slug: slugs.public,
+        slug: slugs.slug,
         body: value(values, BODY),
         excerpt: value(values, EXCERPT),
         status: asked,

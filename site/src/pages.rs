@@ -22,17 +22,34 @@ fn text(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// `value` as one segment of a path: every byte but a letter, a digit, `-`, `.`, `_` and `~` is
+/// written as `%` and its two hexadecimal digits. What comes out needs no other escaping.
+fn segment(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
 /// `GET /`: the ten newest posts.
 pub async fn home() -> laravel::Result<Html> {
     let posts = published(Kind::Post).limit(10).get().await?;
     let links: String = posts
         .iter()
-        // The slug too: it is a slug's plain letters when the admin wrote it, and whatever was
-        // stored when something else did.
-        .map(|post| {
+        // An entry's address is its public slug, which is what `find_published` finds it by. It
+        // is the entry's slug when the admin wrote it, and whatever was stored when something
+        // else did: so it goes into the address as one segment of a path, whatever it holds.
+        .filter_map(|post| Some((post.public_slug.as_deref()?, post)))
+        .map(|(address, post)| {
             format!(
                 "<li><a href=\"/blog/{}\">{}</a></li>",
-                text(&post.slug),
+                segment(address),
                 text(&post.title)
             )
         })
