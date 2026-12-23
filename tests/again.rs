@@ -60,7 +60,9 @@ async fn ended_by_the_database() -> laravel::Error {
 /// database can be made to end: the callback runs inside a change, when the change asks what
 /// the account holds, and hands the change the database's refusal as many times as it is told.
 fn with_a_database_that_ends_changes() -> Application {
-    let file = format!("{}/ended-{}.sqlite", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    // One file, in the folder cargo gives a crate's tests for such things: a run leaves it
+    // there, and the next uses it again.
+    let file = format!("{}/a-change-the-database-ends.sqlite", env!("CARGO_TARGET_TMPDIR"));
 
     bare()
         .with_config(move |config, _| {
