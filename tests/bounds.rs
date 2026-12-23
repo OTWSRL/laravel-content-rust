@@ -330,6 +330,24 @@ async fn an_id_a_view_and_a_search_are_taken_as_what_they_are(app: Application) 
         notice(&app, &twice, "/admin/posts").await["message"],
         "1 post moved to the Trash."
     );
+    // A key is read as the admin's forms read every field: white space around it is the form's
+    // and not the key's, so ` 7` is entry 7. Another spelling of the number (`07`, `+7`, above)
+    // is nobody's key. Whoever is answered either way is asked the same rules of the same entry.
+    for (action, spaced, said) in [
+        ("restore", format!(" {id}"), "1 post restored from the Trash."),
+        ("trash", format!("{id} "), "1 post moved to the Trash."),
+    ] {
+        let answered = app
+            .post("/admin/posts/bulk")
+            .with_cookies_from(&eves)
+            .form([("action", action.to_owned()), ("ids[]", spaced.clone())])
+            .await;
+        assert_eq!(
+            notice(&app, &answered, "/admin/posts").await["message"],
+            said,
+            "{spaced:?}"
+        );
+    }
 
     // The list opens whatever its address carries, and reads only what the screen offers.
     for query in [
