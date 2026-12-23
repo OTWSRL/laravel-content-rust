@@ -608,6 +608,40 @@ def a_parent_that_is_refused_holds_nothing(number):
            one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{new_title}'"), str(chosen))
 
 
+def a_line_that_changes_while_it_is_waited_for_is_not_taken(number):
+    """A page is added under the bottom of a line while another session holds the top of that line, and
+    that session then puts the top page under another page and lets go. The add looked at the line with
+    nothing held, and judged it; what it then holds is another line. It is refused, with nothing
+    added, and sent again it is made: a page is put only where the line it was judged by still stands.
+
+    The same for the parent itself: it is moved to the Trash while the add waits for it, and the add is
+    refused, since a page in the Trash is none to choose."""
+    scenario = "a line that changes while a move waits for it"
+    eves = login("editor@example.test")
+    line = a_line(eves, f"{RUN} changed {number}", 3)
+    elsewhere = add(eves, f"{RUN} changed {number} elsewhere", "publish", "pages")
+    title = f"{RUN} changed {number} new"
+    under_the_bottom = lambda: call(eves, "POST", "/admin/pages", fields(title, parent=str(line[2])))
+    answer, waited = answered_after(Holder().take(line[0]), under_the_bottom,
+                                    f"update {TABLE} set parent_id = {elsewhere} where id = {line[0]}")
+    expect(scenario, "the add waited for the held top of the line", waited, True)
+    expect(scenario, "where the add was sent back to", answer[1].rsplit("/admin/", 1)[-1], "pages/new")
+    expect(scenario, "pages added under the line that changed", sql(f"select count(*) from {TABLE} where title = '{title}'"), ["0"])
+    answer = under_the_bottom()
+    expect(scenario, "the same add, sent again",
+           (answer[0], sql(f"select count(*) from {TABLE} where title = '{title}' and parent_id = {line[2]}")), (302, ["1"]))
+    # The parent itself, gone to the Trash while the add waited for its row.
+    other_title = f"{RUN} changed {number} late"
+    answer, waited = answered_after(
+        Holder().take(line[1]),
+        lambda: call(eves, "POST", "/admin/pages", fields(other_title, parent=str(line[1]))),
+        f"update {TABLE} set status = 'trash', trashed_status = 'publish', public_slug = null where id = {line[1]}")
+    expect(scenario, "the add waited for the held parent", waited, True)
+    expect(scenario, "where the second add was sent back to", answer[1].rsplit("/admin/", 1)[-1], "pages/new")
+    expect(scenario, "pages added under a parent that went to the Trash",
+           sql(f"select count(*) from {TABLE} where title = '{other_title}'"), ["0"])
+
+
 # Sixteen senders of refused adds, a dozen each, beside one editor's ten bulk actions.
 FLOOD, FLOOD_ADDS, FLOOD_ACTIONS = 16, 12, 10
 
@@ -993,6 +1027,7 @@ SCENARIOS = [
     pages_moved_under_each_other,
     a_move_waits_for_the_line_above_its_parent_and_for_no_other_page,
     a_parent_that_is_refused_holds_nothing,
+    a_line_that_changes_while_it_is_waited_for_is_not_taken,
     refused_parents_beside_an_editors_changes,
     pages_added_under_one_deep_page_at_once,
     a_change_the_database_ends_is_tried_again,
