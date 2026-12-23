@@ -34,6 +34,22 @@ async fn shape() -> laravel::Result<Vec<String>> {
     Ok(shape)
 }
 
+/// The format of the table's rows, in small letters.
+async fn row_format() -> laravel::Result<String> {
+    let said: String = db::connection(&driver())?
+        .query(
+            "select lower(row_format) as said from information_schema.tables \
+             where table_schema = database() and table_name = 'content_entries'",
+        )
+        .select()
+        .await?
+        .first()
+        .expect("the table is there")
+        .try_get("said")?;
+
+    Ok(said)
+}
+
 /// The character sets of the table's text columns, without repeats.
 fn character_sets(shape: &[String]) -> Vec<String> {
     let mut sets: Vec<String> = shape
@@ -59,11 +75,38 @@ fn character_sets(shape: &[String]) -> Vec<String> {
 /// again so that what follows runs as it does in every other test. (`migrate` itself, on a
 /// database of each character set, is run by hand before a release: see the README.)
 async fn converted(statements: &Arc<Mutex<Vec<String>>>) -> laravel::Result<Vec<String>> {
+    converted_under(statements, None).await
+}
+
+/// The same, with `mode` added to the session's `sql_mode` for as long as the migration runs:
+/// the session is the one the migration's own statements go through.
+async fn converted_under(
+    statements: &Arc<Mutex<Vec<String>>>,
+    mode: Option<&'static str>,
+) -> laravel::Result<Vec<String>> {
     statements.lock().unwrap().clear();
     let answer = Arc::new(Mutex::new(None));
     let kept = Arc::clone(&answer);
     let framework = db::transaction(async move |tx| {
+        let Some(mode) = mode else {
+            *kept.lock().unwrap() = Some(conversion::migrate(tx).await);
+            return Ok(());
+        };
+        let before: Option<String> = tx.query("select @@session.sql_mode").scalar().await?;
+        tx.query(AssertSqlSafe(format!(
+            "set session sql_mode = concat(@@session.sql_mode, ',{mode}')"
+        )))
+        .statement()
+        .await?;
+        let now: Option<String> = tx.query("select @@session.sql_mode").scalar().await?;
+        assert!(now.unwrap_or_default().contains(mode), "the session took the mode");
         *kept.lock().unwrap() = Some(conversion::migrate(tx).await);
+        tx.query(AssertSqlSafe(format!(
+            "set session sql_mode = '{}'",
+            before.unwrap_or_default()
+        )))
+        .statement()
+        .await?;
         Ok(())
     })
     .await;
@@ -116,6 +159,8 @@ async fn stored_as(title: &str) -> laravel::Result<Option<Entry>> {
 async fn the_table_holds_any_character_whatever_set_its_database_has(app: Application) -> laravel::Result<()> {
     account_as("Art", "author").await?;
     let arts = enter(&app, "Art").await;
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
     let statements = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&statements);
     db::listen(move |query| seen.lock().unwrap().push(query.sql.to_lowercase()));
@@ -142,19 +187,56 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
     // its collations and its columns are what they were.
     let before = shape().await?;
     assert_eq!(character_sets(&before), ["utf8mb4"], "{before:?}");
+    // First on a server that takes a backslash for a letter. The question was once asked with a
+    // pattern, which such a server read as matching nothing: a table that was utf8mb4 already
+    // was converted, and took the server's collation in place of its owner's (the fourth
+    // review). It is asked here before the session has seen the migration's statements at all:
+    // a server reads a statement by the mode it was first sent under.
+    let asked = converted_under(&statements, Some("NO_BACKSLASH_ESCAPES")).await?;
+    assert!(asked.is_empty(), "a backslash that is no escape: {asked:?}");
+    assert_eq!(shape().await?, before);
     assert!(converted(&statements).await?.is_empty());
     assert_eq!(shape().await?, before);
+    // And a table in utf8mb4 with a collation of its owner's choosing keeps that collation.
+    db::connection(&driver())?
+        .query(AssertSqlSafe(format!(
+            "alter table {TABLE} convert to character set utf8mb4 collate utf8mb4_bin"
+        )))
+        .unprepared()
+        .await?;
+    db::connection(&driver())?
+        .query("start transaction")
+        .unprepared()
+        .await?;
+    let chosen = shape().await?;
+    assert!(chosen[0].starts_with("table utf8mb4_bin"), "{chosen:?}");
+    assert!(converted(&statements).await?.is_empty());
+    assert_eq!(shape().await?, chosen);
+    // This is the table the review's server converted: its collation went from the one its
+    // owner chose to the server's own, and its unique index began to fold capitals.
+    let asked = converted_under(&statements, Some("NO_BACKSLASH_ESCAPES")).await?;
+    assert!(
+        asked.is_empty(),
+        "a backslash that is no escape, on a table of a chosen collation: {asked:?}"
+    );
+    assert_eq!(shape().await?, chosen);
     Entry::query().delete().await?;
 
-    for (set, holds) in [
+    for (set, rows, holds) in [
         // What each set holds: the three-byte one has Hebrew and Japanese and no emoji.
-        ("utf8mb3", "שלום, 日本語, Crème brûlée"),
-        ("latin1", "Crème brûlée, ÅÄÖ ß"),
+        ("utf8mb3", "dynamic", "שלום, 日本語, Crème brûlée"),
+        ("latin1", "dynamic", "Crème brûlée, ÅÄÖ ß"),
+        // Rows in the two formats whose indexes hold 767 bytes of a column: the public slug's
+        // unique index needs 800 in utf8mb4, and the conversion alone was refused there (the
+        // fourth review).
+        ("utf8mb3", "compact", "שלום, 日本語, Crème brûlée"),
+        ("latin1", "redundant", "Crème brûlée, ÅÄÖ ß"),
     ] {
-        // The table as the first migration left it in a database of this character set.
+        // The table as the first migration left it in a database of this character set, on a
+        // server that gives its tables rows of this format.
         db::connection(&driver())?
             .query(AssertSqlSafe(format!(
-                "alter table {TABLE} convert to character set {set}"
+                "alter table {TABLE} convert to character set {set}, row_format = {rows}"
             )))
             .unprepared()
             .await?;
@@ -163,6 +245,7 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
             .unprepared()
             .await?;
         assert_eq!(character_sets(&shape().await?), [set]);
+        assert_eq!(row_format().await?, rows, "{set}");
         // A row written then, in what the set holds.
         written(&app, &arts, holds).await.assert_redirect();
         assert!(stored_as(holds).await?.is_some(), "{set}");
@@ -171,10 +254,34 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         let refused = written(&app, &arts, any).await;
         assert!(
             refused.status().is_server_error() || stored_as(any).await?.is_none(),
-            "{set}: an emoji was kept before the conversion ({})",
+            "{set}, {rows}: an emoji was kept before the conversion ({})",
             refused.status()
         );
         Entry::query().filter(Entry::title.ne(holds)).delete().await?;
+        // Until the table is converted, text its character set can't hold is text no row of
+        // it has: asked for as an address, or searched for, it finds nothing, and is no error.
+        // (A review asked a site's page for an emoji on such a table and was answered with
+        // the server's complaint about collations.)
+        for asked in ["😀", "𝔗-post", "שלום-日本語"] {
+            let found = otwdesign_content::find_published(otwdesign_content::Kind::Post, asked).await;
+            assert!(
+                matches!(found, Ok(None)),
+                "{set}, {rows}: {asked} asked for as an address: {:?}",
+                found.err()
+            );
+            // A search of the list, and a search in the parent picker of a page's form.
+            for path in [
+                format!("/admin/posts?s={asked}"),
+                format!("/admin/pages/new?lookup=parent&s={asked}"),
+            ] {
+                let answered = app.get(&path).with_cookies_from(&eves).await;
+                assert!(
+                    answered.status().is_success(),
+                    "{set}, {rows}: {path} answered {}",
+                    answered.status()
+                );
+            }
+        }
 
         // The conversion runs, on a table that has rows.
         let changed = converted(&statements).await?;
@@ -182,6 +289,7 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         let after = shape().await?;
         assert_eq!(character_sets(&after), ["utf8mb4"], "{set}: {after:?}");
         assert!(after[0].starts_with("table utf8mb4_"), "{set}: {after:?}");
+        assert_eq!(row_format().await?, "dynamic", "{set}, from {rows}");
         // The row from before reads as it was written.
         let old = stored_as(holds).await?.expect("the row from before is there");
         assert_eq!(
