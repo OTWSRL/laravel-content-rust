@@ -1089,7 +1089,8 @@ def cut_change(scenario, session, entry, kind, title, after, settle):
         time.sleep(settle)
         changed, logged = row(entry)[1] != was, lines_for(entry, MOVED)
     else:
-        before = 0
+        # No line is looked for where no log was named, as for a save.
+        before = None if LOG is None else 0
         hang_up(session, "POST", "/admin/posts", fields(title), after=after)
         time.sleep(settle)
         added = sql(f"select id from {TABLE} where title = '{title}'")
