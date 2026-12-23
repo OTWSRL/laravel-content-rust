@@ -260,22 +260,26 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
 }
 
 /// How many times a change is tried before the database's refusal to go on is the answer.
-const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 3;
 
 /// Runs a change in a transaction of its own, and runs it again from the start when the
 /// database ends it to break a deadlock.
 ///
-/// This is the second line. A change asks for the rows it holds in the order of their keys, so
-/// two changes over the same entries never each wait for a row the other has. Two things are
-/// left for it:
+/// This is the second line. A change that holds more than one row holds them in one statement,
+/// by their keys and in the order of their keys ([`rows_held_by_key`](crate::bulk::rows_held_by_key)):
+/// a bulk action its ticked entries, a move its own page with the line above its new parent. So
+/// two such changes never each wait for a row the other has. A save that moves nothing holds
+/// one row, and an add holds none. Two things are left for the retry:
 ///
 /// - what the database's own index does when several changes publish under one slug in the same
 ///   moment, on MySQL and MariaDB;
 /// - a deletion of pages that have child pages. It holds the pages it deletes, and then each
 ///   child as it writes it, named by the page it is under: a page may have more children than a
 ///   statement takes keys, so they can't be held beforehand with the pages. Another change that
-///   holds one of those children and asks next for a row the deletion has waits for the
-///   deletion, and the deletion for it.
+///   holds one of those children and asks next for a row the deletion has, a bulk action over
+///   the child and the page, or a move of the child under the page, waits for the deletion, and
+///   the deletion for it. It is the one place left where rows are held in a second order, and
+///   what it costs is counted in the README ("What a change holds").
 ///
 /// The database then ends one of them, having undone it whole. Tried again, it reads everything
 /// that decides it again: the entry, who is asking, the slugs that are taken.
@@ -290,18 +294,34 @@ where
 pub(crate) const IN_THE_WAY: &str =
     "Other changes to the same entries were in the way, and this one was not made. Nothing was changed: send it again.";
 
-/// Whether `error` is the database ending a change to let another through: a deadlock it broke,
-/// a lock it gave up waiting for, a writer it found busy. These are the refusals the framework
-/// runs a change again for, read from the same fields of the database's own error
-/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself), and
-/// one it doesn't run again: PostgreSQL's own word for a lock it gave up waiting for
-/// (SQLSTATE `55P03`), which it says only where an operator set `lock_timeout`. MySQL's and
-/// MariaDB's word for the same thing was already here; PostgreSQL's was answered as an error
-/// of the site's (the fourth review). It is told and not tried again: the wait the operator
-/// allowed has been spent once already.
+/// Whether `error` is the database ending a change, or refusing to go on with it, for a reason
+/// that is not the change's own: "not now". Each server has its own ways of saying it, and each
+/// is named here by the server's own code, from its documentation, and provoked on its server
+/// by a test (`tests/again.rs`, and the round `a_change_the_database_ends_is_tried_again` of
+/// `tests/concurrency.py` for a real deadlock):
 ///
-/// After the last try such a refusal is still the database saying "not now", and the change was
-/// undone whole. It is told to the person as that, and not as an error of the site's.
+/// | | PostgreSQL (SQLSTATE) | MySQL (error) | MariaDB (error) | SQLite |
+/// | --- | --- | --- | --- | --- |
+/// | a deadlock it broke | `40P01` | 1213 | 1213 | |
+/// | a change that met another's, under a snapshot | `40001` | | 1020 | |
+/// | a writer it found busy | | | | busy, locked |
+/// | a lock it gave up waiting for | `55P03` (`lock_timeout`) | 1205 | 1205 | |
+/// | a statement that ran out of the time allowed | `57014` (`statement_timeout`) | 3024 (`max_execution_time`) | 1969 (`max_statement_time`) | |
+///
+/// The first three rows are the refusals the framework runs a change again for
+/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself; it
+/// also runs MySQL's and MariaDB's 1205 again): the database undid the change, and a new try
+/// may be made at once. The last two rows are limits an operator set (`lock_timeout`,
+/// `statement_timeout`, `max_execution_time`, `max_statement_time`): where one of them ends a
+/// statement the change is not tried again by this package, since the wait the operator
+/// allowed has been spent once already. (`57014` is also what PostgreSQL says of a statement
+/// an operator cancelled by hand; that is the same "not now", and is told the same.) Twice a
+/// review was answered with an error page by one of these: PostgreSQL's `55P03` (the fourth),
+/// and then the three limits on a statement's time (the fifth).
+///
+/// After the last try such a refusal is still the database saying "not now", and the change
+/// was undone whole: the framework rolls the transaction back on any error. It is told to the
+/// person as that, and not as an error of the site's. Anything else stays an error.
 pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
     let Some(server) = error
         .downcast_ref::<db::DatabaseError>()
@@ -313,12 +333,15 @@ pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
     matches!(
         server.kind,
         db::ErrorKind::Deadlock | db::ErrorKind::SerializationFailure | db::ErrorKind::Busy | db::ErrorKind::Locked
-    ) || matches!(server.mysql_errno, Some(1020 | 1205 | 1213))
-        || server.code.as_deref() == Some(LOCK_NOT_AVAILABLE)
+    ) || matches!(server.mysql_errno, Some(1020 | 1205 | 1213 | 1969 | 3024))
+        || matches!(server.code.as_deref(), Some(LOCK_NOT_AVAILABLE | QUERY_CANCELED))
 }
 
 /// PostgreSQL's SQLSTATE for a lock that was not to be had in the time allowed.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+/// PostgreSQL's SQLSTATE for a statement it stopped: its time ran out, or an operator said so.
+const QUERY_CANCELED: &str = "57014";
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.
 ///

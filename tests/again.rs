@@ -33,8 +33,11 @@ static WRITER: Mutex<Option<db::Transaction<'static>>> = Mutex::new(None);
 /// to one file of its own. The first writes inside a transaction that is kept open, so it has
 /// the right to write; the second asks for it, and is refused.
 async fn ended_by_the_database() -> laravel::Error {
-    if driver() == "postgres" {
-        return a_lock_given_up_on().await;
+    match (driver().as_str(), REFUSAL.load(Ordering::SeqCst)) {
+        ("postgres", OUT_OF_TIME) => return a_statement_out_of_time().await,
+        ("postgres", _) => return a_lock_given_up_on().await,
+        ("mysql" | "mariadb", OUT_OF_TIME) => return a_statement_out_of_time_there().await,
+        _ => {}
     }
     let held = WRITER.lock().unwrap().is_some();
     if !held {
@@ -107,6 +110,84 @@ async fn a_lock_given_up_on() -> laravel::Error {
     refused
 }
 
+/// The error PostgreSQL gives a statement that ran longer than `statement_timeout` allows
+/// (SQLSTATE `57014`): the limit an operator more often sets than the one on a lock's wait.
+///
+/// It is the server's own error: a session of its own allows itself fifty milliseconds and
+/// asks the server to sleep for two seconds.
+async fn a_statement_out_of_time() -> laravel::Error {
+    let mut waiter = db::connection("waits")
+        .expect("the host has the connection")
+        .begin()
+        .await
+        .expect("a transaction begins");
+    waiter
+        .query("set local statement_timeout = '50ms'")
+        .statement()
+        .await
+        .expect("the session sets its limit");
+    let refused = waiter
+        .query("select pg_sleep(2)")
+        .select()
+        .await
+        .expect_err("the statement runs out of time");
+    waiter.rollback().await.expect("the session's transaction ends");
+
+    refused
+}
+
+/// Which of a server's refusals is handed over next: the lock it gave up waiting for, or the
+/// statement that ran out of the time allowed.
+static REFUSAL: AtomicUsize = AtomicUsize::new(A_LOCK_WAIT);
+const A_LOCK_WAIT: usize = 0;
+const OUT_OF_TIME: usize = 1;
+
+/// The error MySQL or MariaDB gives a statement that ran longer than an operator allows:
+/// MySQL's `max_execution_time` (error 3024), MariaDB's `max_statement_time` (error 1969).
+///
+/// It is the server's own error. A session of its own, on the tests' server, allows itself
+/// fifty milliseconds and asks for a count over the server's own catalogue that takes far
+/// longer; the limit is taken off the session again before it goes back to its pool.
+async fn a_statement_out_of_time_there() -> laravel::Error {
+    let (limit, back) = if driver() == "mysql" {
+        (
+            "set session max_execution_time = 50",
+            "set session max_execution_time = default",
+        )
+    } else {
+        (
+            "set session max_statement_time = 0.05",
+            "set session max_statement_time = default",
+        )
+    };
+    let mut waiter = db::connection("server")
+        .expect("the host has the connection")
+        .begin()
+        .await
+        .expect("a transaction begins");
+    waiter
+        .query(limit)
+        .statement()
+        .await
+        .expect("the session sets its limit");
+    let refused = waiter
+        .query(
+            "select count(*) from information_schema.columns a, information_schema.columns b, \
+             information_schema.columns c, information_schema.columns d",
+        )
+        .select()
+        .await
+        .expect_err("the statement runs out of time");
+    waiter
+        .query(back)
+        .statement()
+        .await
+        .expect("the session's limit is put back");
+    waiter.rollback().await.expect("the session's transaction ends");
+
+    refused
+}
+
 /// A host whose Spatie registrar has a `before` callback that decides nothing, and that the
 /// database can be made to end: the callback runs inside a change, when the change asks what
 /// the account holds, and hands the change the database's refusal as many times as it is told.
@@ -129,6 +210,14 @@ fn with_a_database_that_ends_changes() -> Application {
             };
             for name in ["writes", "waits"] {
                 database.add_connection(name, ConnectionConfig::new(address.clone()));
+            }
+            // On MySQL and MariaDB one more goes to the tests' server, by its
+            // `information_schema`, which every server has and nothing is written to.
+            if let Ok(tests) = std::env::var("CONTENT_TEST_DATABASE_URL")
+                && ["mysql", "mariadb"].contains(&driver().as_str())
+                && let Some((server, _)) = tests.rsplit_once('/')
+            {
+                database.add_connection("server", ConnectionConfig::new(format!("{server}/information_schema")));
             }
         })
         .with_services(|app| {
@@ -158,12 +247,6 @@ fn with_a_database_that_ends_changes() -> Application {
 /// answer, and nothing was changed.
 #[laravel::test(app = with_a_database_that_ends_changes)]
 async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Application) -> laravel::Result<()> {
-    if !["sqlite", "postgres"].contains(&driver().as_str()) {
-        // The refusals handed over are SQLite's and PostgreSQL's. On MySQL and MariaDB the
-        // database ends changes by itself: `tests/concurrency.py` has it end a save and two
-        // bulk actions there.
-        return Ok(());
-    }
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     db::listen(|query| {
@@ -210,7 +293,39 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
 
     let in_the_way = "Other changes to the same entries were in the way, and this one was not made. Nothing was \
                       changed: send it again.";
+    if ["mysql", "mariadb"].contains(&driver().as_str()) {
+        // A statement that ran out of the time an operator allows (MySQL's `max_execution_time`,
+        // MariaDB's `max_statement_time`): told as the "not now" it is, at each door, where a
+        // review was answered with an error page, and not tried again: the time allowed was
+        // spent once. (A deadlock and a lock given up on are these servers' own to make:
+        // `tests/concurrency.py` has them end a save and two bulk actions for real.)
+        REFUSAL.store(OUT_OF_TIME, Ordering::SeqCst);
+        let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
+        answered.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
+        assert_eq!((left, more), (0, 0), "one try was made, and no second");
+        assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
+        let (answered, _, _) = ended(1, added("Added before"), added("Never added")).await;
+        answered.assert_redirect_to("/admin/posts/new");
+        assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
+        assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
+        let (answered, _, _) = ended(1, binned(other.id), binned(entry.id)).await;
+        answered.assert_redirect_to("/admin/posts");
+        assert_eq!(notice(&app, &answered, "/admin/posts").await["message"], in_the_way);
+        assert_eq!(stored(entry.id).await?.unwrap().status, Status::Draft);
+
+        return Ok(());
+    }
     if driver() == "postgres" {
+        // A statement that ran out of the time `statement_timeout` allows: told as "not now",
+        // where a review was answered with an error page, and not tried again.
+        REFUSAL.store(OUT_OF_TIME, Ordering::SeqCst);
+        let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
+        answered.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
+        assert_eq!((left, more), (0, 0), "one try was made, and no second");
+        assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
+        REFUSAL.store(A_LOCK_WAIT, Ordering::SeqCst);
         // PostgreSQL's word for a lock it gave up waiting for, which it says only where an
         // operator set `lock_timeout`. It is told as the "not now" it is, at each door, where a
         // review was answered with an error page; and it is not tried again, since the wait
