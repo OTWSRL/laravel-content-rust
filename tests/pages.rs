@@ -523,6 +523,13 @@ async fn a_tree_in_any_shape_opens_and_can_be_mended(app: Application) -> larave
     assert_eq!(put_under(free, "Free", Some(two)).await, "saved");
     assert!(put_under(two, "Loop two", Some(free)).await.starts_with("refused"));
     assert!(put_under(one, "Loop one", Some(three)).await.starts_with("refused"));
+    // Under a page outside the loop it is refused too, as too deep: what is under a page of a
+    // loop has no end, and the count of its levels stops at the limit. The way out is the top.
+    assert!(
+        put_under(one, "Loop one", Some(orphan))
+            .await
+            .contains("levels deep")
+    );
     assert_eq!(put_under(three, "Loop three", None).await, "saved");
     assert_eq!(parent_of(three).await?, None);
     assert_eq!(put_under(one, "Loop one", Some(free)).await, "saved");

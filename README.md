@@ -25,6 +25,19 @@ Spatie's tables migrated. Then add the crate:
 otwdesign-laravel-content = "0.1"
 ```
 
+This crate and the admin are built on `laravel-rust` 0.4, and the application has to be on 0.4 too. Spatie's
+crates take any `laravel-rust` from 0.3 up, so a lock file made today gives them 0.5 beside everyone else's 0.4:
+two frameworks in one build, which does not compile (the errors name `laravel-rust-database 0.5.0`). Put the lock
+file on one framework, and keep it there after every `cargo update`:
+
+```sh
+cargo update -p laravel-rust@0.5.0 --precise 0.4.0
+cargo tree -d | grep laravel-rust      # prints nothing once there is one framework
+```
+
+Commit `Cargo.lock`. (Run on 23 December 2026 with these four crates in a new application: 0.4.0 and 0.5.0 in
+the lock before the first command, 0.4.0 alone after it.)
+
 Register the provider beside the admin's own in `src/app.rs`, with the same user type:
 
 ```rust
@@ -43,6 +56,11 @@ Then:
 cargo run -- migrate              # creates the table content_entries
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
+
+Where the application runs as production, which is what it does when `APP_ENV` is not set, `migrate` asks before
+it runs: `migrate --force` is the command for a deployment. The application needs its `APP_KEY` there too (`cargo
+run -- key:generate --show` prints one to set): without it every admin page is an error, though the application
+starts. Every copy of the application that serves the same site has the same key.
 
 There are two migrations. The first makes the one table, `content_entries`, and is never edited: a change to the
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
@@ -99,6 +117,16 @@ use laravel::http::middleware::LimitBody;
 
 providers.add(otwdesign_admin::service_provider::<User>().middleware(LimitBody::megabytes(8)));
 ```
+
+The middleware stands on every route of the admin, and the raised limit is for the forms that carry a body:
+adding and saving a post or a page (and a record of any other list the admin has). The admin keeps the forms
+that need no such room small whatever the application gives it: signing in and out, the password asked for
+again and a person's own profile take 64 kB, and a bulk action a full page of ticked rows. And it takes a change
+longer than 64 kB only from someone who is signed in: anyone else is answered `413` before the body is read,
+at the sign-in page as at every other address of the admin. What stays: someone signed in to the application,
+whatever they may do in the admin, can have a body read up to the raised limit before they are refused. (The
+admin's README, "The application's own rules", says the same; `a_raised_limit_is_for_the_forms_that_carry_a_body`
+sends both.)
 
 ## What each role can do
 
@@ -181,6 +209,14 @@ asked on its way in: that the account may enter the admin (`access_admin`), the 
 list), and then what the entry asks of whoever changes it
 (`a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen` takes each from a role while a change
 waits). A request that only reads goes by what was read when it arrived.
+
+What lets a body through as it was written is asked again too. The admin filters a body, or passes it on with
+its scripts, by whether the account held `unfiltered_html` when the request arrived, and hands this package a
+finished body. An add or a save whose body came through on that right is refused, with a `403`, when the account
+no longer holds it once the change has its rows: an editor made an author while their save waited does not store
+one more script (the same test takes `unfiltered_html` at that moment, at an add and at a save, through the admin
+and straight at the resource). Sent again, the body is filtered. What the README of the admin says of a body
+that is sent back exactly as it is stored still holds: it is passed on as it is, whoever sends it.
 
 Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
 out, or a session row deleted or run out, while a save waits does not stop that save: two reviews deleted every
@@ -348,28 +384,67 @@ that links to it writes into the link.
 ## Pages
 
 A page has a parent and an order among its siblings. Pages go ten levels deep: a save or a move that would make an
-eleventh level is refused with a message that says so, and the parent picker offers the pages that have room.
+eleventh level is refused with a message that says so.
 
-A move holds the moved page's own row and no other, as a save of anything does: nothing locks the tree. So two
-moves at the same moment can each put a page under the other, or make an eleventh level, as they can in
-WordPress, and whoever sends two moves at once can do it at will. The reviewer measured it (review f2, debug
-build): two pages each moved under the other in the same moment were left in a loop in 13, 14 and 13 of 20 tries
-on PostgreSQL, MySQL and MariaDB; three pages in 19 or 20 of 20; twelve levels in 16 of 20. Someone who holds
-`edit_pages` and `delete_pages` alone looped two of their own pages in three tries, and deleting one of them left
-the other as its own parent with an editor's published page under it.
+**No request reads the tree of pages.** Until 0.1.1 every form of a page read every page and carried every
+title, and a move read them all again; three reviews found that costly each in its own way, the last one
+enough to hold a site up (the numbers are under "What a page costs"). Now:
 
-What that costs is the shape of the tree, and nothing else: the package reads the tree in one pass over the pages,
-goes no deeper than the limit and passes each page once, so a screen takes time in step with the number of pages
-whatever shape the rows are in (`a_tree_in_any_shape_opens_and_can_be_mended`,
-`a_walk_costs_no_more_for_the_worst_shape_of_tree`); the pages of a loop are offered in the picker like any top
-page, and each can be moved again. A parent that isn't there, or isn't a page, is read as no parent: the page is a
-top page, and saving its form makes it one in the table.
+- **The parent is found by searching.** A page's form is sent the parent the page has, first, and at most a
+  hundred pages to choose from, by title; typing in the search box above them asks for the pages whose title
+  holds what was typed. One statement either way, and one answer of a bounded size, however many pages there
+  are. The choices are pages the person is shown (see "What a person is shown") that aren't in the Trash, never
+  the page itself, and a search finds no other: it is the database that is asked for them, so the pages a person
+  isn't shown take none of the hundred places (`a_search_finds_nobody_a_page_they_are_not_shown`).
+- **The choices are not what a save is held to.** They are one page of many. A page that is under the page
+  being moved, or that has no room under it, may be among them, because leaving those out would mean reading
+  what is under the page for every form: the save refuses them, with the same messages as before. And a parent
+  sent by hand is judged for what it is: one the person isn't shown, one in the Trash, one that isn't there
+  and a post's key all get the one answer "Choose one of the options for Parent.", for one statement each
+  (`a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there`).
+- **A save that leaves a page where it is reads no other page**, beyond asking, by its key, whether the parent
+  it has is a page that is there.
+- **A move reads the line above the parent it asks for, and holds it.** One statement walks up from the new
+  parent, a page at a time and eleven at most, holds those rows, and counts in the database how many levels of
+  pages are under the page being moved. Its answer has eleven rows at most. The move is refused when the page
+  itself is in that line (it would go under itself), when the line and what is under the page would together
+  make an eleventh level, and when a page of the line was moved between the walk and the holding ("A page
+  above that parent was moved while this was saved. Nothing was changed: save again.").
 
-A page keeps the parent it has among its choices, so its form saves as it is shown. A page can stand under a
-parent that would not be offered to it: one its author isn't shown (a deleted page's children go to its parent,
-whoever they belong to), one in the Trash, or one that two moves at once left it too deep under. Such a parent is
-offered to that page alone, and one the person isn't shown is offered without its title, as "(a page you are not
-shown)" (`a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown`).
+**Two moves at once no longer leave a loop.** A page is moved by writing its own row, which its move holds
+first; then the move holds the line above its new parent. Two moves that would each put a page under the other
+each ask for a row the other holds: the second waits and then finds its own page in the line, or the database
+ends one of the two, which is run again and then finds the same (see "What a change holds"). One of them is
+refused, and no page becomes its own ancestor. The same holds for a line that two moves at once would make
+deeper than ten levels. While nothing held the tree a reviewer found loops in 13 to 20 of 20 such tries on each
+server; `pages_moved_under_each_other` of `tests/concurrency.py` now sends two pages each under the other, three
+in a ring and two lines of five levels each under the other's end, and a single loop or eleventh level is a
+round that ended wrong. Forty rounds of it on each server (debug build, 23 December 2026) sent 480 such sets of
+pages a server: 720 of their moves were made, which is every move that could be without closing a loop, and
+no page was left above itself on PostgreSQL, MySQL or MariaDB. Run against 0.1.0, and against this version with
+the line read and not held, the same round ends wrong with pages above themselves. On SQLite one change is
+written at a time, and the question does not arise.
+
+What a move costs others: a move, and a new page added under a parent, wait while someone else's change holds a
+page of that line, and hold those few rows until they are done. A save that moves nothing, a deletion and
+everything about posts ask for none of them
+(`a_move_waits_for_the_line_above_its_parent_and_for_no_other_page`).
+
+Rows written by something else, or by 0.1.0, can still be in any shape: a loop, a line deeper than ten levels, a
+parent that isn't there or isn't a page. Every walk is bounded whatever the rows say: the statement stops one
+level past the limit, and what reads its answer passes each page once
+(`a_tree_in_any_shape_opens_and_can_be_mended`). Every screen opens on such rows, and the pages of a loop are
+among the choices like any other page. A page of a loop is moved out of it to the top, which opens the loop;
+under another page it is refused as too deep until then, because what is under it has no end and the count of
+its levels stops at the limit. (0.1.0 took such a move.)
+A parent that isn't there, or isn't a page, is read as no parent: the page is a top page, and saving its form
+makes it one in the table.
+
+A page keeps the parent it has among its choices, first, so its form saves as it is shown. A page can stand under
+a parent that would not be offered to it: one its author isn't shown (a deleted page's children go to its parent,
+whoever they belong to) or one in the Trash. Such a parent is offered to that page alone, and one the person isn't
+shown is offered without its title, as "(a page you are not shown)"
+(`a_page_left_under_a_parent_its_author_is_not_shown_saves_as_shown`).
 
 An application that builds a menu from `parent_id` reads rows that may be in any of those shapes, and should walk
 them the same way: stop at a depth, and at a page already passed.
@@ -424,8 +499,10 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
   written. Filter its body with `otwdesign_admin::filter_html` first, unless its writer is trusted as an editor is.
 
 - `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
-  `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Don't `.get()` every entry with
-  its body to show ten titles.
+  `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Every entry it gives comes
+  whole, its body with it: there is no way yet to leave a column out, so a list of ten titles reads ten bodies,
+  of up to 500,000 characters each. Take no more entries than the page shows (`.limit(..)`), and never all of
+  them.
 - `find_published(kind, slug)` is one entry or `None`. An entry is found under its public slug's own spelling and
   no other, on all four databases: MySQL and MariaDB hold `Summer-Sale` and `summér-sale` for the slug
   `summer-sale`, and MariaDB `summer-sale ` with a space after it too, and the row they find is held against the
@@ -457,16 +534,18 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | A list with a search | 6 | one more, to count what was found |
 | A post's add screen | 2 | none |
 | A post's edit screen | 4 | the entry, its author's name |
-| A page's add screen | 3 | the tree of pages, for the parent picker |
-| A page's edit screen | 5 | the entry, its author's name, the tree of pages |
+| A page's add screen | 3 | one page of parents to choose from |
+| A page's edit screen | 5 | the entry, its author's name, its parent and one page of parents to choose from |
+| A search in the parent picker | as the form it is asked of | the same statement, narrowed by what was typed |
 
 | Change | Queries |
 | --- | --- |
 | Adding a post as a draft | 5 (6 on MySQL, which reads the new row back) |
 | Adding a post that is published | 6 (7 on MySQL): one more, for the slugs that are taken |
 | Saving a post | 8; 9 when it is published under a slug it didn't have; and one more when the form says what it showed |
-| Adding a page under another | 6 (7 on MySQL) |
-| Moving a page under another | 11 |
+| Adding a page under another | 6 (7 on MySQL): the line above the parent, held, in place of the form's choices |
+| Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
+| Moving a page under another | 10, one fewer than in 0.1.0: the line above the new parent, held, with the levels under the page |
 | Moving entries to the Trash | 10 at most: one statement for each status among them |
 | Restoring entries, or deleting posts for good | 8 |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
@@ -482,12 +561,29 @@ version doesn't know, moved to the Trash, takes a statement of its own.
 Three costs do grow, each inside one query:
 
 - The counts above a list are one grouped query over the entries of the kind that the person is shown.
-- A page's form reads the id, title and parent of every page, to offer the parents and to keep a page from being put
-  under itself or too deep. A save that moves a page under another reads them once more, after it holds the page.
-  Neither holds them: see "Pages". What is then done with them takes time in step with their number. Left as it
-  is: every page form carries every page's title, and whoever can add pages can make that large. The reviewer
-  measured a release build with 100,000 pages of 200-character titles: one form is 22 MB and takes 0.27 s, and
-  sixteen asked for at once took the process from 29 MB to 1.17 GB and a visitor's home page to 1.3 s.
+- The parent picker's statement returns a hundred rows at most, and the database goes through the pages the
+  person is shown to find them: the first hundred by title, or the ones a search asks for. Nothing of that
+  reaches the application but the hundred rows. And a move counts, inside the database, the levels of pages
+  under the page being moved: one number comes back, whatever is under it.
+  Measured on 23 December 2026 with the last review's probe: a release build, 100,000 draft pages with titles of
+  200 characters, all of one account that holds `edit_pages` and nothing else, on a twelve-core machine that was
+  doing other work, 0.1.0 with the admin of 0.1.1 against this version.
+
+  | | PostgreSQL, 0.1.0 | PostgreSQL, now | SQLite, 0.1.0 | SQLite, now |
+  | --- | --- | --- | --- | --- |
+  | One page form | 21 MB, 0.34 s | under 60 kB, 0.07 s | 21 MB, 0.61 s | under 60 kB, 0.29 s |
+  | Sixteen forms at once, the slowest | 2.6 s | 0.14 s | 12.6 s | 9.9 s |
+  | A visitor's home page meanwhile, at worst | 1.5 s | 0.01 s | 7.7 s | 5.6 s |
+  | The process's memory at its peak | 1,395 MB | 41 MB | 1,007 MB | 69 MB |
+
+  What a form carries and what the process holds no longer grow with the number of pages, on any database. On
+  PostgreSQL the forms no longer keep anyone waiting. Left as it is: on SQLite they still do, at that size. The
+  statement goes through the 100,000 pages of that one account to find its hundred, asking of each whether it is
+  a row this version knows (see "Rows this version doesn't know"), and sixteen of them at once took as long as
+  sixteen one after another and more, with a visitor's page waiting among them. That reading is the list's own:
+  the list of pages makes it for its counts and again for its rows, and under the same load cost about twice as
+  much (one list 0.82 s; sixteen at once 21 s, and a visitor's page 13 s). A site with a hundred thousand
+  entries of one person's belongs on a database server.
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
@@ -527,7 +623,8 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 A change holds the rows of the entries it changes: the entry a form saves, and the ticked entries that are the
 person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds each
-child as it writes it.
+child as it writes it. And a move of a page, or a new page added under a parent, holds the line of pages above
+that parent: eleven rows at most, each fetched by its key (see "Pages").
 
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
   held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
@@ -560,13 +657,25 @@ child as it writes it.
   deleted while five other people trash, restore and save those children, forty times on each server): the server
   ended 42 transactions on PostgreSQL, 35 on MySQL and 38 on MariaDB, each was run again, and none of the 1,000
   requests on each server was answered with an error; every child stood under the deleted page's parent.
+- **A move holds the line above its new parent after its own page**, and not in the order of the keys: the
+  line is known only once it has been walked. Two moves that each ask for a row the other holds, which is what
+  two moves that would close a loop do, are one of the cases the next point is for.
 - **A change the database ends is run again**, up to three times, from the start, reading again everything that
   decides it. That is a second line: bulk actions over the same entries, in the order of their keys, never need
-  it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes publish under one
-  slug in the same moment and one of them is taken back. The other is a deletion of pages while their child pages
-  are being changed, as said above. A change the database goes on ending is answered with an error and has changed
-  nothing (`a_change_the_database_ends_is_run_again_up_to_three_times` hands a change SQLite's own refusal once,
-  twice, three and four times).
+  it. Three things do. One is what a unique index does on MySQL and MariaDB when several changes publish under one
+  slug in the same moment and one of them is taken back. Another is a deletion of pages while their child pages
+  are being changed, as said above. The third is two moves of pages that each hold a row the other asks for.
+  In those forty rounds a server, run together with forty of the deletion above, the server ended 343
+  transactions on PostgreSQL, 238 on MySQL and 269 on MariaDB (29, 11 and 26 of them in the deletions); each was
+  run again, and no request was answered with an error. On PostgreSQL the two wait for the server to notice,
+  a second by its default (`deadlock_timeout`), so two moves that cross are slow, and right.
+  A change the database goes on ending has changed nothing, and is no error of the site's: the person is sent
+  back to the form, or to the list, and told "Other changes to the same entries were in the way, and this one
+  was not made. Nothing was changed: send it again." (`a_change_the_database_ends_is_run_again_up_to_three_times`
+  hands a save, an add and a bulk action SQLite's own refusal once, twice, three and four times.) Until 0.1.1
+  that was an error page. Which refusals count as the database saying "not now" is read from the database's own
+  error as the framework reads it to decide a retry (`laravel-rust` 0.4: a deadlock, a serialization failure, a
+  busy or locked SQLite, and MySQL's 1020, 1205 and 1213).
 
 Left as it is: a page put under a page that is deleted in the same moment keeps that parent, and is read from
 then on as a top page.
