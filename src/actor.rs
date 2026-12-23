@@ -6,7 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -18,15 +18,21 @@ pub(crate) struct Actor {
     access: Access,
 }
 
-/// The key `id` stands for in the application's user model.
+/// The key `id` stands for in the application's user model, when that model's key can hold it.
 fn key<U: AdminUser>(id: i64) -> Option<U::Key> {
-    serde_json::from_value(serde_json::Value::from(id)).ok()
+    <U::Key as IntegerKey>::spelled(&id.to_string())
+}
+
+/// The number `id` is the spelling of: the digits it is written with, and nothing else. `07`
+/// and `+7` are nobody's key, where a looser reading would make each of them user `7`.
+fn spelled(id: &str) -> Option<i64> {
+    <i64 as IntegerKey>::spelled(id)
 }
 
 /// The key of the user an [`Access`] is for. An entry keeps its author's key as a number, as
-/// Spatie's own tables keep a user's.
+/// Spatie's own tables keep a user's, and the admin takes only users whose key is an integer.
 fn id_of(access: &Access) -> laravel::Result<i64> {
-    access.user_id().parse().map_err(|_| {
+    spelled(access.user_id()).ok_or_else(|| {
         laravel::Error::msg(format!(
             "the content screens need users with an integer key, and the signed-in user's is `{}`",
             access.user_id()
@@ -220,7 +226,7 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
 
     Ok(users
         .into_iter()
-        .filter_map(|user| Some((user.auth_id().to_string().parse().ok()?, user.admin_name())))
+        .filter_map(|user| Some((spelled(&user.auth_id().to_string())?, user.admin_name())))
         .collect())
 }
 
@@ -298,6 +304,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_keys_own_spelling_is_someones_key() {
+        assert_eq!(spelled("7"), Some(7));
+        for other in ["07", "+7", " 7", "7 ", "7.0", "", "abc"] {
+            assert_eq!(spelled(other), None, "{other:?}");
+        }
+    }
 
     #[test]
     fn a_kept_password_is_compared_and_never_printed() {

@@ -91,7 +91,7 @@ database, says whose the package is: see "Under another name" in the admin's REA
 `admin:install` can run any number of times, as the admin's README says. If the application already has Spatie
 permissions under one of the names below, such as `edit_posts`, it stops and names them: see "Installing" there.
 
-The users' key must be an integer, as the admin asks. An entry keeps its author's key in `author_id`.
+The users' key must be an integer, as the admin asks: with any other key the application does not compile. An entry keeps its author's key in `author_id`.
 
 ### Settings
 
