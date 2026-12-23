@@ -183,8 +183,9 @@ list), and then what the entry asks of whoever changes it
 waits). A request that only reads goes by what was read when it arrived.
 
 Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
-out, or a session row deleted or run out, while a save waits does not stop that save: the reviewer deleted every
-session row while a save and a bulk action waited, and both were carried out. And an account that the
+out, or a session row deleted or run out, while a save waits does not stop that save: two reviews deleted every
+session row while a save waited, and the second also signed out while a bulk action waited, and each change was
+carried out (the session itself answered nothing more afterwards). And an account that the
 application leaves out of `AdminUser::admin_users()` is drawn its forms and refused every change, since a change
 reads the account again through that query: keep the accounts that work in the admin inside it.
 
@@ -330,7 +331,9 @@ entry whose public slug is that slug letter for letter, on every database (see "
 Which slugs are taken is asked in one query however many entries share a title, and not at all for an entry that
 isn't being published. Twenty numbers are tried; past those the slug ends in a few characters made from the time of
 the save. When two saves at the same moment choose the same slug, the index refuses the second: that person is
-told, and saves again.
+told, and saves again. The more arrive together, the more are sent back: of eight adds of one title, published in
+the same moment, a review saw two to five added on PostgreSQL and one or two on MySQL and MariaDB, the others
+sent back to their forms with that message, and never two rows with one public slug.
 
 Left as it is: scheduled entries hold their slugs, so whoever may publish can use the numbers up. The reviewer had
 an author schedule twenty-one posts called "Summer Sale" for 2031; the editor's "Summer Sale", published that day,
@@ -509,8 +512,9 @@ Left as it is: the line is written by the process, after the change is kept. A p
 two leaves the change without its line: the reviewer killed the process eight times under load, and 14 of 7,244
 adds that were kept had no line. And since a change is carried out after its sender has left, a client that sends
 many and leaves has them all carried out one after the other: nothing here bounds how many wait (the reviewer sent
-3,000 abandoned saves of one entry; 406 were carried out, and a visitor's page was never slower than 0.05 s). A
-limit on requests in front of the admin is the application's to set.
+3,000 abandoned saves of one entry; 406 were carried out, and a visitor's page was never slower than 0.05 s; a
+later review sent 800 saves of 300 kB each and left after 0.6 s: 575 were carried out, and a visitor's page took
+1.2 s at worst). A limit on requests in front of the admin is the application's to set.
 
 ## Databases
 
