@@ -474,14 +474,18 @@ fn slug_help(address: Option<&str>) -> String {
     let help = "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
                 from the title. When the entry is published and another published entry has the slug, it is given \
                 a number.";
-    match address {
-        // Printed as text, and as it is stored: an import wrote it.
-        Some(address) => format!(
-            "{help} This entry is published under the slug {address}, which something else stored for it. It \
-             stays there until this slug is changed."
-        ),
-        None => help.to_owned(),
-    }
+    let Some(address) = address else {
+        return help.to_owned();
+    };
+    // Printed as text, and as it is stored: an import wrote it. SQLite keeps text of any length
+    // in any column, so what is shown of it is as long as a slug may be, and no longer.
+    let shown: String = address.chars().take(slug::MAX).collect();
+    let cut = if shown.len() < address.len() { "…" } else { "" };
+
+    format!(
+        "{help} This entry is published under the slug {shown}{cut}, which something else stored for it. It stays \
+         there until this slug is changed."
+    )
 }
 
 /// The slug a published entry is found under, when that is not the slug its form shows.
@@ -1091,6 +1095,25 @@ pub(crate) async fn update<U: AdminUser>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slug_field_says_where_an_entry_is_published_in_a_line() {
+        let plain = slug_help(None);
+        assert!(!plain.contains("published under"), "{plain}");
+        let said = slug_help(Some("given-address"));
+        assert!(said.starts_with(&plain), "{said}");
+        assert!(said.contains("published under the slug given-address, which"), "{said}");
+        // An address of any length, which SQLite would keep, is shown as far as a slug goes.
+        let long = slug_help(Some(&"é".repeat(3_000_000)));
+        assert!(
+            long.chars().count() < plain.chars().count() + slug::MAX + 200,
+            "{}",
+            long.len()
+        );
+        assert!(long.contains(&format!("{}…,", "é".repeat(slug::MAX))));
+        let whole = slug_help(Some(&"é".repeat(slug::MAX)));
+        assert!(!whole.contains('…'), "{whole}");
+    }
 
     #[test]
     fn an_id_is_a_keys_own_spelling() {

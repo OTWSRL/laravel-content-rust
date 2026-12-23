@@ -185,7 +185,7 @@ waits). A request that only reads goes by what was read when it arrived.
 Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
 out, or a session row deleted or run out, while a save waits does not stop that save: two reviews deleted every
 session row while a save waited, and the second also signed out while a bulk action waited, and each change was
-carried out (the session itself answered nothing more afterwards). And an account that the
+carried out (the session's next request was answered `409`). And an account that the
 application leaves out of `AdminUser::admin_users()` is drawn its forms and refused every change, since a change
 reads the account again through that query: keep the accounts that work in the admin inside it.
 

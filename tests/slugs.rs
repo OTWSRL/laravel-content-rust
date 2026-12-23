@@ -872,7 +872,7 @@ async fn a_published_entry_keeps_its_address_until_its_slug_is_changed(app: Appl
         &[("title", "Sale, mended"), ("slug", "sale-2"), ("status", "publish")],
     )
     .await
-    .assert_redirect_to(&format!("/admin/posts/{}/edit", second.id));
+    .assert_redirect_to(format!("/admin/posts/{}/edit", second.id));
     assert_eq!(
         address(second.id).await?,
         ("sale-2".to_owned(), Some("sale-2".to_owned()))
