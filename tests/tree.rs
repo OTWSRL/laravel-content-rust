@@ -128,7 +128,20 @@ async fn a_pages_form_does_not_grow_with_the_number_of_pages(app: Application) -
             statements.take();
             let answer = visit(&app, &eves, path).await;
             answer.assert_ok();
-            let ran = statements.take().len();
+            let ran = statements.take();
+            // The database is asked for a hundred pages and no more: the admin would cut a longer
+            // answer to a hundred too, after every row of it had been read into the process.
+            let asked: Vec<&String> = ran
+                .iter()
+                .filter(|sql| sql.to_lowercase().contains("order by") && sql.contains("title"))
+                .collect();
+            assert_eq!(asked.len(), 1, "{path} asks for its choices once: {asked:?}");
+            assert!(
+                asked[0].trim_end().to_lowercase().ends_with("limit 100"),
+                "{path} asked for: …{}",
+                &asked[0][asked[0].len().saturating_sub(120)..]
+            );
+            let ran = ran.len();
             let (size, props) = (answer.text().len(), answer.json()["props"].clone());
             let offered = choices(&props);
             assert!(
@@ -264,6 +277,17 @@ async fn a_search_finds_nobody_a_page_they_are_not_shown(app: Application) -> la
         names(&page(&app, &eves, "/admin/pages/new?lookup=parent&s=Plan").await).len(),
         5
     );
+
+    // The pages a person isn't shown take none of the places among their choices either: it is
+    // the database that is asked for the pages they are shown, and not a page of all pages that
+    // is then gone through. Three hundred of Eve's drafts, each before "Plan" by its title, and
+    // Pat is still offered the two.
+    many_pages(&eve, 300, "draft").await?;
+    assert_eq!(
+        names(&page(&app, &pats, "/admin/pages/new").await),
+        ["Plan in the open", "Plan of Pat's own"]
+    );
+    assert_eq!(names(&page(&app, &eves, "/admin/pages/new").await).len(), 100);
 
     Ok(())
 }

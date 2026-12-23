@@ -346,57 +346,111 @@ def many_adds_of_one_title(number):
            [drafts.lower().replace(" ", "-")])
 
 
-def two_pages_each_under_the_other(number):
-    """Two pages, each moved under the other at the same moment. A move holds its own page's row and no
-    other, so both may be made, as in WordPress, and each page is then its own ancestor. Neither request
-    fails, every screen that reads the tree still opens, and either page can be moved out again.
-    Returns whether the round left such a loop."""
-    scenario = "two pages each moved under the other"
+def above(page):
+    """The pages above `page`, nearest first, as the table has them now: no further than twenty."""
+    line, at = [], page
+    while len(line) < 20:
+        at = row(at)[2]
+        if at == 0:
+            break
+        line.append(at)
+    return line
+
+
+MOVES_AT_ONCE = 6
+
+
+def pages_moved_under_each_other(number):
+    """Pages moved under each other at the same moment: two that each ask to go under the other, three
+    in a ring, and a line that two moves at once would make deeper than ten levels.
+
+    A move holds its own page's row and then the line of pages above the parent it asks for. So of two
+    moves that would close a loop, the second waits for the first and then finds its own page in that
+    line, or the database ends one of them and it is run again, and then finds the same. Either way one
+    of them is refused, and no page is ever its own ancestor. A review found loops in 13 to 20 of 20
+    such tries while nothing held the tree: here each shape is sent several times a round, and a single
+    loop is a round that ended wrong. Returns how many of the moves were made."""
+    scenario = "pages moved under each other at the same moment"
     eves = login("editor@example.test")
-    titles = (f"{RUN} page a{number}", f"{RUN} page b{number}")
-    first = add(eves, titles[0], "publish", "pages")
-    second = add(eves, titles[1], "publish", "pages")
-    pages = ((first, titles[0], second), (second, titles[1], first))
-    answers = at_once(2, lambda which: call(eves, "PUT", f"/admin/pages/{pages[which][0]}/edit",
-                                            fields(pages[which][1], "publish", parent=str(pages[which][2]))))
-    expect(scenario, "the two answers", sorted(status for status, _ in answers), [302, 302])
-    looped = (row(first)[2], row(second)[2]) == (second, first)
-    for path in ("/admin/pages", "/admin/pages/new", f"/admin/pages/{first}/edit", f"/admin/pages/{second}/edit"):
-        started = time.monotonic()
-        expect(scenario, f"{path} after the moves", opens(eves, path), 200)
-        expect(scenario, f"{path} answers in a moment", time.monotonic() - started < 5, True)
-    answer = call(eves, "PUT", f"/admin/pages/{first}/edit", fields(titles[0], "publish", parent=""))
-    expect(scenario, "the first page moved to the top", (answer[0], row(first)[2]), (302, 0))
-    return looped
+    made = 0
+    for take in range(MOVES_AT_ONCE):
+        for size in (2, 3):
+            titles = [f"{RUN} ring {number} {take} {size} {place}" for place in range(size)]
+            pages = [add(eves, title, "publish", "pages") for title in titles]
+            # Each asks to go under the next, and the last under the first.
+            answers = at_once(size, lambda which: call(
+                eves, "PUT", f"/admin/pages/{pages[which]}/edit",
+                fields(titles[which], "publish", parent=str(pages[(which + 1) % size]))))
+            expect(scenario, f"the answers to {size} moves", sorted(status for status, _ in answers), [302] * size)
+            lines = [above(page) for page in pages]
+            moved = sum(1 for line in lines if line)
+            made += moved
+            expect(scenario, f"no page of the {size} is its own ancestor",
+                   any(page in line for page, line in zip(pages, lines)), False)
+            # All but one of a ring can be made; at least one is.
+            expect(scenario, f"how many of the {size} moves were made ({moved})", 1 <= moved < size, True)
+            for path in ("/admin/pages", "/admin/pages/new", f"/admin/pages/{pages[0]}/edit"):
+                expect(scenario, f"{path} after the moves", opens(eves, path), 200)
+    # Two lines of five levels each: the top of each is moved under the bottom of the other. One move
+    # alone makes a line of ten, which is the most there may be; both would make a loop.
+    for take in range(2):
+        lines = []
+        for which in range(2):
+            line = []
+            for level in range(5):
+                parent = str(line[-1]) if line else ""
+                line.append(add(eves, f"{RUN} deep {number} {take} {which} {level}", "draft", "pages", parent=parent))
+            lines.append(line)
+        answers = at_once(2, lambda which: call(
+            eves, "PUT", f"/admin/pages/{lines[which][0]}/edit",
+            fields(f"{RUN} deep {number} {take} {which} 0", "draft", parent=str(lines[1 - which][4]))))
+        expect(scenario, "the answers to the two deep moves", sorted(status for status, _ in answers), [302, 302])
+        for line in lines:
+            walked = above(line[4])
+            expect(scenario, f"a line is ten levels at most ({len(walked) + 1})", len(walked) + 1 <= 10, True)
+            expect(scenario, "the bottom of a line is not above itself", line[4] in walked, False)
+    return made
 
 
-def a_move_waits_for_no_other_page(number):
-    """While another session holds the row of one page, a second page is moved under a third, and under
-    the held page itself; a page is added; and a page is deleted. None of them waits: a move holds its
-    own row, and nothing holds the tree."""
+def a_move_waits_for_the_line_above_its_parent_and_for_no_other_page(number):
+    """While another session holds the row of one page: a second page is moved under a third, and a page
+    is deleted, and neither waits, because neither asks for that row. Then a page is moved under the held
+    page, and a page is added under it: each waits until the row is let go, since a move holds the line
+    above the parent it asks for, and is then made."""
     scenario = "a page moved while another page's row is held"
     eves = login("editor@example.test")
     held, moved_page, other, doomed = (add(eves, f"{RUN} tree {number} {name}", "draft", "pages")
                                        for name in ("held", "moved", "other", "doomed"))
     call(eves, "POST", "/admin/pages/bulk", {"action": "trash", "ids[]": [str(doomed)]})
-    # Held for longer than four requests take on any machine.
-    holder = threading.Thread(target=sql, args=(holding(held, "select 1", 6),))
+    # Held for longer than two requests take on any machine.
+    holder = threading.Thread(target=sql, args=(holding(held, "select 1", 4),))
     holder.start()
     time.sleep(HEAD_START)
     started = time.monotonic()
     title = f"{RUN} tree {number} moved"
     answers = [
         call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(other))),
-        call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))),
-        call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held))),
         call(eves, "POST", "/admin/pages/bulk", {"action": "delete", "ids[]": [str(doomed)]}),
     ]
     waited = time.monotonic() - started
     still_held = holder.is_alive()
+    expect(scenario, "the answers of what asks nothing of the held page", [status for status, _ in answers],
+           [302, 302])
+    expect(scenario, "the moved page's parent", row(moved_page)[2], other)
+    expect(scenario, f"both were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    # Under the held page: these wait for it.
+    started = time.monotonic()
+    under = at_once(2, lambda which: (
+        call(eves, "PUT", f"/admin/pages/{moved_page}/edit", fields(title, parent=str(held))) if which == 0
+        else call(eves, "POST", "/admin/pages", fields(f"{RUN} tree {number} new", parent=str(held)))))
+    let_go = not holder.is_alive()
     holder.join()
-    expect(scenario, "the answers", [status for status, _ in answers], [302, 302, 302, 302])
-    expect(scenario, "the moved page's parent", row(moved_page)[2], held)
-    expect(scenario, f"all four were answered while the row was still held ({waited:.2f}s)", still_held, True)
+    expect(scenario, "the answers of a move and an add under the held page", sorted(status for status, _ in under),
+           [302, 302])
+    expect(scenario, f"they were answered once the row was let go ({time.monotonic() - started:.2f}s)", let_go, True)
+    expect(scenario, "the moved page's parent, then", row(moved_page)[2], held)
+    expect(scenario, "the new page's parent",
+           one(f"select coalesce(parent_id, 0) from {TABLE} where title = '{RUN} tree {number} new'"), str(held))
 
 
 def a_change_the_database_ends_is_tried_again(number):
@@ -717,8 +771,8 @@ SCENARIOS = [
     changed_while_a_form_was_open,
     standing_lost_while_a_save_waits,
     many_adds_of_one_title,
-    two_pages_each_under_the_other,
-    a_move_waits_for_no_other_page,
+    pages_moved_under_each_other,
+    a_move_waits_for_the_line_above_its_parent_and_for_no_other_page,
     a_change_the_database_ends_is_tried_again,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,
@@ -727,8 +781,8 @@ if ONLY is not None:
     unknown = ONLY - {scenario.__name__ for scenario in SCENARIOS}
     if unknown:
         sys.exit(f"No scenario is called {', '.join(sorted(unknown))}.")
-# What each scenario hands back, added up over the rounds: the slowest bulk action, the rounds that left a
-# loop, the cut changes that were made, and those cut inside a commit.
+# What each scenario hands back, added up over the rounds: the slowest bulk action, the moves made of
+# those sent at once, the cut changes that were made, and those cut inside a commit.
 told = {scenario.__name__: [] for scenario in SCENARIOS}
 ran = 0
 for number in range(ROUNDS):
@@ -737,7 +791,8 @@ for number in range(ROUNDS):
             told[scenario.__name__].append(scenario(number) or 0)
             ran += 1
 slowest_bulk = max(told["bulk_actions_over_the_same_entries_at_once"], default=0.0)
-looped = sum(told["two_pages_each_under_the_other"])
+moved_at_once = sum(told["pages_moved_under_each_other"])
+move_rounds = len(told["pages_moved_under_each_other"])
 cut_and_made = sum(told["a_client_that_hangs_up"])
 cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
 ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
@@ -748,8 +803,8 @@ sql(f"delete from {TABLE} where title like '{RUN} %'")
 
 bulk_rounds = len(told["bulk_actions_over_the_same_entries_at_once"])
 print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rounds * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
-      f"entries, the slowest answered in {slowest_bulk:.2f}s; {looped} rounds in which two moves at once left "
-      f"a loop, which every screen then opened on; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
+      f"entries, the slowest answered in {slowest_bulk:.2f}s; {move_rounds * MOVES_AT_ONCE * 2} sets of pages "
+      f"moved under each other at once, {moved_at_once} of the moves made and no page left above itself; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
       f"{cut_in_commit} of those cut inside a commit; {kin_rounds} pages with {KIN} child pages deleted while "
       f"their children were changed, the server ending {ended_for_kin} transactions that were then run again"
       + ("" if LOG else "; no log named, so no line was looked for"))
