@@ -6,7 +6,9 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, filtered, kept_as_stored, stored_as_written};
+use otwdesign_admin::{
+    Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written, without_unfinished_end,
+};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -110,7 +112,8 @@ enum Body {
     /// As the person wrote it, because the account then held `unfiltered_html`.
     AsWritten,
     /// As the entry held it then, for someone whose own text is filtered: a text sent back
-    /// exactly as it is stored is passed on unfiltered.
+    /// exactly as it is stored is passed on unfiltered, without its unfinished end where it
+    /// has one.
     AsStored,
 }
 
@@ -121,9 +124,6 @@ pub(crate) struct Entered {
     actor: Actor,
     password: Kept,
     body: Body,
-    /// Whether the admin's filter wrote the body this request carries
-    /// ([`filtered`](otwdesign_admin::filtered)): a text that is safe only whole.
-    filter_wrote_the_body: bool,
 }
 
 impl Entered {
@@ -147,34 +147,45 @@ impl Entered {
         }
         match self.body {
             Body::AsWritten => laravel::abort!(403),
-            _ => Ok(held == Some(sent)),
+            // What the admin hands on of a stored text is that text, without its unfinished
+            // end where a database cut it.
+            _ => Ok(held.map(without_unfinished_end) == Some(sent)),
         }
     }
 
     /// Whether the entry `id` holds `body`, the body this request carried, as it was written:
-    /// asked of `tx`, the change's own transaction, AFTER the row is written.
+    /// asked of `tx`, the change's own transaction, AFTER the row is written. `held` is the body
+    /// the row held before, and `None` at an add.
     ///
-    /// A body the admin's filter wrote is made of tags the filter closed, and is safe only as
-    /// the filter wrote it. A database can store something else. MySQL and MariaDB shorten a
-    /// text that doesn't fit its column or its character set, outside strict mode and for some
-    /// statements in it; a column in some character sets keeps another character in place of
-    /// one it can't hold, and that character can be a `<`. A body cut inside a tag leaves it
-    /// open, and whatever a page prints next is read as part of it. The column here holds
-    /// every body the form takes, in `utf8mb4`; the table's owner may have changed it, and the
-    /// connection is the application's. No setting of a server answers for one text, so the
-    /// row is read back (`otwdesign_admin::stored_as_written`): one statement on MySQL, MariaDB
-    /// and PostgreSQL, none on SQLite, and none anywhere for a body the filter did not write
-    /// (from someone who writes any HTML, sent back as it is stored, or empty). It is read on
-    /// the transaction that wrote it, so no other connection's ways play a part; the screens
-    /// tell the admin that they check
+    /// A formatted text is safe to show only as it was written, whoever wrote it. A database
+    /// can store something else. MySQL and MariaDB shorten a text that doesn't fit its column
+    /// or its character set, outside strict mode and for some statements in it; a column in
+    /// some character sets keeps another character in place of one it can't hold, and that
+    /// character can be a `<`. A body cut inside a tag leaves it open, and whatever a page
+    /// prints next is read as part of it. That is as true of a body an Editor saved as of one
+    /// the filter wrote, and an Editor's change to a Contributor's post holds what the
+    /// Contributor wrote. The column here holds every body the form takes, in `utf8mb4`; the
+    /// table's owner may have changed it, and the connection is the application's. No setting
+    /// of a server answers for one text, so the row is read back
+    /// (`otwdesign_admin::stored_as_written`): one statement on MySQL, MariaDB and PostgreSQL,
+    /// none on SQLite. It is read whenever this change wrote a body the row did not hold: at
+    /// every add with a body, and at a save whose body differs from the one the row held. A
+    /// save that leaves the body as the row holds it writes the same text again and reads
+    /// nothing, and an empty body is nothing a database can cut. It is read on the transaction
+    /// that wrote it, so no other connection's ways play a part; the screens tell the admin
+    /// that they check
     /// ([`checks_what_it_stored`](otwdesign_admin::Resource::checks_what_it_stored)).
     pub(crate) async fn body_is_as_written(
-        &self,
         tx: &mut Transaction<'_>,
         id: i64,
         body: &str,
+        held: Option<&str>,
     ) -> laravel::Result<bool> {
-        Ok(!self.filter_wrote_the_body || stored_as_written(tx, crate::TABLE, "body", "id", id, body).await?)
+        if body.is_empty() || held == Some(body) {
+            return Ok(true);
+        }
+
+        stored_as_written(tx, crate::TABLE, "body", "id", id, body).await
     }
 }
 
@@ -189,7 +200,6 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>)
     let actor = Actor::of(request)?;
     // The admin's own two answers, of what it read when the request arrived: the one it asked
     // before it handed the body on, and what it then did with a body it didn't filter.
-    let sent = body;
     let body = match body {
         Some(_) if actor.access.writes_any_html().await? => Body::AsWritten,
         Some(body) if kept_as_stored(request, body) => Body::AsStored,
@@ -200,7 +210,6 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>)
         actor,
         password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
         body,
-        filter_wrote_the_body: sent.is_some_and(|key| filtered(request, key)),
     })
 }
 

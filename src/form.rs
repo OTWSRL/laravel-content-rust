@@ -1220,10 +1220,10 @@ async fn add<U: AdminUser>(
         month: zone.month(date),
     })
     .await?;
-    // A body the filter wrote is read back where it was written. Where the row holds anything
-    // else the add is undone: the error ends the transaction. A table whose engine undoes
-    // nothing would keep the row, so it is removed first, by its key.
-    if !entered.body_is_as_written(tx, entry.id, value(values, BODY)).await? {
+    // The body is read back where it was written, whoever wrote it. Where the row holds
+    // anything else the add is undone: the error ends the transaction. A table whose engine
+    // undoes nothing would keep the row, so it is removed first, by its key.
+    if !Entered::body_is_as_written(tx, entry.id, value(values, BODY), None).await? {
         db::table(TABLE).filter(db::col("id").eq(entry.id)).delete().await?;
         return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
     }
@@ -1456,10 +1456,11 @@ async fn save<U: AdminUser>(
         created_at: dated(entry.created_at.0).unwrap_or(now),
     })
     .await?;
-    // A body the filter wrote is read back where it was written, as at an add. Where the row
-    // holds anything else the save is undone: the error ends the transaction. A table whose
-    // engine undoes nothing would keep the body, so the one the row held is put back first.
-    if !entered.body_is_as_written(tx, entry.id, value(values, BODY)).await? {
+    // A body this save changed is read back where it was written, as at an add, whoever
+    // saved it. Where the row holds anything else the save is undone: the error ends the
+    // transaction. A table whose engine undoes nothing would keep the body, so the one the row
+    // held is put back first.
+    if !Entered::body_is_as_written(tx, entry.id, value(values, BODY), Some(&entry.body.0)).await? {
         db::table(TABLE)
             .filter(db::col("id").eq(entry.id))
             .update(db::values! { body: entry.body.0.clone() })

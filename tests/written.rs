@@ -127,11 +127,12 @@ async fn titled(title: &str) -> laravel::Result<Option<Entry>> {
     Entry::query().filter(Entry::title.eq(title)).first().await
 }
 
-/// A body the filter wrote is read back once, on the transaction that wrote it; what the filter
-/// did not write is not. And outside strict mode a body that fits is stored like anywhere else:
-/// nothing is refused for what a server might do.
+/// A body a change writes is read back once, on the transaction that wrote it, whoever wrote
+/// it; a body the change leaves as the row holds it is not, and neither is no body. And outside
+/// strict mode a body that fits is stored like anywhere else: nothing is refused for what a
+/// server might do.
 #[laravel::test(app = loose)]
-async fn a_filtered_body_is_read_back_where_it_was_written(app: Application) -> laravel::Result<()> {
+async fn a_body_is_read_back_where_it_was_written(app: Application) -> laravel::Result<()> {
     let people = people().await?;
     let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
     let own = with_a_body(&people.author, "Art's draft").await?;
@@ -154,8 +155,8 @@ async fn a_filtered_body_is_read_back_where_it_was_written(app: Application) -> 
     let now = stored(own).await?.unwrap();
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Art saves", WRITTEN));
 
-    // What the filter did not write is stored as ever, and nothing is read back for it: a body
-    // sent back as the entry holds it, no body at all, and an editor's own HTML.
+    // Nothing is read back where no body is written: one sent back as the entry holds it, and
+    // no body at all.
     let kept = with_a_body(&people.author, "Art's other draft").await?;
     statements.take();
     save(&app, &arts, kept, "Only the title", KEPT)
@@ -165,12 +166,26 @@ async fn a_filtered_body_is_read_back_where_it_was_written(app: Application) -> 
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Only the title", KEPT));
     add(&app, &arts, "Art adds nothing", "").await;
     assert!(titled("Art adds nothing").await?.is_some());
+    assert_eq!(statements.read_back(), 0, "neither was read back");
+
+    // An editor's own HTML is read back like anyone's: at an add, and at a save that changes
+    // the body. A save of theirs that leaves the body as the row holds it reads nothing.
     add(&app, &eves, "Eve adds", WRITTEN).await;
     assert_eq!(titled("Eve adds").await?.expect("the editor's add").body, WRITTEN);
+    assert_eq!(statements.read_back(), reads_back(), "an editor's add");
     save(&app, &eves, kept, "Eve saves", WRITTEN).await;
     let now = stored(kept).await?.unwrap();
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Eve saves", WRITTEN));
-    assert_eq!(statements.read_back(), 0, "none of the four was read back");
+    assert_eq!(
+        statements.read_back(),
+        reads_back(),
+        "an editor's save that changes the body"
+    );
+    save(&app, &eves, kept, "Eve saves the title", WRITTEN).await;
+    assert_eq!(stored(kept).await?.unwrap().title, "Eve saves the title");
+    assert_eq!(statements.read_back(), 0, "an editor's save that leaves the body");
+    add(&app, &eves, "Eve adds nothing", "").await;
+    assert_eq!(statements.read_back(), 0, "an editor's add with no body");
 
     Ok(())
 }
@@ -227,12 +242,26 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
             .filter(|sql| sql.to_lowercase().starts_with("update"))
             .count();
         assert_eq!(updates, 2, "{ran:?}");
-        // That the connection does change the text: an editor's, which nobody reads back.
+        // An editor's body is read back like anyone's, and refused the same way.
+        let answered = add(&app, &eves, "Eve adds", ACCENTED).await;
+        answered.assert_redirect_to("/admin/posts/new");
+        assert_eq!(
+            errors(&app, &answered, "/admin/posts/new").await["body"],
+            NOT_AS_WRITTEN
+        );
+        assert!(
+            titled("Eve adds").await?.is_none(),
+            "nothing of the editor's add is stored"
+        );
+        // That the connection does change the text: written by a statement nobody reads back.
         // Read through the same connection it comes back as it went in, so the row is asked
         // for its length: the accented letter is kept as two characters.
-        add(&app, &eves, "Eve adds", ACCENTED).await.assert_redirect();
+        db::table(TABLE)
+            .filter(db::col("id").eq(own))
+            .update(values! { body: ACCENTED })
+            .await?;
         let held: Option<i64> = db::default_connection()?
-            .query("select char_length(body) from content_entries where title = 'Eve adds'")
+            .query("select char_length(body) from content_entries where title = 'Art''s draft'")
             .scalar()
             .await?;
         assert_eq!(held, i64::try_from(ACCENTED.chars().count() + 1).ok());
@@ -248,7 +277,11 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
 
 /// A connection in `utf8mb3`, outside strict mode, can't carry an emoji: MariaDB stores a `?`
 /// for each of its four bytes and says nothing, and MySQL refuses the statement. Neither keeps
-/// anything of a filtered body: on MariaDB the add is undone, and its row removed first.
+/// anything of such a body, whoever wrote it: on MariaDB the add is undone, and its row removed
+/// first; a save is undone, and the body the row held put back first.
+///
+/// The last part is round five's finding: an Editor's change to an Author's stored body is a
+/// body that holds what the Author wrote, and it was written unread.
 #[laravel::test(app = in_utf8mb3)]
 async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -270,10 +303,27 @@ async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> lar
                 ran.iter().any(|sql| sql.to_lowercase().starts_with("delete from")),
                 "the row is removed by its key before the transaction is ended: {ran:?}"
             );
-            // That the connection does change the text: an editor's body, which nobody reads back.
-            add(&app, &eves, "Eve adds", EMOJI).await.assert_redirect();
-            let held = titled("Eve adds").await?.expect("the editor's add").body;
-            assert_eq!(held, EMOJI.replace('\u{1f600}', "????"));
+            // An editor's body is read back like anyone's: nothing of it is kept either.
+            let answered = add(&app, &eves, "Eve adds", EMOJI).await;
+            answered.assert_redirect_to("/admin/posts/new");
+            assert_eq!(
+                errors(&app, &answered, "/admin/posts/new").await["body"],
+                NOT_AS_WRITTEN
+            );
+            assert!(
+                titled("Eve adds").await?.is_none(),
+                "nothing of the editor's add is stored"
+            );
+            // That the connection does change the text: written by a statement nobody reads back.
+            db::table(TABLE)
+                .filter(db::col("id").eq(own))
+                .update(values! { body: EMOJI })
+                .await?;
+            assert_eq!(stored(own).await?.unwrap().body, EMOJI.replace('\u{1f600}', "????"));
+            db::table(TABLE)
+                .filter(db::col("id").eq(own))
+                .update(values! { body: KEPT })
+                .await?;
         }
         "mysql" => {
             answered.assert_server_error();
@@ -285,9 +335,93 @@ async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> lar
     }
     assert!(titled("Art adds").await?.is_none(), "nothing of the add is stored");
     // A save is answered with the form or with the server's error; the entry is as it was.
+    // (On MariaDB a save on such a connection is the server's error whatever the body: the
+    // package's own comparisons name a collation the connection hasn't. The test after this
+    // one saves on a connection that only reads its statements so.)
     save(&app, &arts, own, "Art saves", EMOJI).await;
     let now = stored(own).await?.unwrap();
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Art's draft", KEPT));
+
+    Ok(())
+}
+
+/// Every connection reads the statements it is sent as `utf8mb3`, outside strict mode, and
+/// is `utf8mb4` otherwise: the package's own statements work, and an emoji in a body is not
+/// carried.
+fn reads_utf8mb3() -> Application {
+    opened_with(&["set character_set_client = utf8mb3", "set session sql_mode = ''"])
+}
+
+/// Round five's finding, through Posts and Pages: an Editor's change to an Author's stored body
+/// is a body that holds what the Author wrote, and it was written unread. Whoever saves, a body
+/// the save changes is read back, the save undone where the row holds anything else, and the
+/// body the row held put back first.
+#[laravel::test(app = reads_utf8mb3)]
+async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application) -> laravel::Result<()> {
+    if !mysql_or_mariadb() {
+        return Ok(());
+    }
+    let people = people().await?;
+    let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
+    let own = with_a_body(&people.author, "Art's draft").await?;
+    let edit = format!("/admin/posts/{own}/edit");
+    let statements = Statements::listen();
+
+    // The author's own body, which the connection carries.
+    let authors = "<p>Mine <a href=\"/x\" rel=\"noopener noreferrer\" title=\"more here\">on</a></p>";
+    save(&app, &arts, own, "Art's own", authors)
+        .await
+        .assert_redirect_to(&edit);
+    assert_eq!(stored(own).await?.unwrap().body, authors);
+    // That the connection does change a text with an emoji: written by a statement nobody
+    // reads back, the row holds something else.
+    let reviewed = authors.replace("more here", "more \u{1f600} here");
+    db::table(TABLE)
+        .filter(db::col("id").eq(own))
+        .update(values! { body: reviewed.clone() })
+        .await?;
+    let held = stored(own).await?.unwrap().body;
+    assert_ne!(held, reviewed, "the connection carried the emoji");
+    db::table(TABLE)
+        .filter(db::col("id").eq(own))
+        .update(values! { body: authors })
+        .await?;
+
+    // The editor's change to it, and then the author's own: refused, and the entry as it was.
+    for (session, title) in [(&eves, "Reviewed by Eve"), (&arts, "Art again")] {
+        statements.take();
+        let answered = save(&app, session, own, title, &reviewed).await;
+        let ran = statements.take();
+        answered.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
+        let now = stored(own).await?.unwrap();
+        assert_eq!(
+            (now.title.as_str(), now.body.as_str()),
+            ("Art's own", authors),
+            "{title}"
+        );
+        // The body the row held is written back before the transaction is ended: a table whose
+        // engine undoes nothing would keep the new one otherwise.
+        let updates = ran
+            .iter()
+            .filter(|sql| sql.to_lowercase().starts_with("update"))
+            .count();
+        assert_eq!(updates, 2, "{title}: {ran:?}");
+    }
+    // An editor's add of such a body is undone too, and its row removed first.
+    statements.take();
+    let answered = add(&app, &eves, "Eve adds", &reviewed).await;
+    let ran = statements.take();
+    answered.assert_redirect_to("/admin/posts/new");
+    assert_eq!(
+        errors(&app, &answered, "/admin/posts/new").await["body"],
+        NOT_AS_WRITTEN
+    );
+    assert!(titled("Eve adds").await?.is_none());
+    assert!(
+        ran.iter().any(|sql| sql.to_lowercase().starts_with("delete from")),
+        "{ran:?}"
+    );
 
     Ok(())
 }
@@ -316,17 +450,19 @@ async fn in_strict_mode_too_nothing_of_such_a_body_is_kept(app: Application) -> 
 }
 
 /// The command for the bodies that were stored before anything checked: it lists the entries
-/// whose body ends inside a tag, changes nothing, and says by its exit code whether it found any.
+/// whose body ends unfinished, changes nothing, and says by its exit code whether it found any.
 #[laravel::test(app = create)]
-async fn the_command_lists_the_entries_whose_body_ends_inside_a_tag(app: Application) -> laravel::Result<()> {
+async fn the_command_lists_the_entries_whose_body_ends_unfinished(app: Application) -> laravel::Result<()> {
     let people = people().await?;
     let none = app.command("content:cut-bodies").await;
     none.assert_exit_code(0);
-    none.assert_error_output_contains("0 entries read: no body ends inside a tag.");
+    none.assert_error_output_contains("0 entries read: no body ends unfinished.");
     assert_eq!(none.output(), "", "nothing is listed");
 
-    // Fifty entries, so that more than one read is made; three of them were cut.
+    // Fifty entries, so that more than one read is made; three of them were cut inside a tag,
+    // and one inside a style, which a browser reads the next text into as well.
     let mut cut = Vec::new();
+    let mut styled = 0;
     for at in 0..50 {
         let id = with_a_body(&people.author, &format!("Entry {at}")).await?;
         if at % 20 == 7 {
@@ -335,6 +471,20 @@ async fn the_command_lists_the_entries_whose_body_ends_inside_a_tag(app: Applica
                 .update(values! { body: "<p>One</p><p><a href=\"/some", title: format!("Cut \u{1b}[31m{at}") })
                 .await?;
             cut.push(id);
+        }
+        if at == 30 {
+            db::table(TABLE)
+                .filter(db::col("id").eq(id))
+                .update(values! { body: "<p>An editor wrote this</p><style>.lead{color:red}" })
+                .await?;
+            styled = id;
+        }
+        // Whole, whatever stands inside its script and its comment.
+        if at == 31 {
+            db::table(TABLE)
+                .filter(db::col("id").eq(id))
+                .update(values! { body: "<script>var a = \"<!--\";</script><!-- <p --><p>y</p>" })
+                .await?;
         }
     }
     let before: Vec<(i64, String, String)> = db::table(TABLE)
@@ -346,12 +496,15 @@ async fn the_command_lists_the_entries_whose_body_ends_inside_a_tag(app: Applica
     let found = app.command("content:cut-bodies").await;
     found.assert_exit_code(1);
     for id in &cut {
-        found.assert_output_contains(&format!("{id}\tpost\tdraft\t\"Cut \\u{{1b}}[31m"));
+        found.assert_output_contains(&format!("{id}\t\"post\"\t\"draft\"\t\"Cut \\u{{1b}}[31m"));
     }
-    found.assert_error_output_contains("3 of 50 entries have a body that ends inside a tag");
-    assert_eq!(found.output().lines().count(), 3, "{}", found.output());
+    found.assert_output_contains(&format!("{styled}\t\"post\"\t\"draft\"\t\"Entry 30\""));
+    found.assert_error_output_contains("4 of 50 entries have a body that ends unfinished");
+    assert_eq!(found.output().lines().count(), 4, "{}", found.output());
     let ran = statements.take();
-    assert_eq!(ran.len(), 4, "fifty entries are read twenty at a time: {ran:?}");
+    // Fifty entries' sizes are asked twenty at a time (three reads and the one that finds no
+    // more), and each read's bodies, which are small, are read together.
+    assert_eq!(ran.len(), 7, "{ran:?}");
     assert!(
         ran.iter().all(|sql| sql.to_lowercase().starts_with("select")),
         "{ran:?}"
@@ -362,6 +515,76 @@ async fn the_command_lists_the_entries_whose_body_ends_inside_a_tag(app: Applica
         .get()
         .await?;
     assert_eq!(before, after, "it changes nothing");
+
+    Ok(())
+}
+
+/// Every field the command prints is whatever a row holds: a type and a status written by
+/// another program are quoted as the title is, so that no control character reaches the
+/// terminal and no field makes a line of its own.
+#[laravel::test(app = create)]
+async fn the_command_quotes_every_field_it_prints(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let id = with_a_body(&people.author, "Odd").await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(id))
+        .update(values! {
+            body: "<p>One</p><p><a href=\"/some",
+            r#type: "po\u{1b}[2J\n99\tpost",
+            status: "dra\n1000\tpage",
+        })
+        .await?;
+    let found = app.command("content:cut-bodies").await;
+    found.assert_exit_code(1);
+    let listed = found.output();
+    assert_eq!(listed.lines().count(), 1, "{listed:?}");
+    assert_eq!(
+        listed.trim_end(),
+        format!("{id}\t\"po\\u{{1b}}[2J\\n99\\tpost\"\t\"dra\\n1000\\tpage\"\t\"Odd\"")
+    );
+    assert!(!listed.contains('\u{1b}'), "{listed:?}");
+
+    Ok(())
+}
+
+/// The command never holds more of bodies than it says: it asks the sizes first, reads the
+/// bodies in groups under that bound, and lists a body larger than the bound as too large to
+/// read, without reading it.
+#[laravel::test(app = create)]
+async fn the_command_reads_bodies_under_a_bound(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    // Three bodies of three megabytes: no two of them are read together with a third.
+    let large = format!("<p>{}</p>", "a".repeat(3 * 1024 * 1024));
+    let mut ids = Vec::new();
+    for at in 0..3 {
+        let id = with_a_body(&people.author, &format!("Large {at}")).await?;
+        db::table(TABLE)
+            .filter(db::col("id").eq(id))
+            .update(values! { body: large.clone() })
+            .await?;
+        ids.push(id);
+    }
+    // One past the bound, and cut: listed by its size alone.
+    let huge = format!("<p>{}", "b".repeat(8 * 1024 * 1024));
+    let over = with_a_body(&people.author, "Huge").await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(over))
+        .update(values! { body: huge.clone() })
+        .await?;
+    let statements = Statements::listen();
+    let found = app.command("content:cut-bodies").await;
+    found.assert_exit_code(1);
+    assert_eq!(
+        found.output().trim_end(),
+        format!(
+            "{over}\t\"post\"\t\"draft\"\t\"Huge\"\ttoo large to read: {} bytes",
+            huge.len()
+        )
+    );
+    let ran = statements.take();
+    // The sizes, twice (the four entries, and no more); the bodies of the first two together
+    // (six megabytes), and the third's by itself; never the one past the bound.
+    assert_eq!(ran.len(), 4, "{ran:?}");
 
     Ok(())
 }

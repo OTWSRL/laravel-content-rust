@@ -390,26 +390,33 @@ fn changes() -> [(&'static str, usize); 17] {
     ]
 }
 
-/// One number is above 0.1.0's, on three of the four databases and for one kind of save: a
-/// body the admin's filter wrote (someone whose HTML is filtered typed or changed it, and it
-/// says something) costs one statement more on MySQL, MariaDB and PostgreSQL, at an add and at
-/// a save.
+/// One number is above 0.1.0's, on three of the four databases and for one kind of change: one
+/// that WRITES A BODY (an add with a body, and a save whose body is not the one the row holds)
+/// costs one statement more on MySQL, MariaDB and PostgreSQL, whoever makes it.
 ///
 /// The statement reads the body back from the row, inside the change's own transaction, as a
 /// checksum the server makes of what it stored (`otwdesign_admin::stored_as_written`). A
 /// database can store something else than it was sent: MySQL and MariaDB a text cut where it
 /// doesn't fit, outside strict mode and for some statements in it, or another character where a
 /// column's character set holds none for it; PostgreSQL another character in a database of a
-/// Japanese encoding. A filtered body cut inside a tag is finished by the same person's next
-/// text with a handler of their own: a script on the site (the fifth review ran it through the
-/// admin's own form). Until the review after it, MySQL and MariaDB were asked for the
-/// connection's `sql_mode` there instead, one statement too: that statement is gone, and this
-/// one stands where it stood, so the count on those two servers is what it was. On PostgreSQL
-/// it is ONE STATEMENT MORE than before (an add 5 to 6, a save 8 to 9). SQLite is asked nothing:
-/// it keeps what it is handed. Nor is any server for a body from someone who writes any HTML,
-/// a body sent back as it is stored, or no body.
+/// Japanese encoding. A body cut inside a tag is finished by someone's next text with a handler
+/// of their own: a script on the site (the fifth review ran it through the admin's own form).
+///
+/// The history of the number, so that nobody takes it for a slip: until the fourth review of
+/// 0.1.1, MySQL and MariaDB were asked for the connection's `sql_mode` on a save of a body the
+/// filter wrote, one statement; the read-back took its place there and came to PostgreSQL (an
+/// author's add 5 to 6, a save 8 to 9). The sixth review showed that reading back only what
+/// the filter wrote left a door: an Editor's change to a Contributor's stored body holds the
+/// Contributor's markup and was written unread. So since then an Editor's and an
+/// Administrator's change that writes a body costs the same ONE STATEMENT MORE on the three
+/// servers (an add with a body 5 to 6; a save that changes the body 8 to 9).
+///
+/// What does not cost it, and is pinned here so that it stays so: a save that leaves the body
+/// as the row holds it, for ANY role (the same text is written again; there is nothing a
+/// database could cut that it has not kept already); a change with no body; and ANY change on
+/// SQLite, which keeps what it is handed. No page view runs it.
 #[laravel::test(app = create)]
-async fn a_filtered_body_costs_one_statement_where_it_is_read_back(app: Application) -> laravel::Result<()> {
+async fn a_body_a_change_writes_costs_one_statement_where_it_is_read_back(app: Application) -> laravel::Result<()> {
     let people = people().await?;
     let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
     let own = plant(
@@ -438,20 +445,37 @@ async fn a_filtered_body_costs_one_statement_where_it_is_read_back(app: Applicat
             .form(form(&[("title", title), ("status", "draft"), ("body", body)]))
     };
 
+    // An add: five statements (six on MySQL, which reads the row it inserted), and the one
+    // that reads a body back where there is a body, for an author and for an editor alike.
     let plain = count(add("No body", ""), &arts).await;
     assert_eq!(plain, 5 + read_back, "an author's add with no body");
     assert_eq!(count(add("A body", "<p>Text</p>"), &arts).await, plain + asks);
-    assert_eq!(count(add("An editor's body", "<p>Text</p>"), &eves).await, plain);
-    // The first save writes the body; the second sends it back as it is stored.
+    assert_eq!(count(add("An editor's, no body", ""), &eves).await, plain);
+    assert_eq!(count(add("An editor's body", "<p>Text</p>"), &eves).await, plain + asks);
+    // A save: the first writes the body; the second sends it back as it is stored.
     let changed = count(save("Saved", "<p>Text</p>"), &arts).await;
     let kept = count(save("Saved again", "<p>Text</p>"), &arts).await;
     assert_eq!(
-        changed,
-        kept + asks,
-        "a save that changes the body, beside one that keeps it"
+        kept, 8,
+        "an author's save with the body kept: nothing more, on any database"
     );
-    assert_eq!(kept, 8, "an author's save with the body kept");
-    assert_eq!(count(save("An editor's", "<p>Other text</p>"), &eves).await, kept);
+    assert_eq!(changed, 8 + asks, "an author's save that changes the body");
+    // An editor's: the same two numbers.
+    assert_eq!(
+        count(save("An editor's", "<p>Other text</p>"), &eves).await,
+        8 + asks,
+        "an editor's save that changes the body"
+    );
+    assert_eq!(
+        count(save("An editor's again", "<p>Other text</p>"), &eves).await,
+        8,
+        "an editor's save with the body kept: nothing more, on any database"
+    );
+    assert_eq!(
+        count(save("An editor empties it", ""), &eves).await,
+        8,
+        "a save that empties the body writes nothing a database could cut"
+    );
 
     Ok(())
 }
