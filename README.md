@@ -181,7 +181,9 @@ with nothing stored.
 - **A body a save leaves alone is not written.** The statement names no body then: written again, it would be read
   again by the connection of the moment, with nobody reading it back. On connections that don't carry an emoji a
   change of the title once stored `????` in its place on MariaDB; the body stays as it is now, whoever saves
-  (`a_body_a_save_leaves_alone_is_not_written`).
+  (`a_body_a_save_leaves_alone_is_not_written`). In a row this version doesn't know (something else wrote it) every
+  column is written, and the body then read back
+  (`a_row_this_version_does_not_know_has_its_body_written_and_read_back`).
 - **Nothing is remembered, and nothing is asked of a server's settings.** The body is read on the connection
   that wrote it, so the rest of the pool plays no part. There is nothing here to fill, and nothing that holds.
 - **The screens tell the admin that they check** (`Resource::checks_what_it_stored`). A screen that didn't would
@@ -990,7 +992,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `98a960b` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
+against, `b8e19fc` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
 can't run until the secret it reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's

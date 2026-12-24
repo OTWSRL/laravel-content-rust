@@ -500,6 +500,46 @@ async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel:
     Ok(())
 }
 
+/// A row that something else wrote, here with a status of its own, is saved as one this version
+/// knows: every column is written, a body that was sent back as it stood too, and that body is
+/// read back like any that is written.
+#[laravel::test(app = create)]
+async fn a_row_this_version_does_not_know_has_its_body_written_and_read_back(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let eves = enter(&app, "Eve").await;
+    let own = with_a_body(&people.author, "Art's draft").await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(own))
+        .update(values! { status: "odd" })
+        .await?;
+    let statements = Statements::listen();
+
+    for (written, title) in [(true, "Eve's title"), (false, "Eve's next title")] {
+        statements.take();
+        save(&app, &eves, own, title, KEPT)
+            .await
+            .assert_redirect_to(format!("/admin/posts/{own}/edit"));
+        let ran = statements.take();
+        let now = stored(own).await?.unwrap();
+        assert_eq!((now.title.as_str(), now.body.as_str()), (title, KEPT));
+        let names_the_body = |sql: &&String| sql.to_lowercase().starts_with("update") && sql.contains("body");
+        assert_eq!(
+            ran.iter().filter(names_the_body).count(),
+            usize::from(written),
+            "{title}: {ran:?}"
+        );
+        assert_eq!(
+            ran.iter()
+                .filter(|sql| sql.contains("sha2(") || sql.contains("sha256("))
+                .count(),
+            if written { reads_back() } else { 0 },
+            "{title}: {ran:?}"
+        );
+    }
+
+    Ok(())
+}
+
 /// Every connection speaks `utf8mb3`, in strict mode.
 fn in_strict_utf8mb3() -> Application {
     opened_with(&["set names utf8mb3", "set session sql_mode = 'STRICT_TRANS_TABLES'"])

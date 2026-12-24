@@ -155,7 +155,7 @@ impl Entered {
 
     /// Whether the entry `id` holds `body`, the body this request carried, as it was written:
     /// asked of `tx`, the change's own transaction, AFTER the row is written. `held` is the body
-    /// the row held before, and `None` at an add.
+    /// the row held before, and `None` at an add and in a row this version doesn't know.
     ///
     /// A formatted text is safe to show only as it was written, whoever wrote it. A database
     /// can store something else. MySQL and MariaDB shorten a text that doesn't fit its column
