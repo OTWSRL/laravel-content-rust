@@ -129,11 +129,12 @@ database's own, so the odd names it holds, such as `Factory`, pass.
 
 A body may be 500,000 characters of HTML, and the table holds that many on SQLite, PostgreSQL, MySQL and MariaDB
 whatever the characters are: on MySQL and MariaDB that is the second migration's doing where the database is not
-`utf8mb4` (see "Installing"). Laravel reads a request of up to 2 MB, which is room for half a million plain letters
-and for fewer in a script whose characters take three or four bytes (a form sends each of those bytes as three
-characters, so 499,990 emoji are a request of some 6 MB): a larger request is answered `413` by the framework
-before the admin sees it, and a client that is still sending may see the connection close in place of the
-answer. To take the full length in any script, raise the limit on the admin:
+`utf8mb4` (see "Installing"). Laravel reads a request of up to 2 MB, and the form sends a body as it is written:
+half a million characters fit in any script (499,990 emoji, the widest characters there are, make a request of
+2,000,122 bytes, sent from Chromium and stored whole). A quote, a backslash and a line end take one byte more in
+the request, so a body near its limit in both ways, wide characters and a great many of those, can pass 2 MB: such
+a request is answered `413` by the framework before the admin sees it, and a client that is still sending may see
+the connection close in place of the answer. A site that meets that raises the limit on the admin:
 
 ```rust
 use laravel::http::middleware::LimitBody;
@@ -210,18 +211,25 @@ with the entry as it was and the old body written back first; on MySQL it is the
 ### Bodies that were stored before 0.1.1
 
 Under 0.1.0, on MySQL or MariaDB outside strict mode, a body that didn't fit was stored cut, and it is still in
-the table. `content:cut-bodies` lists the entries whose body ends unfinished (inside a tag, an attribute or a
-comment, or inside the content of a style, a script or the like, which a browser reads the next text into as
-well): their id, type, status and title, one a line on standard output, each of the last three as a quoted
-string, so that nothing a row holds is read by the terminal or makes a line of its own. It asks every entry's
-size, twenty at a time by key, and reads the bodies in groups of at most 8 MB together; a body larger than 8 MB
-is listed with its size ("too large to read: … bytes") and not read. It changes nothing, and ends with 1 when it
-lists any and with 0 when there are none.
+the table: until a person finishes it, what a page prints after it can be read as part of what it left open, and an
+Author's next post can be a script there. `content:cut-bodies` lists the entries whose body may end unfinished (inside a
+tag, an attribute or a comment, or inside the content of a style, a script or the like), one a line on standard
+output: the id, the type, the status and the title, each of the last three as a quoted string, so that nothing a
+row holds is read by the terminal or makes a line of its own, and what to do with it. It reads every row of the table:
+the sizes first, twenty at a time by key, and then the bodies in groups of at most 8 MB together. It changes nothing,
+and ends with 1 when it lists any and with 0 when there are none.
 
-Open each entry it lists in the admin and save it, or move it to the Trash. **A save of such an entry, by
-anyone who may save it (an Administrator and an Editor too), stores the body without its unfinished end and
-changes nothing else of it**: nothing is filtered again, so what an Editor wrote in it stays. The command then
-lists it no more.
+| The line ends with | What to do |
+| --- | --- |
+| `open it` | Open the entry in the admin, go to the very end of the body on the Text tab, finish or take out what stands there, and save. Any role that may save the entry can. |
+| `restore it from the Trash first, or delete it for good` | An entry in the Trash has no form. |
+| `in the database: …` | No form can: no screen opens an entry of that type, the body is larger than a form sends back (over 2 MB), too large for the command to read (over 8 MB), or no text at all. |
+
+**No save finishes a body by itself**: a save of the title leaves the body as it stands, and the entry on the list. A
+change to the body that leaves its end open is refused for someone who writes any HTML, and finished by the filter
+for anyone else. A body with an SVG picture, a formula, a select, a template or a frameset in it can be listed and
+be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
+unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1.0
 
@@ -235,7 +243,8 @@ What changes for a site that ran 0.1.0. Everything else works as it did.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
 - **One change costs a statement more than in 0.1.0, on MySQL, MariaDB and PostgreSQL:** a change that writes a body (an add with a body, and a save whose body is not the one the entry held), whoever makes it, reads the body back from the row it wrote. A save that leaves the body alone costs what it did, for everyone, and writes no body; SQLite is asked nothing. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
 - **A body is kept only as it was written, whoever wrote it.** After the row is written the body is read back, and where the database holds anything else (a body cut because it didn't fit its column or its connection's character set, or a character stored as another) the save is undone and the form comes back with the body's own error, for an Editor and an Administrator as for an Author. 0.1.0 stored what the database made of it. Nothing changes for a body that fits, in strict mode or outside it.
-- **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body ends unfinished (inside a tag, a comment, or the content of a style or a script), which is what 0.1.0 left where a server outside strict mode cut a body. It changes nothing. Open what it lists in the admin and save it, or move it to the Trash: a save of such an entry, by anyone who may save it, takes the unfinished end off the body and changes nothing else of it.
+- **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body may end unfinished (inside a tag, a comment, or the content of a style or a script), which is what 0.1.0 left where a server outside strict mode cut a body, and says of each what to do. It changes nothing, and no save finishes such a body by itself: open it, finish or take out what stands at the very end on the Text tab, and save. It can name a whole body with an SVG picture in it.
+- **A body that ends unfinished is refused where it is typed.** An Administrator's or an Editor's body that ends inside a tag, a comment, a style or a script goes back to the form with a word on what to do; 0.1.0 stored it. A stored body sent back unchanged is never refused.
 - **A page of a loop can be moved under another page.** Where 0.1.0, an import or two moves at once left pages in a loop, a page of it is moved out to the top or under any page that has room; two moves at once no longer make such a loop.
 - **A save that sends a body back as it is stored is refused as out of date when the body was changed meanwhile**, for someone whose own HTML is filtered. 0.1.0 stored the old body again.
 - **A draft whose stored slug is empty is published under a slug made from its title.** 0.1.0 published it at no address.

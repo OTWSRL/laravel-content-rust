@@ -611,9 +611,10 @@ async fn the_command_lists_the_entries_whose_body_ends_unfinished(app: Applicati
     found.assert_exit_code(1);
     for id in &cut {
         found.assert_output_contains(&format!("{id}\t\"post\"\t\"draft\"\t\"Cut \\u{{1b}}[31m"));
+        found.assert_output_contains("\topen it");
     }
     found.assert_output_contains(&format!("{styled}\t\"post\"\t\"draft\"\t\"Entry 30\""));
-    found.assert_error_output_contains("4 of 50 entries have a body that ends unfinished");
+    found.assert_error_output_contains("4 of 50 entries have a body that may end unfinished");
     assert_eq!(found.output().lines().count(), 4, "{}", found.output());
     let ran = statements.take();
     // Fifty entries' sizes are asked twenty at a time (three reads and the one that finds no
@@ -633,49 +634,53 @@ async fn the_command_lists_the_entries_whose_body_ends_unfinished(app: Applicati
     Ok(())
 }
 
-/// What the command tells its reader to do works in every hand that may do it: an entry whose
-/// body ends unfinished, opened and saved as it is stored by an administrator, an editor or its
-/// author, is stored without that end and with nothing else of it changed, and the command
-/// lists it no more.
+/// What the command tells its reader to do can be done, by whoever may save the entry: its end
+/// finished by hand, it is listed no more. Until then a save of its title leaves the body as it
+/// stands, and the entry on the list; and a change that leaves the end open is refused for
+/// someone who writes any HTML.
 #[laravel::test(app = create)]
-async fn a_save_of_a_listed_entry_mends_it_for_everyone(app: Application) -> laravel::Result<()> {
+async fn a_listed_entry_stands_until_a_person_finishes_it(app: Application) -> laravel::Result<()> {
     let people = people().await?;
-    let statements = Statements::listen();
-    // What an editor wrote, cut inside a link; and cut inside a style.
-    let bodies = [
-        (
-            "<p class=\"lead\">One</p><script>window.kept()</script><p><a href=\"/somewhere",
-            "<p class=\"lead\">One</p><script>window.kept()</script><p>",
-        ),
-        ("<p>One</p><style>.lead{color:red}", "<p>One</p>"),
-    ];
     for name in ["Ada", "Eve", "Art"] {
         let session = enter(&app, name).await;
-        for (cut, mended) in bodies {
-            let id = with_a_body(&people.author, &format!("{name}'s to mend")).await?;
+        for (cut, finished) in [
+            (
+                "<p>One</p><p><a href=\"/somewhere",
+                "<p>One</p><p><a href=\"/somewhere\" rel=\"noopener noreferrer\">on</a></p>",
+            ),
+            ("<p>One</p><!-- to do", "<p>One</p>"),
+        ] {
+            let id = with_a_body(&people.author, &format!("{name}'s to finish")).await?;
             db::table(TABLE)
                 .filter(db::col("id").eq(id))
                 .update(values! { body: cut })
                 .await?;
-            app.command("content:cut-bodies").await.assert_exit_code(1);
-            statements.take();
-            save(&app, &session, id, "Saved as it was", cut)
+            let edit = format!("/admin/posts/{id}/edit");
+            save(&app, &session, id, "Only the title", cut)
                 .await
-                .assert_redirect_to(format!("/admin/posts/{id}/edit"));
+                .assert_redirect_to(&edit);
             let now = stored(id).await?.unwrap();
             assert_eq!(
                 (now.title.as_str(), now.body.as_str()),
-                ("Saved as it was", mended),
+                ("Only the title", cut),
                 "{name}"
             );
-            // The mended body is one the save wrote: it is read back like any other.
-            assert_eq!(statements.read_back(), reads_back(), "{name}");
+            app.command("content:cut-bodies").await.assert_exit_code(1);
+            if name != "Art" {
+                let answered = save(&app, &session, id, "A word changed", &cut.replace("One", "Two")).await;
+                assert_eq!(
+                    errors(&app, &answered, &edit).await["body"],
+                    "Body was not saved: its last piece of HTML is unfinished. Open the Text tab, go to the very end, \
+                     finish or remove what is there, and save again.",
+                    "{name}"
+                );
+                assert_eq!(stored(id).await?.unwrap().body, cut);
+            }
+            save(&app, &session, id, "Finished", finished)
+                .await
+                .assert_redirect_to(&edit);
+            assert_eq!(stored(id).await?.unwrap().body, finished, "{name}");
             app.command("content:cut-bodies").await.assert_exit_code(0);
-            // Saved again, it is whole: nothing is written of it, and nothing read back.
-            statements.take();
-            save(&app, &session, id, "Saved again", mended).await.assert_redirect();
-            assert_eq!(stored(id).await?.unwrap().body, mended);
-            assert_eq!(statements.read_back(), 0, "{name}");
         }
     }
 
@@ -703,9 +708,112 @@ async fn the_command_quotes_every_field_it_prints(app: Application) -> laravel::
     assert_eq!(listed.lines().count(), 1, "{listed:?}");
     assert_eq!(
         listed.trim_end(),
-        format!("{id}\t\"po\\u{{1b}}[2J\\n99\\tpost\"\t\"dra\\n1000\\tpage\"\t\"Odd\"")
+        format!(
+            "{id}\t\"po\\u{{1b}}[2J\\n99\\tpost\"\t\"dra\\n1000\\tpage\"\t\"Odd\"\tin the database: no screen opens \
+             an entry of this type"
+        )
     );
     assert!(!listed.contains('\u{1b}'), "{listed:?}");
+
+    Ok(())
+}
+
+/// Each line says what can be done about it, by where the entry stands, and what it says can be
+/// done: a form opens an entry of a type there is, outside the Trash, whose body a request has
+/// room for.
+#[laravel::test(app = create)]
+async fn the_command_says_what_to_do_with_each_entry(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let eves = enter(&app, "Eve").await;
+    let cut = "<p>One</p><p><a href=\"/some";
+    let long = format!("<p>{}</p><p><a href=\"/some", "a".repeat(2_000_000));
+    let mut lines = Vec::new();
+    for (title, body, kind, status, what, opens) in [
+        ("A draft", cut, "post", "draft", "open it", true),
+        (
+            "In the Trash",
+            cut,
+            "post",
+            "trash",
+            "restore it from the Trash first, or delete it for good",
+            false,
+        ),
+        (
+            "Of a type of its own",
+            cut,
+            "recipe",
+            "draft",
+            "in the database: no screen opens an entry of this type",
+            false,
+        ),
+        (
+            "Long",
+            long.as_str(),
+            "post",
+            "draft",
+            "in the database: larger than a form sends back",
+            true,
+        ),
+    ] {
+        let id = with_a_body(&people.author, title).await?;
+        db::table(TABLE)
+            .filter(db::col("id").eq(id))
+            .update(values! { body: body, r#type: kind, status: status })
+            .await?;
+        lines.push(format!("{id}\t{kind:?}\t{status:?}\t{title:?}\t{what}"));
+        let form = app
+            .get(format!("/admin/posts/{id}/edit"))
+            .with_cookies_from(&eves)
+            .await;
+        assert_eq!(form.status().as_u16() == 200, opens, "{title}: {}", form.status());
+    }
+    let found = app.command("content:cut-bodies").await;
+    found.assert_exit_code(1);
+    assert_eq!(found.output().lines().collect::<Vec<_>>(), lines);
+
+    Ok(())
+}
+
+/// The command reads every row there is: one whose key is nought or less, and on SQLite, where
+/// a column takes a value of any kind, one whose title or body is no text, which used to end
+/// the command before anything was listed.
+#[laravel::test(app = create)]
+async fn the_command_passes_over_no_row_and_ends_at_none(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let cut = "<p>One</p><p><a href=\"/some";
+    let mut listed = Vec::new();
+    // MySQL's and MariaDB's key is unsigned, and neither keeps a nought it is given for one.
+    let keys: &[i64] = if mysql_or_mariadb() { &[] } else { &[-3, 0] };
+    for key in keys {
+        let id = with_a_body(&people.author, &format!("Key {key}")).await?;
+        db::table(TABLE)
+            .filter(db::col("id").eq(id))
+            .update(values! { id: *key, body: cut })
+            .await?;
+        listed.push(format!("{key}\t\"post\"\t\"draft\"\t\"Key {key}\"\topen it"));
+    }
+    if driver() == "sqlite" {
+        for (column, title, what) in [
+            ("body", "\"No body\"", "in the database: its body is no text"),
+            ("title", "\"\"", "open it"),
+        ] {
+            let id = with_a_body(&people.author, "No body").await?;
+            let row = db::table(TABLE).filter(db::col("id").eq(id));
+            row.update(values! { body: cut }).await?;
+            row.update(db::Values::new().set(column, db::raw!("x'00FF'"))).await?;
+            listed.push(format!("{id}\t\"post\"\t\"draft\"\t{title}\t{what}"));
+        }
+    }
+    let last = with_a_body(&people.author, "Last").await?;
+    db::table(TABLE)
+        .filter(db::col("id").eq(last))
+        .update(values! { body: cut })
+        .await?;
+    listed.push(format!("{last}\t\"post\"\t\"draft\"\t\"Last\"\topen it"));
+
+    let found = app.command("content:cut-bodies").await;
+    found.assert_exit_code(1);
+    assert_eq!(found.output().lines().collect::<Vec<_>>(), listed);
 
     Ok(())
 }
@@ -740,7 +848,7 @@ async fn the_command_reads_bodies_under_a_bound(app: Application) -> laravel::Re
     assert_eq!(
         found.output().trim_end(),
         format!(
-            "{over}\t\"post\"\t\"draft\"\t\"Huge\"\ttoo large to read: {} bytes",
+            "{over}\t\"post\"\t\"draft\"\t\"Huge\"\tin the database: too large to read here, {} bytes",
             huge.len()
         )
     );

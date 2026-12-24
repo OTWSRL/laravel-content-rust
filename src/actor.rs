@@ -6,9 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{
-    Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written, without_unfinished_end,
-};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written};
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -112,8 +110,7 @@ enum Body {
     /// As the person wrote it, because the account then held `unfiltered_html`.
     AsWritten,
     /// As the entry held it then, for someone whose own text is filtered: a text sent back
-    /// exactly as it is stored is passed on unfiltered, without its unfinished end where it
-    /// has one.
+    /// exactly as it is stored is passed on unfiltered.
     AsStored,
 }
 
@@ -147,9 +144,7 @@ impl Entered {
         }
         match self.body {
             Body::AsWritten => laravel::abort!(403),
-            // What the admin hands on of a stored text is that text, without its unfinished
-            // end where a database cut it.
-            _ => Ok(held.map(without_unfinished_end) == Some(sent)),
+            _ => Ok(held == Some(sent)),
         }
     }
 
