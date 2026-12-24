@@ -221,13 +221,12 @@ and ends with 1 when it lists any and with 0 when there are none.
 
 | The line ends with | What to do |
 | --- | --- |
-| `open it` | Open the entry in the admin, go to the very end of the body on the Text tab, finish or take out what stands there, and save. Any role that may save the entry can. |
+| `open it` | Open the entry in the admin, find the last tag, comment, style or script of the body on the Text tab, the one that is never finished, finish it or take it out, and save. Do it as someone who may write any HTML (an Editor, an Administrator): a change by anyone else is filtered whole, and takes the scripts, frames and classes out of a body an Editor wrote. |
 | `restore it from the Trash first, or delete it for good` | An entry in the Trash has no form. |
-| `in the database: …` | No form can: no screen opens an entry of that type, the body is larger than a form sends back (over 2 MB), too large for the command to read (over 8 MB), or no text at all. |
+| `in the database: …` | No form can: no screen opens an entry of that type or number (a key of nought or less), the body is larger than a form sends back (over 2 MB as it is sent, where a quote, a backslash and a line end take two bytes), too large for the command to read (over 8 MB), or no text at all. |
 
 **No save finishes a body by itself**: a save of the title leaves the body as it stands, and the entry on the list. A
-change to the body that leaves its end open is refused for someone who writes any HTML, and finished by the filter
-for anyone else. A body with an SVG picture, a formula, a select, a template or a frameset in it can be listed and
+change to the body that leaves its end open is refused, whoever makes it. A body with an SVG picture, a formula, a select, a template or a frameset in it can be listed and
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
@@ -243,8 +242,8 @@ What changes for a site that ran 0.1.0. Everything else works as it did.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
 - **One change costs a statement more than in 0.1.0, on MySQL, MariaDB and PostgreSQL:** a change that writes a body (an add with a body, and a save whose body is not the one the entry held), whoever makes it, reads the body back from the row it wrote. A save that leaves the body alone costs what it did, for everyone, and writes no body; SQLite is asked nothing. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
 - **A body is kept only as it was written, whoever wrote it.** After the row is written the body is read back, and where the database holds anything else (a body cut because it didn't fit its column or its connection's character set, or a character stored as another) the save is undone and the form comes back with the body's own error, for an Editor and an Administrator as for an Author. 0.1.0 stored what the database made of it. Nothing changes for a body that fits, in strict mode or outside it.
-- **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body may end unfinished (inside a tag, a comment, or the content of a style or a script), which is what 0.1.0 left where a server outside strict mode cut a body, and says of each what to do. It changes nothing, and no save finishes such a body by itself: open it, finish or take out what stands at the very end on the Text tab, and save. It can name a whole body with an SVG picture in it.
-- **A body that ends unfinished is refused where it is typed.** An Administrator's or an Editor's body that ends inside a tag, a comment, a style or a script goes back to the form with a word on what to do; 0.1.0 stored it. A stored body sent back unchanged is never refused.
+- **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body may end unfinished (inside a tag, a comment, or the content of a style or a script), which is what 0.1.0 left where a server outside strict mode cut a body, and says of each what to do. It changes nothing, and no save finishes such a body by itself: an Editor or an Administrator opens it, finds the tag, comment, style or script that is never finished on the Text tab, finishes it or takes it out, and saves. It can name a whole body with an SVG picture in it.
+- **A body that ends unfinished is refused where it is typed, whoever saves.** One that ends inside a tag, a comment, a style or a script goes back to the form with everything that was typed, and a word that names the piece that is never finished. 0.1.0 stored it as it was for an Administrator and an Editor, and for anyone else dropped the open piece and everything after a forgotten quote. A stored body sent back unchanged is never refused.
 - **A page of a loop can be moved under another page.** Where 0.1.0, an import or two moves at once left pages in a loop, a page of it is moved out to the top or under any page that has room; two moves at once no longer make such a loop.
 - **A save that sends a body back as it is stored is refused as out of date when the body was changed meanwhile**, for someone whose own HTML is filtered. 0.1.0 stored the old body again.
 - **A draft whose stored slug is empty is published under a slug made from its title.** 0.1.0 published it at no address.
@@ -858,9 +857,13 @@ went to and how many they were. They are counted and not named, since a page may
 found afterwards under its new parent, with the time of the deletion as its `updated_at`. A change runs to its end and leaves its line whatever becomes of the
 request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
 that is refused leaves no line (`tests/record.rs`). An application that is told to stop (`SIGTERM`, a deployment's
-way) ends the changes on their way first, whether their clients are still there or not: `tests/concurrency.py` ends its
-run by telling the application to stop under a save whose client has left. It waits as long as the framework's stop
-does (`SERVER_SHUTDOWN_TIMEOUT`, twenty seconds as it comes); a change that still waits for a row then is not made, and has changed nothing.
+way) finishes the changes on their way first, whether their clients are still there or not: `tests/concurrency.py`
+ends its run by telling the application to stop under a save whose client has left. It waits as long as the
+framework's stop does (`SERVER_SHUTDOWN_TIMEOUT`, twenty seconds as it comes); a change that still waits for a row
+then is not made, and has changed nothing. (A second signal ends the process at once.) Left as it is: a request that
+was still arriving at the signal is answered while its client is there. Should that client leave after all, a page's
+save that has to be run again, because somebody moved the page meanwhile, is dropped whole: the framework takes on no
+work of its own once it stops.
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
 two leaves the change without its line: the reviewer killed the process eight times under load, and 14 of 7,244
@@ -1004,7 +1007,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `1ee6076` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
+against, `2b29a61` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
 can't run until the secret it reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's

@@ -8,6 +8,7 @@ use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written};
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -176,7 +177,7 @@ impl Entered {
         body: &str,
         held: Option<&str>,
     ) -> laravel::Result<bool> {
-        if body.is_empty() || held == Some(body) {
+        if held == Some(body) {
             return Ok(true);
         }
 
@@ -389,7 +390,9 @@ const QUERY_CANCELED: &str = "57014";
 /// [background work](laravel::task::background), up to its own limit; it doesn't wait for a task
 /// like this one. So while the change runs a piece of background work stands for it: a change
 /// whose client has left is made and logged before the process ends. That piece of work ends
-/// with the change, however it ends, and holds nothing but the process.
+/// with the change, however it ends, and holds nothing but the process. At the limit it is let
+/// go of, and it ends the change with it: one that got its row a moment later would be made while
+/// its client is told that the server stopped.
 pub(crate) async fn to_the_end<T, F>(change: F) -> laravel::Result<T>
 where
     F: Future<Output = laravel::Result<T>> + Send + 'static,
@@ -403,7 +406,11 @@ where
     });
     // Refused once the application is stopping. This request is one it is still answering then,
     // and it waits for that.
+    let ending = change.abort_handle();
     let _ = laravel::task::background(async move {
+        // Made here, in the work itself: work that is refused is dropped without having begun,
+        // and ends nothing.
+        let _ends = Ends(ending);
         while ended.changed().await.is_ok() {}
 
         Ok(())
@@ -413,6 +420,15 @@ where
         Err(stopped) => Err(laravel::Error::msg(format!(
             "a change to content stopped before its end: {stopped}"
         ))),
+    }
+}
+
+/// Ends a change when it is dropped. A change that has ended by itself is left as it is.
+struct Ends(AbortHandle);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

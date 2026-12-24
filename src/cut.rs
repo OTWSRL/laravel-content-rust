@@ -19,9 +19,10 @@ const AT_A_TIME: u64 = 20;
 /// four bytes each; a body larger than this bound is listed as too large to read, and not read.
 const MOST_AT_ONCE: i64 = 8 * 1024 * 1024;
 
-/// The most bytes of a body that a form can send back under the framework's own limit on a
-/// request, 2 MB. A larger one opens, and its save is refused.
-const MOST_IN_A_FORM: i64 = 2_000_000;
+/// The most bytes a body may take in the request a form sends, under the framework's own limit
+/// of 2 MB: written as JSON, where a quote, a backslash and a line end take two. An entry with a
+/// larger one opens, and its save is refused.
+const MOST_IN_A_FORM: usize = 2_000_000;
 
 /// How much of a title a line shows.
 const SHOWN: usize = 60;
@@ -51,12 +52,14 @@ impl Sized {
         )
     }
 
-    /// What a person can do about a body that ends unfinished, by where the entry stands: a
+    /// What a person can do about `body`, which ends unfinished, by where the entry stands: a
     /// form opens it, or none does.
-    fn to_do(&self) -> &'static str {
+    fn to_do(&self, body: &str) -> &'static str {
         if ![Kind::Post, Kind::Page].iter().any(|kind| kind.name() == self.r#type.0) {
             "in the database: no screen opens an entry of this type"
-        } else if self.bytes.0 > MOST_IN_A_FORM {
+        } else if self.id < 1 {
+            "in the database: no screen opens an entry of this number"
+        } else if serde_json::to_string(body).map_or(true, |sent| sent.len() > MOST_IN_A_FORM) {
             "in the database: larger than a form sends back"
         } else if self.status.0 == Status::Trash.name() {
             "restore it from the Trash first, or delete it for good"
@@ -137,7 +140,7 @@ impl Command for CutBodies {
                     };
                     let what = match &body.0 {
                         None => "in the database: its body is no text",
-                        Some(body) if ends_inside_a_tag(body) => entry.to_do(),
+                        Some(body) if ends_inside_a_tag(body) => entry.to_do(body),
                         Some(_) => continue,
                     };
                     found += 1;
@@ -152,10 +155,11 @@ impl Command for CutBodies {
         }
         console.error(format!(
             "{found} of {read} entries have a body that may end unfinished, or that can't be read here (id, type, \
-             status and title, each quoted, and what to do). Open each in the admin on its Text tab, finish or take \
-             out what stands at the very end, and save it. Until then, what a page prints after such a body can be \
-             read as part of what it left open. A body with an SVG picture, a formula, a select or a template in it \
-             can be listed and be whole."
+             status and title, each quoted, and what to do). Open each in the admin as someone who may write any HTML, \
+             an Editor or an Administrator: anyone else's save filters the whole body. On the Text tab find the last \
+             tag, comment, style or script, the one that is never finished, finish it or take it out, and save. Until \
+             then, what a page prints after such a body can be read as part of what it left open. A body with an SVG \
+             picture, a formula, a select or a template in it can be listed and be whole."
         ));
 
         Ok(1)

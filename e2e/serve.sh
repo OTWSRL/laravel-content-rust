@@ -71,6 +71,8 @@ CACHE_STORE=database
 QUEUE_CONNECTION=sync
 MAIL_MAILER=log
 BCRYPT_ROUNDS=4
+# How long a stop waits, in seconds: tests/concurrency.py tells the site to stop, and counts on this number.
+SERVER_SHUTDOWN_TIMEOUT=4
 ENV
 cd "$run"
 

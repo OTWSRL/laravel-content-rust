@@ -636,8 +636,7 @@ async fn the_command_lists_the_entries_whose_body_ends_unfinished(app: Applicati
 
 /// What the command tells its reader to do can be done, by whoever may save the entry: its end
 /// finished by hand, it is listed no more. Until then a save of its title leaves the body as it
-/// stands, and the entry on the list; and a change that leaves the end open is refused for
-/// someone who writes any HTML.
+/// stands, and the entry on the list; and a change that leaves the end open is refused.
 #[laravel::test(app = create)]
 async fn a_listed_entry_stands_until_a_person_finishes_it(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -666,16 +665,17 @@ async fn a_listed_entry_stands_until_a_person_finishes_it(app: Application) -> l
                 "{name}"
             );
             app.command("content:cut-bodies").await.assert_exit_code(1);
-            if name != "Art" {
-                let answered = save(&app, &session, id, "A word changed", &cut.replace("One", "Two")).await;
-                assert_eq!(
-                    errors(&app, &answered, &edit).await["body"],
-                    "Body was not saved: its last piece of HTML is unfinished. Open the Text tab, go to the very end, \
-                     finish or remove what is there, and save again.",
-                    "{name}"
-                );
-                assert_eq!(stored(id).await?.unwrap().body, cut);
-            }
+            let answered = save(&app, &session, id, "A word changed", &cut.replace("One", "Two")).await;
+            assert_eq!(
+                errors(&app, &answered, &edit).await["body"],
+                format!(
+                    "Body was not saved: the HTML that begins with “{}” is never finished. Find it on the Text \
+                     tab, finish it or take it out, and save again.",
+                    &cut[cut.rfind('<').unwrap()..]
+                ),
+                "{name}"
+            );
+            assert_eq!(stored(id).await?.unwrap().body, cut);
             save(&app, &session, id, "Finished", finished)
                 .await
                 .assert_redirect_to(&edit);
@@ -727,6 +727,8 @@ async fn the_command_says_what_to_do_with_each_entry(app: Application) -> larave
     let eves = enter(&app, "Eve").await;
     let cut = "<p>One</p><p><a href=\"/some";
     let long = format!("<p>{}</p><p><a href=\"/some", "a".repeat(2_000_000));
+    // Fewer bytes than that in the table, and more in the request: each quote is sent as two.
+    let quoted = format!("<p>{}</p><p><a href=\"/some", "\"".repeat(1_100_000));
     let mut lines = Vec::new();
     for (title, body, kind, status, what, opens) in [
         ("A draft", cut, "post", "draft", "open it", true),
@@ -749,6 +751,14 @@ async fn the_command_says_what_to_do_with_each_entry(app: Application) -> larave
         (
             "Long",
             long.as_str(),
+            "post",
+            "draft",
+            "in the database: larger than a form sends back",
+            true,
+        ),
+        (
+            "Full of quotes",
+            quoted.as_str(),
             "post",
             "draft",
             "in the database: larger than a form sends back",
@@ -790,7 +800,9 @@ async fn the_command_passes_over_no_row_and_ends_at_none(app: Application) -> la
             .filter(db::col("id").eq(id))
             .update(values! { id: *key, body: cut })
             .await?;
-        listed.push(format!("{key}\t\"post\"\t\"draft\"\t\"Key {key}\"\topen it"));
+        listed.push(format!(
+            "{key}\t\"post\"\t\"draft\"\t\"Key {key}\"\tin the database: no screen opens an entry of this number"
+        ));
     }
     if driver() == "sqlite" {
         for (column, title, what) in [

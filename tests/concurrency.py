@@ -52,6 +52,8 @@ LOG = os.environ.get("CONTENT_E2E_LOG")
 # The application's own process: named, it is told to stop at the end of the run, and what is on its way then
 # is looked for.
 SITE = int(os.environ["CONTENT_E2E_PID"]) if os.environ.get("CONTENT_E2E_PID") else None
+# How long the application waits for its work when it is told to stop, in seconds, as e2e/serve.sh sets it.
+STOP_WAITS = 4
 # What this run's titles start with, so that it reads and counts only rows of its own.
 RUN = "c" + uuid.uuid4().hex[:8]
 TABLE = "content_entries"
@@ -1131,29 +1133,43 @@ def runs(process):
 
 
 def a_copy_told_to_stop_ends_what_is_on_its_way():
-    """A client sends a save of a page and leaves, and the application is told to stop, as a deployment tells it,
-    while the save waits. Somebody else has moved the page by the time the save gets its row, so the save is run
-    again in a transaction of its own: between the two it holds nothing that a stop would wait for by itself. It is
-    made all the same, with its line, before the process ends."""
+    """Clients send two saves and leave, and the application is told to stop, as a deployment tells it, while both
+    wait for their rows.
+
+    Somebody else has moved the page by the time the first save gets its row, so that save is run again in a
+    transaction of its own: between the two it holds nothing that a stop would wait for by itself. It is made all the
+    same, with its line, before the process ends. The other save gets its row a moment after the application has
+    waited as long as it may: by then it has been ended, and it is not made."""
     scenario = "a save on its way when the application is told to stop"
     ada = login("admin@example.test")
     above, page = add(ada, f"{RUN} above", screen="pages"), add(ada, f"{RUN} page", screen="pages")
+    late = add(ada, f"{RUN} late")
     title = f"{RUN} saved at the stop"
-    before = lines_for(page)
-    holder = Holder().take(page)
+    before, before_late = lines_for(page), lines_for(late)
+    holder, holds_on = Holder().take(page), Holder().take(late)
     hang_up(ada, "PUT", f"/admin/pages/{page}/edit", fields(title), after=0.5)
-    once_one_waits()
+    hang_up(ada, "PUT", f"/admin/posts/{late}/edit", fields(f"{RUN} too late"), after=0.5)
+    until = time.monotonic() + 30
+    while waiting_for_a_lock() < 2:
+        assert time.monotonic() < until, "the two saves did not come to wait for their rows in 30s"
+        time.sleep(0.05)
     os.kill(SITE, signal.SIGTERM)
-    time.sleep(0.5)
-    expect(scenario, "whether the process waits for the save", runs(SITE), True)
     told_at = time.monotonic()
+    time.sleep(0.5)
+    expect(scenario, "whether the process waits for the saves", runs(SITE), True)
     holder.let_go(f"update {TABLE} set parent_id = {above} where id = {page}")
+    # Past the limit, and inside the second the framework gives itself to close: let go later, and the row would be
+    # nobody's any more, whatever had become of the save.
+    time.sleep(max(0, told_at + STOP_WAITS + 0.35 - time.monotonic()))
+    holds_on.let_go()
     while runs(SITE) and time.monotonic() - told_at < 30:
         time.sleep(0.05)
-    expect(scenario, "whether the process has ended once the save was made", runs(SITE), False)
+    expect(scenario, "whether the process has ended", runs(SITE), False)
     expect(scenario, "the page's title", row(page)[0], title)
+    expect(scenario, "the title of the entry whose row came too late", row(late)[0], f"{RUN} late")
     if before is not None:
         expect(scenario, "the lines the save left", lines_for(page) - before, 1)
+        expect(scenario, "the lines the save that was not made left", lines_for(late) - before_late, 0)
 
 
 def binned(session, number):
