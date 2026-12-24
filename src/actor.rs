@@ -345,7 +345,7 @@ pub(crate) const IN_THE_WAY: &str =
 /// | a statement that ran out of the time allowed | `57014` (`statement_timeout`) | 3024 (`max_execution_time`) | 1969 (`max_statement_time`) | |
 ///
 /// The first three rows are the refusals the framework runs a change again for
-/// (`laravel-rust-database` 0.4, `DatabaseError::is_retryable`, which it keeps to itself; it
+/// (`laravel-rust-database` 0.5, `DatabaseError::is_retryable`, which it keeps to itself; it
 /// also runs MySQL's and MariaDB's 1205 again): the database undid the change, and a new try
 /// may be made at once. The last two rows are limits an operator set (`lock_timeout`,
 /// `statement_timeout`, `max_execution_time`, `max_statement_time`): where one of them ends a

@@ -43,11 +43,11 @@ esac
 site=
 
 step() { printf '\n== %s\n' "$1"; }
-# Refuses <lock file> unless it holds the framework in exactly one version. The package and the
-# admin it builds against each name the framework themselves; where one of them lets a newer
-# one in, Cargo keeps both, the build has two frameworks whose types are not each other's, and
-# what was tested is not what an application gets. `./tests/framework.sh` runs this on lock
-# files of its own.
+# Refuses <lock file> unless it holds the framework in exactly one version. The package, the
+# admin it builds against and Spatie's crates each name the framework themselves, and Spatie's
+# take the minor before and the next one too: Cargo then keeps both, the build has two frameworks
+# whose types are not each other's, and what was tested is not what an application gets.
+# `./tests/framework.sh` runs this on lock files of its own.
 one_framework() {
     versions=$(sed -n '/^name = "laravel-rust"$/{n;s/^version = "\(.*\)"$/\1/p;}' "$1" | sort -u | tr '\n' ' ')
     set -- "$1" $versions
@@ -55,7 +55,12 @@ one_framework() {
         lock=$1
         shift
         echo "$lock holds laravel-rust in $# versions ($*), and has to hold exactly one." >&2
-        echo "Where a newer one came in beside 0.4: cargo update -p laravel-rust@0.5.0 --precise 0.4.0" >&2
+        for version in "$@"; do
+            case "$version" in
+                0.5.*) ;;
+                *) echo "The package is on 0.5: cargo update -p laravel-rust@$version --precise 0.5.0" >&2 ;;
+            esac
+        done
         return 1
     fi
 }

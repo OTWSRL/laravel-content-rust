@@ -6,7 +6,7 @@ WordPress's statuses, its five roles' rights and its wording, and hands the appl
 two functions.
 
 It is version one: writing, reviewing, publishing, scheduling and trashing posts and pages. What it leaves out is
-listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.4), so expect changes.
+listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.5), so expect changes.
 
 This package has screens in the admin and nothing else: it registers no page of the site's own. The application's
 own pages read content through `published` and `find_published`, and show it however they like.
@@ -22,21 +22,12 @@ Spatie's tables migrated. Then add the crate:
 
 ```toml
 [dependencies]
-otwdesign-laravel-content = "0.1"
+otwdesign-laravel-content = "0.2"
 ```
 
-This crate and the admin are built on `laravel-rust` 0.4, and the application has to be on 0.4 too. Spatie's
-crates take any `laravel-rust` from 0.3 up, so a lock file made today gives them 0.5 beside everyone else's 0.4:
-two frameworks in one build, which does not compile (the errors name `laravel-rust-database 0.5.0`). Put the lock
-file on one framework, and keep it there after every `cargo update`:
-
-```sh
-cargo update -p laravel-rust@0.5.0 --precise 0.4.0
-cargo tree -d | grep laravel-rust      # prints nothing once there is one framework
-```
-
-Commit `Cargo.lock`. (Run on 23 December 2026 with these four crates in a new application: 0.4.0 and 0.5.0 in
-the lock before the first command, 0.4.0 alone after it.)
+This crate and the admin are built on `laravel-rust` 0.5, and the application has to be on 0.5 too, with that one
+framework in its lock file: the admin's README says under "Installing" when a lock file holds two, which doesn't
+compile, and the step that puts it right.
 
 Register the provider beside the admin's own in `src/app.rs`, with the same user type:
 
@@ -230,12 +221,14 @@ change to the body that leaves its end open is refused, whoever makes it. A body
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
-## Upgrading from 0.1.0
+## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0. Everything else works as it did.
+What changes for a site that ran 0.1.0. Everything else works as it did. One that runs 0.1.1 has done all of this but
+the first point.
 
+- **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
 - **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
-- **It needs the admin's 0.1.1, and a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
+- **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
@@ -1007,8 +1000,8 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `2b29a61` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
-can't run until the secret it reads the admin with exists. The workflow has never run.
+against, which it names. That pin is moved by hand when the admin moves, and the job can't run until the secret it
+reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
 port, `cargo fmt`, `cargo clippy`, the Rust
