@@ -412,8 +412,8 @@ fn changes() -> [(&'static str, usize); 17] {
 /// servers (an add with a body 5 to 6; a save that changes the body 8 to 9).
 ///
 /// What does not cost it, and is pinned here so that it stays so: a save that leaves the body
-/// as the row holds it, for ANY role (the same text is written again; there is nothing a
-/// database could cut that it has not kept already); a change with no body; and ANY change on
+/// as the row holds it, for ANY role (the statement then names no body: the row keeps the
+/// one it has); a change with no body; and ANY change on
 /// SQLite, which keeps what it is handed. No page view runs it.
 #[laravel::test(app = create)]
 async fn a_body_a_change_writes_costs_one_statement_where_it_is_read_back(app: Application) -> laravel::Result<()> {
