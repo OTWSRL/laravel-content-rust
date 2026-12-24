@@ -170,10 +170,9 @@ impl Entered {
     /// (`otwdesign_admin::stored_as_written`): one statement on MySQL, MariaDB and PostgreSQL,
     /// none on SQLite. It is read whenever this change wrote a body the row did not hold: at
     /// every add with a body, and at a save whose body differs from the one the row held. A
-    /// save that leaves the body as the row holds it writes the same text again and reads
-    /// nothing, and an empty body is nothing a database can cut. It is read on the transaction
-    /// that wrote it, so no other connection's ways play a part; the screens tell the admin
-    /// that they check
+    /// save that leaves the body as the row holds it writes no body and reads nothing, and an
+    /// empty body is nothing a database can cut. It is read on the transaction that wrote it,
+    /// so no other connection's ways play a part; the screens tell the admin that they check
     /// ([`checks_what_it_stored`](otwdesign_admin::Resource::checks_what_it_stored)).
     pub(crate) async fn body_is_as_written(
         tx: &mut Transaction<'_>,

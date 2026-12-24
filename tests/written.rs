@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use common::*;
 use laravel::config::database::Database;
-use laravel::db::{self, SqlSafeStr, values};
+use laravel::db::{self, AssertSqlSafe, SqlSafeStr, values};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status, TABLE};
@@ -444,6 +444,58 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
         answered.assert_server_error();
     }
     assert!(titled("Eve adds").await?.is_none());
+
+    Ok(())
+}
+
+/// A save that leaves the body as the row holds it does not write it: the statement names no
+/// body. Written again it would be read again by the connection of the moment, and nobody
+/// reads such a body back. The row here holds an emoji, whole; these connections don't carry
+/// one in a statement (MariaDB stores a `?` for each byte of it, MySQL refuses the statement).
+#[laravel::test(app = reads_utf8mb3)]
+async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let own = with_a_body(&people.author, "Art's draft").await?;
+    let whole = "<p>Mine \u{1f600} <a href=\"/x\" rel=\"noopener noreferrer\">on</a></p>";
+    let emoji = match driver().as_str() {
+        "mysql" | "mariadb" => "convert(0xF09F9880 using utf8mb4)",
+        "postgres" => "convert_from('\\xF09F9880', 'UTF8')",
+        _ => "char(128512)",
+    };
+    let body = db::raw!(AssertSqlSafe(format!(
+        "replace('{}', '@', {emoji})",
+        whole.replace('\u{1f600}', "@")
+    )));
+    db::table(TABLE)
+        .filter(db::col("id").eq(own))
+        .update(values! { body: body })
+        .await?;
+    assert_eq!(
+        stored(own).await?.unwrap().body,
+        whole,
+        "the row holds the emoji before the save"
+    );
+
+    let statements = Statements::listen();
+    for (name, title) in [("Art", "Art's title"), ("Eve", "Eve's title"), ("Ada", "Ada's title")] {
+        let session = enter(&app, name).await;
+        statements.take();
+        save(&app, &session, own, title, whole)
+            .await
+            .assert_redirect_to(format!("/admin/posts/{own}/edit"));
+        let ran = statements.take();
+        let now = stored(own).await?.unwrap();
+        assert_eq!((now.title.as_str(), now.body.as_str()), (title, whole), "{name}");
+        let updates: Vec<&String> = ran
+            .iter()
+            .filter(|sql| sql.to_lowercase().starts_with("update"))
+            .collect();
+        assert_eq!(updates.len(), 1, "{name}: {ran:?}");
+        assert!(
+            updates[0].contains("title") && !updates[0].contains("body"),
+            "{name}: {updates:?}"
+        );
+    }
 
     Ok(())
 }

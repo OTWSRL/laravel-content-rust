@@ -1438,13 +1438,15 @@ async fn save<U: AdminUser>(
     // this version knows: its public slug follows the status and the slug, or stays the address
     // a published entry already has, its month follows the date as it does when the model
     // writes it, an entry outside the Trash remembers no status, and a date or an author that
-    // couldn't be read is written as it was read.
+    // couldn't be read is written as it was read. The body alone is written only where this save
+    // changed it: the row holds it already, and a body written again would be read again by a
+    // connection that may not carry it, with nobody reading it back.
+    let body = value(values, BODY);
     let row = Entry::query().filter(Entry::id.eq(entry.id));
-    update!(row {
+    let mut change = update!(row {
         title: value(values, TITLE),
         public_slug: slugs.public,
         slug: slugs.slug,
-        body: value(values, BODY),
         excerpt: value(values, EXCERPT),
         status: asked,
         trashed_status: None::<Status>,
@@ -1454,13 +1456,16 @@ async fn save<U: AdminUser>(
         published_at: date,
         month: zone.month(date),
         created_at: dated(entry.created_at.0).unwrap_or(now),
-    })
-    .await?;
+    });
+    if body != entry.body.0 {
+        change = change.body(body);
+    }
+    change.await?;
     // A body this save changed is read back where it was written, as at an add, whoever
     // saved it. Where the row holds anything else the save is undone: the error ends the
     // transaction. A table whose engine undoes nothing would keep the body, so the one the row
     // held is put back first.
-    if !Entered::body_is_as_written(tx, entry.id, value(values, BODY), Some(&entry.body.0)).await? {
+    if !Entered::body_is_as_written(tx, entry.id, body, Some(&entry.body.0)).await? {
         db::table(TABLE)
             .filter(db::col("id").eq(entry.id))
             .update(db::values! { body: entry.body.0.clone() })
