@@ -44,7 +44,7 @@ async fn a_page_has_a_parent_and_an_order(app: Application) -> laravel::Result<(
     let post = plant(Kind::Post, &eve, "A post", Status::Publish, at).await?;
     bulk(&app, &eves, "pages", "trash", &[binned.id]).await;
 
-    // A page's form has a parent and an order, and a post's has neither.
+    // A page's form has a parent and an order, and a post's has categories and tags.
     let new = page(&app, &eves, "/admin/pages/new").await;
     assert_eq!(
         keys(&new),
@@ -62,7 +62,17 @@ async fn a_page_has_a_parent_and_an_order(app: Application) -> laravel::Result<(
     );
     assert_eq!(
         keys(&page(&app, &eves, "/admin/posts/new").await),
-        ["title", "slug", "body", "excerpt", "status", "published_at", "author"]
+        [
+            "title",
+            "slug",
+            "body",
+            "excerpt",
+            "status",
+            "published_at",
+            "categories",
+            "tags",
+            "author"
+        ]
     );
     // The parents offered are the pages there are, by title: none from the Trash, and no post.
     assert_eq!(options(&new, "parent"), ["Company", "Team"]);

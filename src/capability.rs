@@ -50,6 +50,10 @@ pub const PAGES: Capabilities = Capabilities {
     delete_published: "delete_published_pages",
 };
 
+/// Add, change and delete categories and tags: WordPress's one capability for both. Putting a
+/// post under a category or giving it a tag asks only for the right to edit that post.
+pub const MANAGE_CATEGORIES: &str = "manage_categories";
+
 impl Kind {
     /// The capabilities that guard this kind of content.
     #[must_use]
@@ -61,7 +65,7 @@ impl Kind {
     }
 }
 
-/// Registers the fourteen capabilities with the admin, each with the roles WordPress gives it
+/// Registers the fifteen capabilities with the admin, each with the roles WordPress gives it
 /// to. The Administrator role gets every one, as it gets every capability registered with the
 /// admin. A subscriber gets none.
 pub(crate) fn register(admin: &mut Admin) {
@@ -84,6 +88,10 @@ pub(crate) fn register(admin: &mut Admin) {
     admin
         .capability(POSTS.delete_published, "Delete published posts")
         .roles(who_publishes);
+
+    admin
+        .capability(MANAGE_CATEGORIES, "Manage categories and tags")
+        .roles(editors);
 
     // Pages are an editor's: an author and a contributor write posts.
     for (name, label) in [

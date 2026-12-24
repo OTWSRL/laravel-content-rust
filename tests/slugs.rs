@@ -592,6 +592,8 @@ async fn a_slug_costs_the_same_however_many_share_the_title(app: Application) ->
         Ok((queries, entry.slug))
     };
 
+    // A site's first post makes the category it is under.
+    published(&app, &eves, "posts", "First of all", "").await?;
     let (first, slug) = cost().await?;
     assert_eq!(slug, "popular");
     let mut slugs = vec![slug];

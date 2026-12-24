@@ -2,8 +2,8 @@
 
 Posts and Pages for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
 [Laravel Rust](https://laravel.com/rust), as a package. It adds a Posts screen and a Pages screen to the admin, with
-WordPress's statuses, its five roles' rights and its wording, and hands the application what is published through
-two functions.
+WordPress's statuses, its five roles' rights and its wording, files posts under categories and tags, and hands the
+application what is published through two functions.
 
 It is version one: writing, reviewing, publishing, scheduling and trashing posts and pages. What it leaves out is
 listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.5), so expect changes.
@@ -13,7 +13,8 @@ own pages read content through `published` and `find_published`, and show it how
 
 Who may do what is [Spatie's](https://github.com/spatie/laravel-permission-rust) to say, as everywhere in the admin:
 each capability here is a Spatie permission, and every check asks the admin, which asks Spatie. Slugs are made by
-[Spatie's sluggable package](https://github.com/spatie/laravel-sluggable-rust).
+[Spatie's sluggable package](https://github.com/spatie/laravel-sluggable-rust), and categories and tags are kept in
+[Spatie's tags package](https://github.com/spatie/laravel-tags-rust): in its tables, written through its calls.
 
 ## Installing
 
@@ -38,13 +39,13 @@ Register the provider beside the admin's own in `src/app.rs`, with the same user
 })
 ```
 
-The provider brings its migrations and Spatie's sluggable provider along. The admin's provider is the
+The provider brings its migrations and Spatie's sluggable and tags providers along. The admin's provider is the
 application's to add, with whatever middleware it puts on its admin.
 
 Then:
 
 ```sh
-cargo run -- migrate              # creates the table content_entries
+cargo run -- migrate              # creates content_entries and content_terms, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -56,7 +57,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are two migrations. The first makes the one table, `content_entries`, and is never edited: a change to the
+There are three migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -97,7 +98,19 @@ that the old collation told apart and the new one doesn't (`hello` and `Hello` u
 server refuses the conversion with its duplicate-entry error and leaves the table as it was: change one of the
 two, and run `migrate` again.
 
-Neither the table, its indexes nor the migration's own name, which `migrate` writes into the application's
+The third is for categories and tags. It makes `content_terms`, a row for each category and tag with what Spatie's
+tables have no place for: a parent, a description, a slug that is unique, and which category is the default. And it
+makes Spatie's own two tables, `tags` and `taggables`, by that package's own function, when the database has
+neither:
+
+- an application that uses Spatie's tags already keeps its tables as they are, and its own tags beside these. Its own
+  migration for them has to come first by its name, as one of a date before `2026_12_25` does; one of a later date
+  that calls `spatie_tags::migrate` finds the tables made, and fails: take that call out;
+- where a table named `tags` or `taggables` is something else's, or only one of the two is there, the migration
+  changes nothing and stops, and says so: rename the table that is in the way and run `migrate` again
+  (`the_tables_are_made_or_found_or_refused_in_words`).
+
+Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
 `admin:install` can run any number of times, as the admin's README says. If the application already has Spatie
@@ -110,11 +123,18 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | Variable | Default | What it sets |
 | --- | --- | --- |
 | `CONTENT_TIMEZONE` | `UTC` | The time zone a publish date is typed and shown in, such as `Europe/Rome`. |
+| `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
 
 Laravel has no time zone setting of its own. Entries are stored with a moment in time, so changing this later
 changes how each date reads and moves none; the month an entry is filed under in the list is set when the entry is
 saved. A name that the time zone database doesn't have stops the application when it starts. The check is that
 database's own, so the odd names it holds, such as `Factory`, pass.
+
+Spatie's tags package keeps a name for each language, and is asked for one on every call. This version of Posts and
+Pages knows one language for the whole site, and that is `CONTENT_LOCALE`: letters, digits, `-` and `_`, thirty-five
+at most, or the application doesn't start. Choose it once, before the first category. Changed later, a name stored
+under the old one is still shown, and is searched and sorted by no more until it is saved again. The two settings
+of Spatie's package, `TAGS_TABLE` and `TAGS_MORPH_NAME`, are followed.
 
 ### The size of a body
 
@@ -227,6 +247,8 @@ What changes for a site that ran 0.1.0. Everything else works as it did. One tha
 the first point.
 
 - **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
+- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts by itself.
+- **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
 - **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
@@ -256,6 +278,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `delete_posts` | move their own posts to the Trash, restore and delete them | yes | yes | yes | yes | |
 | `delete_others_posts` | the same for other people's posts that they are shown: all of them with `edit_others_posts`; without it the published ones, and in the Trash the ones that were published | yes | yes | | | |
 | `delete_published_posts` | the same for posts that are published or scheduled | yes | yes | yes | | |
+| `manage_categories` | see the Categories and Tags screens, and add, change and delete there | yes | yes | | | |
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
 
 So, as in WordPress:
@@ -280,6 +303,10 @@ its author and its status as they are then:
   stay published, and nothing else becomes so: restoring an entry from the Trash gives a draft. A status sent by
   hand that the person's form doesn't offer is refused.
 - The author of an entry is whoever added it. No form sets it.
+- Filing a post, by ticking categories and by typing tags, is part of editing it and takes nothing more, as in
+  WordPress: a contributor makes a new tag by typing it on a draft of their own. `manage_categories` is for the two
+  screens alone. It is asked again inside each change, once the change holds what it is about to change
+  (`only_who_manages_categories_comes_to_the_two_screens`).
 
 The same rules decide at every door: what the list shows shut, what the edit screen opens, what a save writes and
 what each bulk action does to each ticked entry. A bulk action in which one ticked entry is not the person's to
@@ -668,6 +695,47 @@ loop. (Until this version only the top was taken.)
 A parent that isn't there, or isn't a page, is read as no parent: the page is a top page, and saving its form
 makes it one in the table.
 
+## Categories and tags
+
+Posts are filed as in WordPress. **Posts › Categories** and **Posts › Tags** list them, with how many published posts
+each has, and add, change and delete them. A post's form has a box of categories to tick, each under its parent, and
+a box of tags to type, which suggests names from the second letter and offers the most used ones. The list of posts
+shows both, and is narrowed to a category and those under it. Pages have neither.
+
+- **They are Spatie's tags**, of the types `category` and `post_tag`, on entries under the name `content_entry`.
+  Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and nowhere else.
+  What Spatie keeps no place for is in `content_terms`, a row for each, which goes when the tag goes.
+- **The default category.** A post that is saved with no category ticked is put under the default one. It is made
+  when it is first needed, as "Uncategorized"; it can be renamed and moved, and not deleted.
+- **Deleting a category deletes no post.** The categories under it go to its parent, and the posts that had no
+  other category to the default one (`a_deleted_category_leaves_its_children_to_its_parent_and_its_posts_to_the_default`).
+  Deleting a tag takes it off its posts.
+- **The slug is the address.** It is made of the name when none is typed, is the only one of its kind (a category and
+  a tag may share one), and stays when the name changes. Spatie's own table has a slug beside each name, which that
+  package makes again with every new name: read this package's.
+- **A name names one tag.** `Rust`, `rust` and ` RUST ` typed on a post are the one tag; two categories of one name are
+  allowed under different parents, as "Local" under Sport and under Business. A tag's name has no comma in it,
+  since commas are what separates tags where they are typed. One that something else gave a comma is left as it is:
+  a post's form doesn't show it, and a save leaves it on the post.
+- **Limits:** 50 categories and tags together on a post, 200 characters of a name and of a slug, 5,000 of a
+  description, ten levels of categories. Each is refused in words at its field, with everything that was typed kept.
+- **What an application's own code files** follows Spatie's API on the entry (`post.taggable()`, `HasTags`). Give the
+  type when the tags of a post are replaced: `sync_with_type(&ids, Some("post_tag"))`. The plain `sync` takes the
+  categories off as well. A tag made that way has no row in `content_terms`: the screens and the forms show it, and
+  it has an address once it is saved on its screen or typed on a post. An entry deleted through its model
+  (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a query's `delete()`, leaves
+  Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
+
+Left as it is:
+
+- **A tag renamed while a post's form is open** makes that form out of date: the save says so and changes nothing,
+  since the name in the box is no longer the tag's.
+- **Two tags can come to share a name**, when both are renamed to it in the same moment, or one is while a post
+  that types it is saved. Their slugs differ, and either can be renamed or deleted. Two that are ADDED at once are
+  one: the index on the slug sees to that.
+- **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
+  `éc` doesn't find `Éclair` there. The three servers find it.
+
 ## Reading what is published
 
 The application's pages use two functions. Both hand out entries that are published and whose date has come, and
@@ -758,31 +826,46 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 
 | Page | Queries | The package's own |
 | --- | --- | --- |
-| A list, with any view, month or order | 5 | the counts and months, the page of rows, their authors' names |
-| A list with a search | 6 | one more, to count what was found |
-| A post's add screen | 2 | none |
-| A post's edit screen | 4 | the entry, its author's name |
+| The list of posts, with any view, month or order | 7 | the counts and months, the page of rows, their authors' names, their categories and tags, and the categories for the filter |
+| The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
+| The list of pages, and with a search | 5, 6 | the first three of those, and the count |
+| A post's add screen | 3 | the categories |
+| A post's edit screen | 6 | the entry, its author's name, its categories and tags, the categories to choose from |
 | A page's add screen | 3 | one page of parents to choose from |
 | A page's edit screen | 5 | the entry, its author's name, its parent and one page of parents to choose from |
 | A search in the parent picker | as the form it is asked of | the same statement, narrowed by what was typed |
+| Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own |
+| A category's add and edit screens, a tag's | 3, 4; 2, 3 | the categories to choose a parent from; the one that is edited |
+| The names the Tags box suggests | 3 | one statement, for twenty names, or for the forty-five most used |
 
 | Change | Queries |
 | --- | --- |
-| Adding a post as a draft | 5 (6 on MySQL, which reads the new row back) |
-| Adding a post that is published | 6 (7 on MySQL): one more, for the slugs that are taken |
-| Saving a post | 8; 9 when it is published under a slug it didn't have; and one more when the form says what it showed |
+| Adding a post as a draft, under one category and with two tags | 12 (13 on MySQL, which reads the new row back) |
+| Adding a post that is published, the same | 13 (14 on MySQL): one more, for the slugs that are taken |
+| Adding a post under no category | 9 (10 on MySQL): it is given the default one |
+| Saving a post whose categories and tags are left alone | 11; 12 when it is published under a slug it didn't have; and one more when the form says what it showed. Nothing is written to Spatie's tables |
+| The same, putting it under another category, giving it a new tag, or taking some off | 14, 18, 13 |
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
 | Moving a page under another | 11, as in 0.1.0: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
-| Moving entries to the Trash | 10 at most: one statement for each status among them |
-| Restoring entries, or deleting posts for good | 8 |
+| Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
+| Restoring pages, posts | 8, 9 |
+| Deleting posts for good | 11, and one more for each post: Spatie's package takes the tags off one post at a time |
+| Adding, saving, deleting a category | 12 (13 on MySQL), 14, 10; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category |
+| Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 7; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
-The numbers don't grow with the number of entries, authors or pages, and `tests/queries.rs` holds each to its
-number. One of them is above 0.1.0's, on three of the four databases: a change that writes a body (an add with a body, a
+Apart from what the table says of deleting, the numbers don't grow with the number of entries, authors, pages,
+categories or tags, and `tests/queries.rs` holds each to its number. What filing a post costs grows with how many
+tags it is given in that save: one statement for each it is given, and three more for each it is the first to have,
+since Spatie's package writes them one by one. Fifty is the most.
+
+One of them is above 0.1.0's, on three of the four databases: a change that writes a body (an add with a body, a
 save whose body is not the one the entry held), by anyone, runs one statement more on MySQL, MariaDB and
-PostgreSQL, which reads the body back from the row ("A body is kept only as it was written"). Every other number is 0.1.0's or below it. A save's count includes what the admin itself reads of the form before it hands the save on, and the
-account and its grants read again inside the transaction.
+PostgreSQL, which reads the body back from the row ("A body is kept only as it was written"). Every other number of
+a page's is 0.1.0's or below it, and a post's is that and what the table says of its categories and tags. A save's
+count includes what the admin itself reads of the form before it hands the save on, and the account and its grants
+read again inside the transaction.
 
 A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:
 once with nothing held, to find the entries that are the person's to act on, and once to hold those. A row this
@@ -831,6 +914,13 @@ Three costs do grow, each inside one query:
   the list of pages makes it for its counts and again for its rows, and under the same load cost about twice as
   much (one list 0.82 s; sixteen at once 21 s, and a visitor's page 13 s). A site with a hundred thousand
   entries of one person's belongs on a database server.
+- The categories are read whole, their names and what each is under, for the filter above the list of posts, for a
+  post's form, and for their own screen, which also reads their descriptions; so are the tags of the site when the
+  Tags screen, a suggestion or a tag that isn't known yet looks for a name, inside the database: Spatie's table has
+  no index on names.
+- Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
+  in a savepoint, which is two more words with the server. One that is the only category of thousands of posts takes
+  thousands of statements in its one change, and every other change of a category waits for it.
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
@@ -844,7 +934,11 @@ bulk action the list's capability, and for an add or a save whose body came thro
 ## What is logged
 
 Adding, saving, trashing, restoring and deleting an entry each leave a line through `tracing`, at `info`, with the
-actor's id, the entry's id, the kind and the status or action, and nothing that was typed. When deleted pages had
+actor's id, the entry's id, the kind and the status or action, and nothing that was typed. The line of a post that
+was filed anew also has the keys of the categories and tags it was given (`put`) and lost (`taken`). Adding, saving
+and deleting a category or a tag leave a line each, with its key and its kind, and its slug when it is new: also for
+a tag that somebody made by typing it on a post, and for the default category. When what was under a deleted category
+was given another, one more line says how many categories and posts that were. When deleted pages had
 child pages, one more line for each page that took some says which deleted pages they were under, which page they
 went to and how many they were. They are counted and not named, since a page may have any number of them: each is
 found afterwards under its new parent, with the time of the deletion as its `updated_at`. A change runs to its end and leaves its line whatever becomes of the
@@ -875,12 +969,23 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 ### What a change holds
 
-A change holds the rows of the entries it changes: the entry a form saves, and the ticked entries that are the
-person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds each
-child as it writes it. And a move of a page holds, with its own row and in the same statement, the line of pages
-above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page added under a parent holds
-nothing.
+A change of an entry holds the rows of the entries it changes: the entry a form saves, and the ticked entries that
+are the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and
+holds each child as it writes it. And a move of a page holds, with its own row and in the same statement, the line of
+pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page added under a parent
+holds nothing.
 
+- **Categories and tags are held after the entry, in Spatie's `tags` table, in the order of their keys.** A save that
+  changes a post's categories holds those it had and those it gets, and one that changes its tags those it is given
+  and loses, with others who file posts (`for share`): posts filed under one category don't wait for each other. A
+  save that leaves both alone holds none. Every change of the Categories screen holds the default category for itself,
+  and with it the rows it changes: so changes of the tree are made one after another, on every copy of the
+  application, and none makes a loop or an eleventh level that another couldn't see
+  (`categories_moved_under_each_other`). A change of a tag holds that tag. A category that is deleted while a post is
+  put under it is deleted first, and the save is refused, or after, and its deletion files the post
+  (`a_category_deleted_while_posts_are_put_under_it`).
+- **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and
+  finds it (`one_new_tag_typed_on_many_posts_at_once`: twelve posts at once with the same three new tags).
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
   held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
   held row and of what the person holds now. Before, every ticked row was held first: a contributor ticking two
@@ -988,9 +1093,11 @@ key would be the author of the old user's entries: delete or reassign those entr
 
 ## Not in this version
 
-Categories and tags; media and featured images; revisions and autosave; comments; custom fields; languages;
-changing an entry's author; private and password-protected posts; a "Mine" view; quick edit; previews and "View
-post" links (the package knows no address of the site's); sticky posts; page templates.
+Categories and tags of pages; quick edit; adding a category from a post's form; the most used categories; choosing
+which category is the default; merging tags; names in more than one language; media and featured images; revisions
+and autosave; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
+a "Mine" view; previews and "View post" links (the package knows no address of the site's); sticky posts; page
+templates.
 
 ## Developing
 
@@ -1010,13 +1117,14 @@ tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at 
 containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
 this machine. No variable names another project or port.
 
-Eight of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Eleven of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
-`a_page_deleted_while_its_child_pages_are_changed`, `a_parent_that_is_refused_holds_nothing`,
-`allowed_adds_beside_an_editors_moves`, `moves_beside_an_editors_bulk_actions` and
-`pages_moved_under_each_other`.
+`a_category_deleted_while_posts_are_put_under_it`, `categories_moved_under_each_other`,
+`one_new_tag_typed_on_many_posts_at_once`, `a_page_deleted_while_its_child_pages_are_changed`,
+`a_parent_that_is_refused_holds_nothing`, `allowed_adds_beside_an_editors_moves`,
+`moves_beside_an_editors_bulk_actions` and `pages_moved_under_each_other`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.

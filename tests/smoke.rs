@@ -64,7 +64,7 @@ async fn the_screens_are_laid_out_as_wordpress_lays_out_a_post(app: Application)
     let eves = enter(&app, "Eve").await;
     let at = |key: &str, place: &str, group: &str| (key.to_owned(), place.to_owned(), group.to_owned());
 
-    // The title on top, its slug under it, the editor, and the Publish box at the side.
+    // The title on top, its slug under it, the editor, and the three boxes at the side.
     let post = laid_out(&app, &eves, "/admin/posts/new").await;
     assert_eq!(
         post,
@@ -75,6 +75,8 @@ async fn the_screens_are_laid_out_as_wordpress_lays_out_a_post(app: Application)
             at("excerpt", "row", ""),
             at("status", "side", "Publish"),
             at("published_at", "side", "Publish"),
+            at("categories", "side", "Categories"),
+            at("tags", "side", "Tags"),
             at("author", "row", ""),
         ]
     );

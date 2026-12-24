@@ -20,8 +20,10 @@ use crate::bulk::rows_held_by_key;
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
 };
+use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
+use crate::term::{self, Filed, MAX_NAME, MOST, Tree};
 use crate::when::Zone;
 
 const TITLE: &str = "title";
@@ -34,6 +36,9 @@ const DATE: &str = "published_at";
 pub(crate) const PARENT: &str = "parent";
 const ORDER: &str = "menu_order";
 const AUTHOR: &str = "author";
+
+/// Where the Tags box asks for names: a path inside the admin (`crate::suggest`).
+pub(crate) const SUGGESTED: &str = "tags/names";
 
 /// The longest body, in characters of HTML. The column holds as much on every database.
 const MAX_BODY: usize = 500_000;
@@ -714,6 +719,8 @@ impl Leaning<'_> {
 /// (`None` on the add screen). The same fields are built again by the save, for what the form
 /// showed: so they depend on nothing but what is given here.
 ///
+/// `categories` are the choices of a post's Categories box.
+///
 /// `address` is the slug a published entry is found under when that is not its slug, which only
 /// something else can have stored: the slug field then says so. It is help, and no part of
 /// what a form is held to have shown.
@@ -722,6 +729,7 @@ fn form_fields(
     editing: &Editing,
     current: Option<Status>,
     parents: Vec<(String, String)>,
+    categories: Vec<(String, String, usize)>,
     address: Option<&str>,
 ) -> Vec<Field> {
     let config = laravel::config::config();
@@ -771,6 +779,14 @@ fn form_fields(
                 .help("Pages with a lower number come first."),
         );
     }
+    if kind == Kind::Post {
+        fields.push(Field::checklist(CATEGORIES, "Categories", categories).side("Categories"));
+        fields.push(
+            Field::tags(TAG_NAMES, "Tags", SUGGESTED, MOST)
+                .max(MAX_NAME)
+                .side("Tags"),
+        );
+    }
     fields.push(Field::text(AUTHOR, "Author").disabled());
 
     fields
@@ -806,8 +822,32 @@ fn other_address(entry: &Stored) -> Option<&str> {
         .filter(|public| published && *public != entry.slug.0)
 }
 
-/// What the form shows of an entry. `parent` is the parent it shows for a page.
-fn values_of(kind: Kind, entry: &Stored, author: Option<&str>, zone: &Zone, parent: Option<i64>) -> Values {
+/// The choices of a post's Categories box: every category, each under its own, and what the post
+/// is under that this package has no row for, which something else put it under.
+fn category_options(tree: &Tree, filed: &Filed) -> Vec<(String, String, usize)> {
+    let others = filed
+        .categories
+        .iter()
+        .filter(|label| tree.get(label.id).is_none())
+        .map(|label| (label.id.to_string(), label.name.clone(), 0));
+    let own = tree
+        .0
+        .iter()
+        .map(|category| (category.id.to_string(), category.name.clone(), category.depth));
+
+    others.chain(own).collect()
+}
+
+/// What the form shows of an entry. `parent` is the parent it shows for a page, and `filed` what
+/// a post is filed under.
+fn values_of(
+    kind: Kind,
+    entry: &Stored,
+    author: Option<&str>,
+    zone: &Zone,
+    parent: Option<i64>,
+    filed: &Filed,
+) -> Values {
     let mut values = Values::from([
         (TITLE.to_owned(), entry.title.0.clone()),
         (SLUG.to_owned(), entry.slug.0.clone()),
@@ -827,8 +867,19 @@ fn values_of(kind: Kind, entry: &Stored, author: Option<&str>, zone: &Zone, pare
         values.insert(PARENT.to_owned(), parent);
         values.insert(ORDER.to_owned(), entry.menu_order.0.to_string());
     }
+    if kind == Kind::Post {
+        values.extend(filing::values_of(filed));
+    }
 
     values
+}
+
+/// What the entry `id` is filed under, for its form: nothing is asked of a page.
+async fn shown_filing(kind: Kind, id: i64) -> laravel::Result<Arc<Filed>> {
+    match kind {
+        Kind::Post => term::filed_once(id).await,
+        Kind::Page => Ok(Arc::default()),
+    }
 }
 
 async fn author_of<U: AdminUser>(entry: &Stored) -> laravel::Result<Option<String>> {
@@ -859,9 +910,20 @@ pub(crate) async fn fields<U: AdminUser>(
     } else {
         Vec::new()
     };
+    // A save is sent the categories too: the admin holds what was ticked to them.
+    let categories = if kind == Kind::Post {
+        let filed = match &entry {
+            Some(entry) => shown_filing(kind, entry.id).await?,
+            None => Arc::default(),
+        };
+
+        category_options(&*term::tree().await?, &filed)
+    } else {
+        Vec::new()
+    };
     let current = entry.as_ref().map(|entry| entry.standing().status);
     let address = entry.as_deref().and_then(other_address);
-    let mut fields = form_fields(kind, &editing, current, parents, address);
+    let mut fields = form_fields(kind, &editing, current, parents, categories, address);
     // The add screen says who the author will be: whoever is adding.
     if id.is_none() {
         let me: Option<U> = request.user().await?;
@@ -898,6 +960,7 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     }
     let author = author_of::<U>(&entry).await?;
     let parent = shown_parent(kind, request, editing.sight(), &entry).await?;
+    let filed = shown_filing(kind, entry.id).await?;
 
     Ok(Some(values_of(
         kind,
@@ -905,6 +968,7 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
         author.as_deref(),
         &Zone::of_application(),
         parent,
+        &filed,
     )))
 }
 
@@ -924,7 +988,7 @@ fn value<'a>(values: &'a Values, key: &str) -> &'a str {
 /// Unicode files a few characters that draw as nothing among the letters and the symbols (the
 /// Hangul fillers, the blank Braille pattern), and a title made of those is taken. No list of
 /// such characters is kept here: one was, and the next review found two it didn't have.
-fn written(character: char) -> bool {
+pub(crate) fn written(character: char) -> bool {
     matches!(
         character.general_category_group(),
         GeneralCategoryGroup::Letter
@@ -984,7 +1048,7 @@ fn chosen_date(
 }
 
 /// A few characters no other save has: the time, to the microsecond, in letters and digits.
-fn last_resort(now: Timestamp) -> String {
+pub(crate) fn last_resort(now: Timestamp) -> String {
     let mut left = now.as_microsecond().unsigned_abs();
     let mut text = Vec::new();
     while left > 0 {
@@ -1173,7 +1237,7 @@ async fn add<U: AdminUser>(
     kind: Kind,
     entered: &Entered,
     values: &Values,
-) -> laravel::Result<Result<Entry, Invalid>> {
+) -> laravel::Result<Result<(Entry, Changed), Invalid>> {
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
@@ -1205,6 +1269,10 @@ async fn add<U: AdminUser>(
         Err(invalid) => return Ok(Err(invalid)),
     };
     // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
+    let asked_of = match Asked::of(values) {
+        Ok(asked) => asked,
+        Err(invalid) => return Ok(Err(invalid)),
+    };
     let entry = create!(Entry {
         kind: kind,
         title: value(values, TITLE),
@@ -1227,8 +1295,17 @@ async fn add<U: AdminUser>(
         db::table(TABLE).filter(db::col("id").eq(entry.id)).delete().await?;
         return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
     }
+    let filed = if kind == Kind::Post {
+        match Box::pin(filing::file(entry.id, &Filed::default(), &asked_of)).await? {
+            Ok(changed) => changed,
+            // The entry is written: a refusal is an error, which ends the transaction.
+            Err(invalid) => return Err(invalid.into()),
+        }
+    } else {
+        Changed::default()
+    };
 
-    Ok(Ok(entry))
+    Ok(Ok((entry, filed)))
 }
 
 /// `POST {admin}/posts`: adds an entry and returns its id.
@@ -1241,19 +1318,22 @@ pub(crate) async fn create<U: AdminUser>(
     let values = values.clone();
 
     actor::to_the_end(async move {
-        let added = slug_taken(actor::change(async |tx| add::<U>(tx, kind, &entered, &values).await).await)?;
+        let added = slug_taken(actor::change(async |tx| Box::pin(add::<U>(tx, kind, &entered, &values)).await).await)?;
         // Said once the entry is kept, and by the task that added it.
-        if let Ok(entry) = &added {
+        if let Ok((entry, filed)) = &added {
+            filed.told(entry.author_id);
+            let [put, _] = filed.keys();
             tracing::info!(
                 actor = %entry.author_id,
                 entry = %entry.id,
                 kind = kind.name(),
                 status = entry.status.name(),
+                put,
                 "Content: an entry was added"
             );
         }
 
-        Ok(added.map(|entry| entry.id.to_string()))
+        Ok(added.map(|(entry, _)| entry.id.to_string()))
     })
     .await
 }
@@ -1299,6 +1379,7 @@ enum Saved {
         actor: i64,
         entry: i64,
         status: Status,
+        filed: Changed,
     },
     Gone,
     Refused(Invalid),
@@ -1389,16 +1470,22 @@ async fn save<U: AdminUser>(
     if !open_to(&editing, &standing, now)? {
         return Ok(Saved::Gone);
     }
+    // What a post is filed under, read again behind its row: only the post's own changes and the
+    // deletion of a category write it, and both wait for this one or come before it.
+    let filed = match kind {
+        Kind::Post => term::filed(&[id]).await?.remove(&id).unwrap_or_default(),
+        Kind::Page => Filed::default(),
+    };
     // The form was drawn from the entry as it was then. Saved as drawn, it would put back what
     // someone else has since changed.
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
-        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new(), None);
+        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new(), Vec::new(), None);
         let parent = showed.for_held(kind, &entry).await?;
         if drawn
             != fingerprint(&shown(
                 &fields,
-                &values_of(kind, &entry, author.as_deref(), &zone, parent),
+                &values_of(kind, &entry, author.as_deref(), &zone, parent, &filed),
             ))
         {
             return Ok(Saved::Refused(Invalid::stale()));
@@ -1432,6 +1519,19 @@ async fn save<U: AdminUser>(
     let slugs = match slug_for(kind, Some(&entry), values, asked == Status::Publish, now).await? {
         Ok(slugs) => slugs,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
+    };
+    // The last thing that may refuse the save, and the first that writes.
+    let filed = if kind == Kind::Post {
+        let asked = match Asked::of(values) {
+            Ok(asked) => asked,
+            Err(invalid) => return Ok(Saved::Refused(invalid)),
+        };
+        match Box::pin(filing::file(entry.id, &filed, &asked)).await? {
+            Ok(changed) => changed,
+            Err(invalid) => return Ok(Saved::Refused(invalid)),
+        }
+    } else {
+        Changed::default()
     };
     // The row is written by its key: it is held. Every column a row this version knows depends
     // on is written, so a row that something else wrote in some other shape is from here on one
@@ -1479,6 +1579,7 @@ async fn save<U: AdminUser>(
         actor: actor.id,
         entry: entry.id,
         status: asked,
+        filed,
     })
 }
 
@@ -1538,10 +1639,12 @@ pub(crate) async fn update<U: AdminUser>(
                 _ => None,
             };
             let saved = actor::change(async |tx| {
-                Ok(match save::<U>(tx, kind, id, &request, named, looked.as_ref()).await? {
-                    Saved::Refused(invalid) => Err(invalid),
-                    saved => Ok(saved),
-                })
+                Ok(
+                    match Box::pin(save::<U>(tx, kind, id, &request, named, looked.as_ref())).await? {
+                        Saved::Refused(invalid) => Err(invalid),
+                        saved => Ok(saved),
+                    },
+                )
             })
             .await;
             // A save that found the page, or the line above its new parent, moved between what
@@ -1556,12 +1659,22 @@ pub(crate) async fn update<U: AdminUser>(
         };
         let saved = slug_taken(saved)?;
         // Said once the change is kept, and by the task that made it.
-        if let Ok(Saved::Done { actor, entry, status }) = &saved {
+        if let Ok(Saved::Done {
+            actor,
+            entry,
+            status,
+            filed,
+        }) = &saved
+        {
+            filed.told(*actor);
+            let [put, taken] = filed.keys();
             tracing::info!(
                 actor = %actor,
                 entry = %entry,
                 kind = kind.name(),
                 status = status.name(),
+                put,
+                taken,
                 "Content: an entry was changed"
             );
         }

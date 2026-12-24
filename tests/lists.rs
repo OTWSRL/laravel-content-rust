@@ -111,7 +111,10 @@ async fn the_views_hold_what_their_counts_say(app: Application) -> laravel::Resu
     };
     assert_eq!(
         cells("Ginger snaps"),
-        json!({ "title": "Ginger snaps", "author": "Art", "date": "Published 2026/12/15 at 8:00 am" })
+        json!({
+            "title": "Ginger snaps", "author": "Art", "categories": "—", "tags": "—",
+            "date": "Published 2026/12/15 at 8:00 am"
+        })
     );
     assert_eq!(cells("Cherry tart")["date"], "Scheduled 2027/01/05 at 8:00 am");
     assert_eq!(
@@ -188,7 +191,7 @@ async fn the_list_is_searched_sorted_and_narrowed_by_month(app: Application) -> 
             ["2026-12", "December 2026"],
             ["2026-11", "November 2026"],
             ["2026-10", "October 2026"],
-        ] }])
+        ] }, { "key": "category", "label": "All Categories", "options": [] }])
     );
     let november = listed("filter[month]=2026-11").await;
     assert_eq!(titles(&november), ["Jam tarts", "Apple pie"]);

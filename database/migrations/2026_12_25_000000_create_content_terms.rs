@@ -1,0 +1,74 @@
+//! Categories and tags.
+//!
+//! The categories and tags themselves, and which post carries which, are in the two tables of
+//! Spatie's tags package. An application that uses that package has them already and nothing
+//! about them changes here; in any other they are made, by the package's own function.
+//!
+//! `content_terms` holds what those tables have no place for: a row for each category and each
+//! tag, by the tag's own key. It goes when the tag goes, whoever deletes it.
+
+use laravel::db::Transaction;
+
+/// The columns of Spatie's `tags` table that are read and written through its package.
+const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    let config = laravel::config()
+        .get::<spatie_tags::Config>()
+        .cloned()
+        .unwrap_or_default();
+    let (tags, carried) = (
+        tx.schema().has_table("tags").await?,
+        tx.schema().has_table(&config.table).await?,
+    );
+    if tags || carried {
+        // A `tags` table is a common thing for an application to have of its own.
+        let owner = [
+            "tag_id".to_owned(),
+            format!("{}_id", config.morph_name),
+            format!("{}_type", config.morph_name),
+        ];
+        let theirs = tags
+            && carried
+            && tx.schema().has_columns("tags", OF_A_TAG).await?
+            && tx.schema().has_columns(&config.table, owner).await?;
+        if !theirs {
+            return Err(laravel::Error::msg(format!(
+                "categories and tags are kept in the tables `tags` and `{table}` of the spatie-laravel-tags \
+                 package. This database has a table of one of those names that is not that package's, or only one \
+                 of the two. Rename the table that is in the way and run `migrate` again: it then makes both. \
+                 (Another name for `{table}` can be set with TAGS_TABLE. `tags` has no other name.)",
+                table = config.table,
+            )));
+        }
+    } else {
+        spatie_tags::migrate(tx).await?;
+    }
+
+    tx.schema()
+        .create("content_terms", |table| {
+            // A table made on MySQL or MariaDB takes its database's character set unless it
+            // names one, and a description may hold any character.
+            table.charset("utf8mb4");
+            table.foreign_id("tag_id").primary();
+            table.foreign(["tag_id"]).references("tags", ["id"]).cascade_on_delete();
+            // `category` or `post_tag`: the tag's own type again, so that the index on the slug
+            // can begin with it. These three columns hold nothing but small letters, digits,
+            // `-` and `_`, and in ASCII their indexes fit every row format those servers have.
+            table.string("kind").length(20).charset("ascii");
+            table.string("slug").length(200).charset("ascii");
+            // The category a category is under.
+            table.foreign_id("parent_id").nullable();
+            table.foreign(["parent_id"]).references("tags", ["id"]).null_on_delete();
+            table.text("description");
+            // `category` on the category a post is given when none was chosen for it, and
+            // nothing on every other row: the unique index then allows one.
+            table.string("default_of").length(20).charset("ascii").nullable();
+
+            // Two copies of the application that add one name in the same moment end with one.
+            table.unique(["kind", "slug"]);
+            table.unique(["default_of"]);
+            table.index(["parent_id"]);
+        })
+        .await
+}

@@ -14,7 +14,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, NewUser, RegistersAdmin, Resource, UserChanges, UserColumn, Values};
-use otwdesign_content::{Entries, Entry, Kind, Status};
+use otwdesign_content::{Entries, Entry, Kind, Status, Terms};
 use serde_json::Value;
 use spatie_permission::{HasRoles, PermissionRegistrar};
 
@@ -175,12 +175,29 @@ pub struct Sent {
     values: Option<BTreeMap<String, Option<String>>>,
 }
 
-fn screen(slug: &str) -> laravel::Result<Entries<Account>> {
-    match slug {
-        "posts" => Ok(Entries::posts()),
-        "pages" => Ok(Entries::pages()),
-        _ => laravel::abort!(404),
-    }
+/// Runs `$do` with the resource of the screen `$slug` as `$screen`.
+macro_rules! with_screen {
+    ($slug:expr, $screen:ident => $do:expr) => {
+        match $slug {
+            "posts" => {
+                let $screen = Entries::<Account>::posts();
+                $do
+            }
+            "pages" => {
+                let $screen = Entries::<Account>::pages();
+                $do
+            }
+            "categories" => {
+                let $screen = Terms::<Account>::categories();
+                $do
+            }
+            "tags" => {
+                let $screen = Terms::<Account>::tags();
+                $do
+            }
+            _ => laravel::abort!(404),
+        }
+    };
 }
 
 fn sent(request: &Request) -> laravel::Result<Values> {
@@ -200,27 +217,31 @@ fn sent(request: &Request) -> laravel::Result<Values> {
 async fn direct_create(Params(slug): Params<String>, request: Request) -> laravel::Result<String> {
     let values = sent(&request)?;
 
-    Ok(match screen(&slug)?.create(&request, &values).await? {
-        Ok(id) => format!("added {id}"),
-        Err(invalid) => format!("refused {invalid:?}"),
-    })
+    Ok(
+        match with_screen!(&*slug, screen => screen.create(&request, &values).await?) {
+            Ok(id) => format!("added {id}"),
+            Err(invalid) => format!("refused {invalid:?}"),
+        },
+    )
 }
 
 /// `PUT {admin}/direct/{screen}/{id}`: the same for the resource's `update`.
 async fn direct_update(Params((slug, id)): Params<(String, String)>, request: Request) -> laravel::Result<String> {
     let values = sent(&request)?;
 
-    Ok(match screen(&slug)?.update(&request, &id, &values).await? {
-        Some(Ok(())) => "saved".to_owned(),
-        Some(Err(invalid)) => format!("refused {invalid:?}"),
-        None => "gone".to_owned(),
-    })
+    Ok(
+        match with_screen!(&*slug, screen => screen.update(&request, &id, &values).await?) {
+            Some(Ok(())) => "saved".to_owned(),
+            Some(Err(invalid)) => format!("refused {invalid:?}"),
+            None => "gone".to_owned(),
+        },
+    )
 }
 
 /// `GET {admin}/direct/{screen}/choice/{key}`: the resource's own answer to the admin's
 /// question whether a value sent for the lookup `key` is one to take on to its change.
 async fn direct_choice(Params((slug, key)): Params<(String, String)>, request: Request) -> laravel::Result<String> {
-    let allowed = screen(&slug)?.allows_choice(&request, None, &key, "1").await?;
+    let allowed = with_screen!(&*slug, screen => screen.allows_choice(&request, None, &key, "1").await?);
 
     Ok(if allowed { "yes" } else { "no" }.to_owned())
 }
@@ -236,13 +257,8 @@ pub struct Ticked {
 /// look at the action and at who may run it.
 async fn direct_bulk(Params(slug): Params<String>, request: Request) -> laravel::Result<String> {
     let ticked = request.parse::<Ticked>()?;
-    let notice = screen(&slug)?
-        .bulk(
-            &request,
-            &ticked.action.unwrap_or_default(),
-            &ticked.ids.unwrap_or_default(),
-        )
-        .await?;
+    let (action, ids) = (ticked.action.unwrap_or_default(), ticked.ids.unwrap_or_default());
+    let notice = with_screen!(&*slug, screen => screen.bulk(&request, &action, &ids).await?);
 
     Ok(format!("{notice:?}"))
 }
@@ -463,4 +479,72 @@ pub fn counts(props: &Value) -> BTreeMap<String, u64> {
             )
         })
         .collect()
+}
+
+/// The text of one column of a list page's rows, in the order shown.
+pub fn column(props: &Value, key: &str) -> Vec<String> {
+    props["rows"]
+        .as_array()
+        .expect("a list has rows")
+        .iter()
+        .map(|row| match &row["cells"][key] {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+/// The category or tag named `name` in Spatie's own table, by its key.
+pub async fn term(kind: &str, name: &str) -> laravel::Result<i64> {
+    let found: Vec<i64> = terms_called(kind, name).await?;
+    assert_eq!(found.len(), 1, "one {kind} is named {name}: {found:?}");
+
+    Ok(found[0])
+}
+
+/// The keys of every tag of the type `kind` whose English name is `name`.
+pub async fn terms_called(kind: &str, name: &str) -> laravel::Result<Vec<i64>> {
+    let tags: Vec<spatie_tags::Tag> = spatie_tags::Tags::<spatie_tags::Tag>::with_type(Some(kind))
+        .get()
+        .await?;
+
+    Ok(tags
+        .iter()
+        .filter(|tag| tag.name.0["en"] == name)
+        .map(|tag| tag.id)
+        .collect())
+}
+
+/// The keys of what the entry `id` carries in Spatie's table, in the order of the keys.
+pub async fn carried(id: i64) -> laravel::Result<Vec<i64>> {
+    let mut tags: Vec<i64> = spatie_tags::Taggable::<spatie_tags::Tag>::for_model("content_entry", id)
+        .tags()
+        .get()
+        .await?
+        .iter()
+        .map(|tag| tag.id)
+        .collect();
+    tags.sort_unstable();
+
+    Ok(tags)
+}
+
+/// Adds a category through its screen, and returns its key.
+pub async fn add_category(
+    app: &Application,
+    session: &TestResponse,
+    name: &str,
+    parent: Option<i64>,
+) -> laravel::Result<i64> {
+    let parent = parent.map(|parent| parent.to_string()).unwrap_or_default();
+    let added = add(app, session, "categories", &[("name", name), ("parent", &parent)]).await;
+    added.assert_redirect();
+    let said = errors(app, &added, "/admin/categories/new").await;
+    assert_eq!(said, serde_json::json!({}), "{name} was added");
+    let newest: Option<i64> = laravel::db::table("content_terms")
+        .filter(laravel::db::col("kind").eq("category"))
+        .max("tag_id")
+        .await?;
+
+    Ok(newest.expect("a category is there"))
 }

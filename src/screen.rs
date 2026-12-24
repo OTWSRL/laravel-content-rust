@@ -1,6 +1,6 @@
 //! The Posts and Pages screens: one resource, registered once for each kind of content.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -16,12 +16,24 @@ use crate::actor::{self, Actor};
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, known, known_as, not_in_the_column, of_kind, public_at, shown_to, stands,
 };
+use crate::filing::{CATEGORIES, TAG_NAMES};
 use crate::rules::{Editing, Sight, Standing};
+use crate::term::{self, Filed, names_of};
+use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
 use crate::{bulk, form};
 
 /// The key of the "All dates" filter.
 const MONTH: &str = "month";
+
+/// The key of the "All Categories" filter.
+const CATEGORY: &str = "category";
+
+/// What a post that is under no category and has no tag is filed under.
+static UNFILED: Filed = Filed {
+    categories: Vec::new(),
+    tags: Vec::new(),
+};
 
 /// The views above the list, as `(key, label)`: WordPress's own, in its order. "All" is the
 /// admin's, and holds everything but the Trash.
@@ -259,11 +271,20 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     fn columns(&self) -> Vec<Column> {
-        vec![
-            Column::new("title", "Title").sortable(),
-            Column::new("author", "Author"),
-            Column::new("date", "Date").sortable(),
+        let filed: &[Column] = match self.kind {
+            Kind::Post => &[Column::new(CATEGORIES, "Categories"), Column::new(TAG_NAMES, "Tags")],
+            Kind::Page => &[],
+        };
+
+        [
+            &[
+                Column::new("title", "Title").sortable(),
+                Column::new("author", "Author"),
+            ],
+            filed,
+            &[Column::new("date", "Date").sortable()],
         ]
+        .concat()
     }
 
     fn searchable(&self) -> bool {
@@ -301,7 +322,7 @@ impl<U: AdminUser> Resource for Entries<U> {
             .collect())
     }
 
-    /// "All dates": the months the person's entries fall in.
+    /// "All dates": the months the person's entries fall in. And for posts "All Categories".
     async fn filters(&self, request: &Request) -> laravel::Result<Vec<Filter>> {
         let summary = self.summary(request).await?;
         let months = summary
@@ -309,7 +330,13 @@ impl<U: AdminUser> Resource for Entries<U> {
             .into_iter()
             .filter_map(|month| Some((month_key(month), month_label(month)?)));
 
-        Ok(vec![Filter::new(MONTH, "All dates", months)])
+        let mut filters = vec![Filter::new(MONTH, "All dates", months)];
+        if self.kind == Kind::Post {
+            let tree = term::tree().await?;
+            filters.push(Filter::new(CATEGORY, "All Categories", tree.0.iter().map(choice)));
+        }
+
+        Ok(filters)
     }
 
     async fn fields(&self, request: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
@@ -328,10 +355,19 @@ impl<U: AdminUser> Resource for Entries<U> {
         if let Some(month) = month {
             entries = entries.filter(Entry::month.eq(month));
         }
-        // Without a search, the counts already read say how many there are.
-        let total = match &query.search {
-            Some(search) => {
-                entries = entries.filter(Entry::title.contains(search));
+        // A category, with those under it: what the filter's own list shows below it.
+        let category = query.filters.get(CATEGORY).and_then(|key| form::entry_id(key));
+        if let (Kind::Post, Some(category)) = (self.kind, category) {
+            let tree = term::tree().await?;
+            let branch: Vec<i64> = tree.branch(category).iter().map(|category| category.id).collect();
+            entries = entries.filter(Entry::id.is_in(term::filed_under(branch)));
+        }
+        // Where only a view and a month choose, the counts already read say how many there are.
+        let total = match (&query.search, category) {
+            (search, category) if search.is_some() || category.is_some() => {
+                if let Some(search) = search {
+                    entries = entries.filter(Entry::title.contains(search));
+                }
                 match entries.count().await {
                     Ok(found) => found,
                     // Text the table's character set can't hold is in no title: nothing found.
@@ -344,7 +380,7 @@ impl<U: AdminUser> Resource for Entries<U> {
                     Err(error) => return Err(error),
                 }
             }
-            None => self.summary(request).await?.count(view, month),
+            _ => self.summary(request).await?.count(view, month),
         };
         // The key settles the order of equal rows, so a row is on one page and one page only.
         let entries = match query.sort.as_ref().map(|sort| (sort.column.as_str(), sort.descending)) {
@@ -369,6 +405,10 @@ impl<U: AdminUser> Resource for Entries<U> {
             .await?;
         let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
         let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
+        let filed = match self.kind {
+            Kind::Post => term::filed(&page.iter().map(|listed| listed.id).collect::<Vec<_>>()).await?,
+            Kind::Page => BTreeMap::new(),
+        };
         let zone = Zone::of_application();
         let rows = page
             .into_iter()
@@ -379,10 +419,16 @@ impl<U: AdminUser> Resource for Entries<U> {
             .map(|listed| (listed.standing(), listed))
             .map(|(standing, listed)| {
                 let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
-                let row = Row::new(listed.id)
+                let mut row = Row::new(listed.id)
                     .cell("title", &listed.title.0)
                     .cell("author", author)
                     .cell("date", listed.date(&standing, now, &zone));
+                if self.kind == Kind::Post {
+                    let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
+                    row = row
+                        .cell(CATEGORIES, names_of(&filed.categories))
+                        .cell(TAG_NAMES, names_of(&filed.tags));
+                }
                 // An entry in the Trash is restored before it is edited, as in WordPress.
                 let open = editing.may_edit(&standing) && !standing.in_trash();
 

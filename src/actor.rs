@@ -10,6 +10,7 @@ use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored, sto
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
+use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
 
@@ -218,6 +219,8 @@ pub(crate) enum Door<'a> {
     Save,
     /// The bulk action with this key.
     Bulk(&'a str),
+    /// Any change of the categories or of the tags.
+    Terms,
 }
 
 impl Door<'_> {
@@ -229,6 +232,7 @@ impl Door<'_> {
             Self::Add => vec![let_in(kind, Action::Create)],
             Self::Save => vec![let_in(kind, Action::Edit)],
             Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
+            Self::Terms => vec![MANAGE_CATEGORIES],
         };
 
         [vec![ACCESS_ADMIN], screen].concat()
@@ -295,6 +299,20 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
         .collect())
 }
 
+/// A change that has to begin again: between what it looked up and what it then held or wrote,
+/// another change took it. It has written nothing that is kept, since its transaction ends with
+/// this error, and the next try looks again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Again;
+
+impl fmt::Display for Again {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("another change was in the way")
+    }
+}
+
+impl std::error::Error for Again {}
+
 /// How many times a change is tried before the database's refusal to go on is the answer.
 pub(crate) const ATTEMPTS: u32 = 3;
 
@@ -319,11 +337,34 @@ pub(crate) const ATTEMPTS: u32 = 3;
 ///
 /// The database then ends one of them, having undone it whole. Tried again, it reads everything
 /// that decides it again: the entry, who is asking, the slugs that are taken.
+///
+/// A change that says so itself is run again too, as many times: see [`Again`].
 pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
-    db::transaction_with_attempts(ATTEMPTS, change).await
+    change_from(|| std::future::ready(Ok(())), |()| change.clone()).await
+}
+
+/// Runs a change as [`change`] does, and makes it from what `look` found before its transaction
+/// began: every new beginning looks again.
+///
+/// It is for a change that has to know which row to hold before it can hold it. MySQL and
+/// MariaDB answer every plain read of a transaction as of its first one, so a change that looked
+/// inside its transaction would read the rest as of a moment before it held anything.
+pub(crate) async fn change_from<S, L, T, F>(look: impl Fn() -> L, change: impl Fn(S) -> F) -> laravel::Result<T>
+where
+    L: Future<Output = laravel::Result<S>>,
+    F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
+{
+    let mut tries = 1;
+    loop {
+        let change = change(look().await?);
+        match db::transaction_with_attempts(ATTEMPTS, change).await {
+            Err(error) if tries < ATTEMPTS && error.downcast_ref::<Again>().is_some() => tries += 1,
+            ended => return ended,
+        }
+    }
 }
 
 /// What a person is told when the database ended their change on every try.
@@ -358,7 +399,12 @@ pub(crate) const IN_THE_WAY: &str =
 /// After the last try such a refusal is still the database saying "not now", and the change
 /// was undone whole: the framework rolls the transaction back on any error. It is told to the
 /// person as that, and not as an error of the site's. Anything else stays an error.
+///
+/// A change that found another in its way on every try ([`Again`]) is told the same.
 pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
+    if error.downcast_ref::<Again>().is_some() {
+        return true;
+    }
     let Some(server) = error
         .downcast_ref::<db::DatabaseError>()
         .and_then(db::DatabaseError::as_server_error)

@@ -10,4 +10,10 @@ pub struct ContentConfig {
     /// this later changes how every date reads and moves none.
     #[env("CONTENT_TIMEZONE", default = "UTC")]
     pub timezone: String,
+    /// The language the names of categories and tags are stored under, as `en` or `pt-BR`: letters,
+    /// digits, `-` and `_`. Spatie's tags keep a name for each language, and this package writes
+    /// one. Choose it once: a name written under another language is still shown, and a list is no
+    /// longer sorted by it.
+    #[env("CONTENT_LOCALE", default = "en")]
+    pub locale: String,
 }

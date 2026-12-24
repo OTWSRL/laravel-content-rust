@@ -21,6 +21,7 @@ use otwdesign_admin::{AdminUser, Notice};
 
 use crate::actor::{self, Actor, Door, Entered};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
+use crate::filing;
 use crate::form::entry_id;
 use crate::rules::{Deleting, Standing};
 use crate::when::Zone;
@@ -373,7 +374,9 @@ struct Under {
 /// WordPress, or that page's parent when it is deleted in the same action, and so on up.
 /// `parents` holds the parent of each page that is being deleted. A loop among them, which only
 /// something else or two moves at the same moment could have left, ends at no parent.
-fn heir(page: i64, parents: &BTreeMap<i64, Option<i64>>) -> Option<i64> {
+///
+/// Categories are given to one another by the same rule (`terms`).
+pub(crate) fn heir(page: i64, parents: &BTreeMap<i64, Option<i64>>) -> Option<i64> {
     let mut passed = BTreeSet::from([page]);
     let mut above = parents.get(&page).copied().flatten();
     while let Some(parent) = above {
@@ -518,8 +521,9 @@ async fn run_held<U: AdminUser>(
             write_restored(all.clone(), now).await?;
         }
         Act::Delete => {
-            if kind == Kind::Page {
-                done.children = hand_up_children(kind, &parents).await?;
+            match kind {
+                Kind::Page => done.children = hand_up_children(kind, &parents).await?,
+                Kind::Post => Box::pin(filing::take_off(&all)).await?,
             }
             delete_held(all.clone()).await?;
         }
@@ -587,7 +591,7 @@ pub(crate) async fn run<U: AdminUser>(
         if theirs.is_empty() {
             return Ok(Some(Done::default()));
         }
-        let done = match actor::change(async |_| run_held::<U>(kind, act, &entered, &theirs).await).await {
+        let done = match actor::change(async |_| Box::pin(run_held::<U>(kind, act, &entered, &theirs)).await).await {
             Ok(done) => done,
             // Ended by the database on every try, to let other changes through: undone whole.
             Err(error) if actor::ended_by_the_database(&error) => return Ok(None),

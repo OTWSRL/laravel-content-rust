@@ -14,6 +14,7 @@ use common::*;
 use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status};
+use spatie_tags::{Tag, Taggable};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -152,9 +153,22 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     .await
     .assert_redirect_to("/admin/posts");
     let entry = Entry::query().first().await?.expect("added");
-    let said = logged();
-    assert_eq!(said.len(), 1, "{said:?}");
+    let mut said = logged();
+    // The site's first post makes the category it is under, and that is said too, by itself.
+    assert_eq!(said.len(), 2, "{said:?}");
+    let made = said.remove(0);
+    let default = term("category", "Uncategorized").await?;
     for part in [
+        "a category or a tag was added".to_owned(),
+        format!("actor={} ", eve.id),
+        format!("term={default} "),
+        "kind=\"category\"".to_owned(),
+        "slug=uncategorized".to_owned(),
+    ] {
+        assert!(made.contains(&part), "{part} in {made}");
+    }
+    for part in [
+        format!("put=\"{default}\""),
         "an entry was added".to_owned(),
         format!("actor={} ", eve.id),
         format!("entry={} ", entry.id),
@@ -290,7 +304,77 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     assert_eq!(stored(family[2].id).await?.unwrap().parent_id, None);
     assert!(stored(family[1].id).await?.is_none());
 
+    // What a post is filed under is said on the post's own line, by its keys; and what was made
+    // for it on a line of its own.
+    let tagged = plant(Kind::Post, &eve, "Tagged", Status::Draft, at).await?;
+    let sent = [("title", "Tagged"), ("status", "draft"), ("tags", "Secret tag, <b>")];
+    save(&app, &eves, "posts", tagged.id, &sent).await;
+    let said = logged();
+    let tags = [term("post_tag", "<b>").await?, term("post_tag", "Secret tag").await?];
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[0].contains("slug=b "), "{}", said[0]);
+    assert!(said[1].contains("slug=secret-tag "), "{}", said[1]);
+    let put = format!("put=\"{default},{},{}\"", tags[0], tags[1]);
+    assert!(said[2].contains(&put) && !said[2].contains("taken="), "{}", said[2]);
+    save(&app, &eves, "posts", tagged.id, &sent[..2]).await;
+    let said = logged();
+    assert_eq!(said.len(), 1, "{said:?}");
+    let taken = format!("taken=\"{},{}\"", tags[0], tags[1]);
+    assert!(said[0].contains(&taken) && !said[0].contains("put="), "{}", said[0]);
+
+    // The two screens: who added, changed and deleted which.
+    let news = add_category(&app, &eves, "News", None).await?;
+    let local = add_category(&app, &eves, "Local", Some(news)).await?;
+    save(
+        &app,
+        &eves,
+        "categories",
+        news,
+        &[("name", "Secret name"), ("slug", "news")],
+    )
+    .await;
+    Taggable::<Tag>::for_model("content_entry", tagged.id)
+        .sync(&[news])
+        .await?;
+    let mut said = logged();
+    bulk(&app, &eves, "categories", "delete", &[news]).await;
+    bulk(&app, &eves, "tags", "delete", &[tags[1]]).await;
+    said.extend(logged());
+    for (line, (what, term)) in said.iter().zip([
+        (
+            "a category or a tag was added",
+            format!("term={news} kind=\"category\" slug=news"),
+        ),
+        (
+            "a category or a tag was added",
+            format!("term={local} kind=\"category\" slug=local"),
+        ),
+        (
+            "a category or a tag was changed",
+            format!("term={news} kind=\"category\""),
+        ),
+        (
+            "a category or a tag was deleted",
+            format!("term={news} kind=\"category\""),
+        ),
+        (
+            "what was under deleted categories was given another",
+            "children=1 posts=1 ".to_owned(),
+        ),
+        (
+            "a category or a tag was deleted",
+            format!("term={} kind=\"post_tag\"", tags[1]),
+        ),
+    ]) {
+        assert!(line.contains(what) && line.contains(&term), "{what}, {term}: {line}");
+        assert!(line.contains(&format!("actor={} ", eve.id)), "{line}");
+        assert!(!line.contains("Secret"), "{line}");
+    }
+    assert_eq!(said.len(), 6, "{said:?}");
+
     // What is refused, or changes nothing, leaves no line.
+    bulk(&app, &eves, "categories", "delete", &[default]).await;
+    add(&app, &eves, "tags", &[("name", "a, b")]).await;
     let third = plant(Kind::Post, &eve, "Third", Status::Draft, moment("2026-12-01T00:00:00Z")).await?;
     account_as("Cy", "contributor").await?;
     let cys = enter(&app, "Cy").await;
@@ -341,6 +425,27 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         Ok(Entry::query().filter(Entry::title.eq(title)).count().await? == 1)
     };
     cut_at_every_wait("an add", added, was_added).await?;
+
+    // So is a category, with the two rows it is in.
+    let named = async |waits: usize| {
+        let name = format!("Category after {waits}");
+        Ok(app
+            .post("/admin/categories")
+            .with_cookies_from(&eves)
+            .form(form(&[("name", &name)])))
+    };
+    let was_named = async |waits: usize| {
+        let there = terms_called("category", &format!("Category after {waits}"))
+            .await?
+            .len();
+        let kept = laravel::db::table("content_terms")
+            .filter(laravel::db::col("slug").eq(format!("category-after-{waits}")))
+            .count()
+            .await?;
+        assert_eq!(there as u64, kept);
+        Ok(kept == 1)
+    };
+    cut_at_every_wait("an added category", named, was_named).await?;
 
     // And a bulk action: each cut request moves the entry to the Trash, or back out of it.
     let before = Cell::new(Status::Draft);

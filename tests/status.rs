@@ -759,8 +759,8 @@ async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Applicatio
     let list = page(&app, &eves, "/admin/posts").await;
     assert_eq!(list["rows"][0]["cells"]["date"], "Scheduled 2027/01/01 at 12:30 am");
     assert_eq!(
-        list["resource"]["filters"],
-        json!([{ "key": "month", "label": "All dates", "options": [["2027-01", "January 2027"]] }])
+        list["resource"]["filters"][0],
+        json!({ "key": "month", "label": "All dates", "options": [["2027-01", "January 2027"]] })
     );
     // A draft added now is dated now, which is eleven in the evening in Rome, in December.
     add(&app, &eves, "posts", &[("title", "Old year"), ("status", "draft")])

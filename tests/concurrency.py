@@ -148,9 +148,9 @@ class Holder:
     def run(self, statement):
         return self.answer(self.send(statement))
 
-    def take(self, entry):
-        """Holds the row of `entry`, and returns once it is held."""
-        held = self.run(f"select id from {TABLE} where id = {entry} for update")
+    def take(self, entry, table=TABLE):
+        """Holds the row of `entry`, or that of `table` with this key, and returns once it is held."""
+        held = self.run(f"select id from {table} where id = {entry} for update")
         assert not self.failed and held == [str(entry)], f"the session did not take the row of {entry}: {held}"
         return self
 
@@ -1196,6 +1196,362 @@ def slow_commits():
     return lambda: sql("set global binlog_group_commit_sync_delay = 0")
 
 
+CATEGORIES = "/admin/categories"
+
+
+def category(session, name, parent=None):
+    """Adds a category through its screen, and returns its key."""
+    form = {"values[name]": name, "values[parent]": "" if parent is None else str(parent)}
+    status, location = call(session, "POST", CATEGORIES, form)
+    assert status in (302, 303) and location.endswith(CATEGORIES), (name, status, location)
+    # The slug its name makes, which is the name in small letters with a hyphen for each space.
+    return int(one(f"select tag_id from content_terms where kind = 'category' and slug = '{as_slug(name)}'"))
+
+
+def as_slug(name):
+    return name.lower().replace(" ", "-")
+
+
+def a_move(session, term, name, parent):
+    """Sends a category's form with `parent` in it."""
+    return call(session, "PUT", f"{CATEGORIES}/{term}/edit",
+                {"values[name]": name, "values[slug]": as_slug(name), "values[parent]": str(parent or "")})
+
+
+def parents():
+    """What every category is under, as the table has it now."""
+    found = sql("select concat(tag_id, '|', coalesce(parent_id, 0)) from content_terms where kind = 'category'")
+    return {int(term): int(parent) for term, parent in (line.split("|") for line in found)}
+
+
+def a_tree(scenario):
+    """Whether the categories are a tree, no more than ten levels deep, with one default category."""
+    under = parents()
+    for term in under:
+        line, at = [term], under[term]
+        while at != 0 and len(line) <= 20:
+            line.append(at)
+            at = under.get(at, 0)
+        expect(scenario, f"category {term} is no deeper than ten levels, and in no loop ({len(line)})",
+               len(line) <= 10, True)
+    expect(scenario, "the default categories", len(default_categories()), 1)
+
+
+def default_categories():
+    return [int(term) for term in sql("select tag_id from content_terms where default_of = 'category'")]
+
+
+def filed(entry):
+    """The keys of what a post is filed under, categories and tags apart."""
+    found = sql("select concat(tags.id, '|', tags.type) from taggables join tags on tags.id = taggables.tag_id "
+                f"where taggable_type = 'content_entry' and taggable_id = {entry}")
+    pairs = [line.split("|") for line in found]
+    return ({int(term) for term, kind in pairs if kind == "category"},
+            {int(term) for term, kind in pairs if kind == "post_tag"})
+
+
+def posts_named(like):
+    return [int(entry) for entry in sql(f"select id from {TABLE} where title like '{like}'")]
+
+
+def one_new_tag_typed_on_many_posts_at_once(number):
+    """Twelve posts added at the same moment with the same new tags, typed in different orders and capitals.
+    Each tag is made once and is on all of them: the index on the slug lets one change make it, and the
+    others are run again and find it. A site's first posts do the same with the default category."""
+    scenario = "one new tag typed on twelve posts at once"
+    eves = login("editor@example.test")
+    # As on a site that has never needed one.
+    sql("delete from tags where id in (select tag_id from content_terms where default_of = 'category')")
+    names = [f"{RUN} {word} {number}" for word in ("alpha", "beta", "gamma")]
+    title = f"{RUN} tagged {number}"
+    answers = at_once(12, lambda which: call(eves, "POST", "/admin/posts", fields(
+        f"{title} {which}", tags=", ".join(random.sample([name.upper() if which % 2 else name for name in names], 3)))))
+    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    told_so = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
+    expect(scenario, "every answer is an add or a message", added + told_so, 12)
+    # The most tries a change has are three, and each time one of the twelve gets through.
+    expect(scenario, f"most of them are added ({added})", added >= 6, True)
+    slugs = "', '".join(as_slug(name) for name in names)
+    made = [int(term) for term in sql(f"select tag_id from content_terms where kind = 'post_tag' and slug in ('{slugs}')")]
+    expect(scenario, "the tags made", len(made), 3)
+    in_spatie = int(one(f"select count(*) from tags where type = 'post_tag' and lower(cast(name as char(300))) like "
+                        f"'%{RUN} %{number}%'"))
+    expect(scenario, "and no other in Spatie's own table", in_spatie, 3)
+    posts = posts_named(f"{title} %")
+    expect(scenario, "the posts are the adds that were answered", len(posts), added)
+    default = default_categories()
+    expect(scenario, "the default category is made once", len(default), 1)
+    for entry in posts:
+        expect(scenario, "what a post is filed under", filed(entry), (set(default), set(made)))
+    return added
+
+
+def categories_moved_under_each_other(number):
+    """Categories moved under each other at the same moment, in the shapes the pages are: a pair, a ring of
+    three, and two lines of five of which each top goes under the other's bottom. Every change of the tree
+    holds the default category's row, so they are made one after another and each is judged by the tree the
+    one before it left: no loop, no line of more than ten, and no deadlock for the server to break."""
+    scenario = "categories moved under each other at the same moment"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    before = deadlocks()
+    made = 0
+    for take in range(3):
+        for size in (2, 3):
+            names = [f"{RUN} ring {number} {take} {size} {place}" for place in range(size)]
+            ring = [category(eves, name) for name in names]
+            answers = at_once(size, lambda which: a_move(eves, ring[which], names[which], ring[(which + 1) % size]))
+            expect(scenario, f"the answers to {size} moves", sorted(status for status, _ in answers), [302] * size)
+            under = parents()
+            moved = sum(1 for term in ring if under[term])
+            made += moved
+            # One after another, all but the one that would close the ring.
+            expect(scenario, f"how many of the {size} moves were made", moved, size - 1)
+            a_tree(scenario)
+    lines = []
+    for which in range(2):
+        line = []
+        for level in range(5):
+            line.append(category(eves, f"{RUN} deep {number} {which} {level}", line[-1] if line else None))
+        lines.append(line)
+    answers = at_once(2, lambda which: a_move(eves, lines[which][0], f"{RUN} deep {number} {which} 0",
+                                              lines[1 - which][4]))
+    expect(scenario, "the answers to the two deep moves", sorted(status for status, _ in answers), [302, 302])
+    under = parents()
+    expect(scenario, "one of the two is made", sum(1 for line in lines if under[line[0]]), 1)
+    a_tree(scenario)
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+    return made
+
+
+def categories_added_with_one_name_at_once(number):
+    """Eight categories of one name added at the same moment: one is made, and the others are told."""
+    scenario = "one category added eight times at once"
+    eves = login("editor@example.test")
+    name = f"{RUN} once {number}"
+    answers = at_once(8, lambda _: call(eves, "POST", CATEGORIES, {"values[name]": name}))
+    expect(scenario, "the adds", sum(1 for _, location in answers if location.endswith(CATEGORIES)), 1)
+    expect(scenario, "the messages", sum(1 for _, location in answers if location.endswith("/new")), 7)
+    expect(scenario, "the rows", int(one(
+        f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
+
+
+FILERS = 6
+
+
+def a_category_deleted_while_posts_are_put_under_it(number):
+    """Six posts put under a category, or taken from it, while the category is deleted, each request over and
+    over; and posts under it deleted for good in the same moments. When all has ended every post is under a
+    category, none is under one that is gone, and nothing says that a post that is gone was under any."""
+    scenario = "a category deleted while posts are put under it"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    statuses = []
+    for take in range(3):
+        name = f"{RUN} doomed {number} {take}"
+        doomed = category(eves, name)
+        child = category(eves, f"{name} child", doomed)
+        stays = category(eves, f"{name} stays")
+        titles = [f"{RUN} filed {number} {take} {which}" for which in range(FILERS + 2)]
+        posts = [add(eves, title, categories=str(doomed)) for title in titles]
+        call(eves, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(post) for post in posts[FILERS:]]})
+        tagged = f"{RUN} busy {number}"
+
+        def one_of_them(which):
+            answered = []
+            if which == FILERS:
+                time.sleep(random.random() * 0.05)
+                answered.append(call(eves, "POST", f"{CATEGORIES}/bulk",
+                                     {"action": "delete", "ids[]": [str(doomed), str(stays)][:1 + take % 2]}))
+            elif which == FILERS + 1:
+                time.sleep(random.random() * 0.05)
+                answered.append(call(eves, "POST", "/admin/posts/bulk", {
+                    "action": "delete", "ids[]": [str(post) for post in posts[FILERS:]]}))
+            else:
+                for under in ([doomed, stays], [stays], [doomed], [child, doomed], []):
+                    answered.append(call(eves, "PUT", f"/admin/posts/{posts[which]}/edit", fields(
+                        titles[which], categories=",".join(str(term) for term in under),
+                        tags=random.choice(["", tagged, f"{tagged}, {tagged} too"]))))
+            statuses.extend(status for status, _ in answered)
+
+        at_once(FILERS + 2, one_of_them)
+        there = set(parents())
+        expect(scenario, "the category is gone", doomed in there, False)
+        expect(scenario, "its child is at the top", parents().get(child), 0)
+        for post in posts[:FILERS]:
+            under, _ = filed(post)
+            expect(scenario, f"a post is under a category that is there ({under})", bool(under) and under <= there, True)
+        expect(scenario, "the posts deleted for good", [row(post) for post in posts[FILERS:]], [None, None])
+        # A save that lost its category on the way is told so, and one more save files the post.
+        expect(scenario, "the last word of each post", {status for status in statuses}, {302})
+    expect(scenario, "links of posts that are gone", one(
+        "select count(*) from taggables where taggable_type = 'content_entry' and not exists "
+        f"(select 1 from {TABLE} where {TABLE}.id = taggables.taggable_id)"), "0")
+    a_tree(scenario)
+
+
+def changes_of_the_tree_beside_each_other(number):
+    """Four people add, move and delete categories of one tree at the same moment, for a while. Every answer
+    is the screen's own; and the tree that is left is a tree."""
+    scenario = "categories added, moved and deleted at once"
+    eves = login("editor@example.test")
+    names = [f"{RUN} wood {number} {which}" for which in range(8)]
+    wood = []
+    for name in names:
+        wood.append(category(eves, name, wood[-1] if wood and len(wood) < 5 else None))
+    statuses = []
+
+    def one_person(which):
+        # Its own order of the same things for every person and round, and the same one each time it is run.
+        order = random.Random(number * 100 + which)
+        for step in range(8):
+            at = order.randrange(8)
+            act = order.random()
+            if act < 0.5:
+                answer = a_move(eves, wood[at], names[at], order.choice(wood))
+            elif act < 0.8:
+                answer = call(eves, "POST", CATEGORIES, {
+                    "values[name]": f"{RUN} wood {number} {which} {step}", "values[parent]": str(order.choice(wood))})
+            else:
+                answer = call(eves, "POST", f"{CATEGORIES}/bulk",
+                              {"action": "delete", "ids[]": [str(term) for term in order.sample(wood, 2)]})
+            # 404 is a category that another has deleted by then.
+            statuses.append(answer[0])
+
+    at_once(4, one_person)
+    expect(scenario, "answers that are none of the screen's", [status for status in statuses if status not in (302, 404)], [])
+    a_tree(scenario)
+
+
+def the_right_to_categories_lost_while_a_change_waits(number):
+    """An editor's deletion of a category waits for the category's row, and the editor's role loses the
+    capability meanwhile. The deletion asks again once it holds the row, and is refused."""
+    scenario = "the right to categories taken away while a deletion waits"
+    eves = login("editor@example.test")
+    kept = category(eves, f"{RUN} kept {number}")
+    link = ("role_id = (select id from roles where name = 'editor') and permission_id = "
+            "(select id from permissions where name = 'manage_categories')")
+    taken = f"delete from role_has_permissions where {link}"
+    (status, _), waited = answered_after(
+        Holder().take(kept, "tags"),
+        lambda: call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": [str(kept)]}), taken)
+    sql("insert into role_has_permissions (role_id, permission_id) select roles.id, permissions.id "
+        "from roles, permissions where roles.name = 'editor' and permissions.name = 'manage_categories'")
+    expect(scenario, "the deletion waited for the row", waited, True)
+    expect(scenario, "its answer", status, 403)
+    expect(scenario, "the category is there", kept in parents(), True)
+
+
+def a_category_deleted_while_a_save_waits_for_it(number):
+    """A post is saved with its categories changed while something else deletes one it has and files it anew.
+    The save waits, finds that, and saves nothing: the form it came from is out of date."""
+    scenario = "a post's category deleted while its save waits"
+    eves = login("editor@example.test")
+    title = f"{RUN} waits {number}"
+    going, coming = category(eves, f"{RUN} going {number}"), category(eves, f"{RUN} coming {number}")
+    default = default_categories()[0]
+    entry = add(eves, title, categories=str(going))
+    (status, location), waited = answered_after(
+        Holder().take(going, "tags"),
+        lambda: call(eves, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} late", categories=str(coming))),
+        f"insert into taggables (tag_id, taggable_type, taggable_id) values ({default}, 'content_entry', {entry}); "
+        f"delete from tags where id = {going}")
+    expect(scenario, "the save waited for the category", waited, True)
+    expect(scenario, "its answer", (status, location.endswith(f"/admin/posts/{entry}/edit")), (302, True))
+    expect(scenario, "the post is as the deletion left it", (row(entry)[0], filed(entry)[0]), (title, {default}))
+
+    # The one it is left under is deleted while a save takes the other off. The deletion finds a post with two
+    # and gives it no other: a save that didn't wait for the one that stays would leave the post under none.
+    title = f"{RUN} keeps {number}"
+    off, stays = category(eves, f"{RUN} off {number}"), category(eves, f"{RUN} stays {number}")
+    entry = add(eves, title, categories=f"{off},{stays}")
+    (status, location), waited = answered_after(
+        Holder().take(stays, "tags"),
+        lambda: call(eves, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} late", categories=str(stays))),
+        f"delete from tags where id = {stays}")
+    expect(scenario, "the save waited for the category that stays", waited, True)
+    expect(scenario, "its answer too", (status, location.endswith(f"/admin/posts/{entry}/edit")), (302, True))
+    expect(scenario, "the post is under the other", (row(entry)[0], filed(entry)[0]), (title, {off}))
+
+    # A post is deleted for good while its category is deleted, which would file it under the default one.
+    title = f"{RUN} leaves {number}"
+    last = category(eves, f"{RUN} last of it {number}")
+    entry = add(eves, title, categories=str(last))
+    call(eves, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry)]})
+    (status, _), waited = answered_after(
+        Holder().take(last, "tags"),
+        lambda: call(eves, "POST", "/admin/posts/bulk", {"action": "delete", "ids[]": [str(entry)]}),
+        f"insert into taggables (tag_id, taggable_type, taggable_id) values ({default}, 'content_entry', {entry}); "
+        f"delete from tags where id = {last}")
+    expect(scenario, "the deletion of the post waited", waited, True)
+    expect(scenario, "the post is gone", (status, row(entry)), (302, None))
+    expect(scenario, "and nothing says it was under any", filed(entry), (set(), set()))
+
+
+def a_term_or_a_post_filed_anew_while_its_save_waits(number):
+    """The save of a category's form waits for its row, and so does that of a post's, while something else
+    changes what the form showed: the category's description, and what the post is filed under. The admin
+    looked at both before they waited; the save looks again behind the row, and saves nothing."""
+    scenario = "a category changed, and a post filed anew, while their saves wait"
+    eves = login("editor@example.test")
+    name = f"{RUN} described {number}"
+    described = category(eves, name)
+    edit = f"{CATEGORIES}/{described}/edit"
+    form = {"values[name]": f"{name} late", "values[slug]": as_slug(name), "seen": inertia(eves, edit)["seen"]}
+    (status, location), waited = answered_after(
+        Holder().take(described, "tags"), lambda: call(eves, "PUT", edit, form),
+        f"update content_terms set description = 'By someone else' where tag_id = {described}")
+    expect(scenario, "the save of the category waited", waited, True)
+    expect(scenario, "its answer", (status, location.endswith(edit)), (302, True))
+    expect(scenario, "what the person is told", (inertia(eves, edit)["admin"]["notice"] or {}).get("kind"), "error")
+    expect(scenario, "the category's name", inertia(eves, edit)["values"]["name"], name)
+
+    title = f"{RUN} filed anew {number}"
+    entry = add(eves, title)
+    edit = f"/admin/posts/{entry}/edit"
+    form = fields(f"{title} late", categories=str(default_categories()[0]))
+    form["seen"] = inertia(eves, edit)["seen"]
+    (status, location), waited = answered_after(
+        Holder().take(entry), lambda: call(eves, "PUT", edit, form),
+        f"insert into taggables (tag_id, taggable_type, taggable_id) values ({described}, 'content_entry', {entry})")
+    expect(scenario, "the save of the post waited", waited, True)
+    expect(scenario, "its answer", (status, location.endswith(edit)), (302, True))
+    expect(scenario, "what the person is told", (inertia(eves, edit)["admin"]["notice"] or {}).get("kind"), "error")
+    expect(scenario, "the post", (row(entry)[0], filed(entry)[0]), (title, {described, default_categories()[0]}))
+
+
+def a_post_is_filed_beside_what_it_does_not_name(number):
+    """While another session holds the rows of a category and of a tag, posts are saved and added under other
+    ones, a category elsewhere is changed and another tag deleted: none of them waits. MySQL and MariaDB hold
+    every row a statement passes on its way to those it names, so this shows that each goes by the key."""
+    scenario = "posts filed while another category and tag are held"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    # The held ones are made between the others, so that neither end of the table hides them.
+    first = category(eves, f"{RUN} first {number}")
+    held = category(eves, f"{RUN} held {number}")
+    names = [f"{RUN} {word} tag {number}" for word in ("first", "held", "last")]
+    for name in names:
+        call(eves, "POST", "/admin/tags", {"values[name]": name})
+    tags = [int(one(f"select tag_id from content_terms where slug = '{as_slug(name)}'")) for name in names]
+    last = category(eves, f"{RUN} last {number}", first)
+    entry = add(eves, f"{RUN} beside {number}", categories=str(first), tags=names[0])
+    holder = Holder().take(held, "tags").take(tags[1], "tags")
+    holder.run(f"select tag_id from content_terms where tag_id in ({held}, {tags[1]}) for update")
+    answers, still_held = answered_while(holder, lambda: [
+        call(eves, "PUT", f"/admin/posts/{entry}/edit", fields(
+            f"{RUN} beside {number}", categories=f"{first},{last}", tags=f"{names[2]}, {RUN} newest {number}")),
+        call(eves, "POST", "/admin/posts", fields(f"{RUN} beside too {number}", categories=str(last))),
+        a_move(eves, last, f"{RUN} last {number}", None),
+        call(eves, "POST", "/admin/tags/bulk", {"action": "delete", "ids[]": [str(tags[0])]}),
+        call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": [str(first)]}),
+    ], 10)
+    expect(scenario, "the answers", [status for status, _ in answers], [302] * 5)
+    expect(scenario, "all were answered while the rows were still held", still_held, True)
+    expect(scenario, "what the post is under", filed(entry)[0], {last})
+    expect(scenario, "how many tags it has", len(filed(entry)[1]), 2)
+
+
 def a_client_that_hangs_up_inside_the_commit(number):
     """The one moment a cut could part a change from its line: the change is written, its commit is on its
     way, and the client leaves. The commit is made slow for this round so that the cut lands inside it."""
@@ -1239,6 +1595,15 @@ SCENARIOS = [
     allowed_adds_beside_an_editors_moves,
     moves_beside_an_editors_bulk_actions,
     a_change_the_database_ends_is_tried_again,
+    one_new_tag_typed_on_many_posts_at_once,
+    categories_moved_under_each_other,
+    categories_added_with_one_name_at_once,
+    a_category_deleted_while_posts_are_put_under_it,
+    changes_of_the_tree_beside_each_other,
+    the_right_to_categories_lost_while_a_change_waits,
+    a_category_deleted_while_a_save_waits_for_it,
+    a_term_or_a_post_filed_anew_while_its_save_waits,
+    a_post_is_filed_beside_what_it_does_not_name,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,
 ]
@@ -1269,8 +1634,12 @@ if SITE is not None and ONLY is None:
     a_copy_told_to_stop_ends_what_is_on_its_way()
     ran += 1
 
-# The rows this run made are taken away again: nothing else is touched.
+# The rows this run made are taken away again: nothing else is touched but the default category, which goes
+# with the one a round took away.
+sql(f"delete from taggables where taggable_type = 'content_entry' and taggable_id in "
+    f"(select id from {TABLE} where title like '{RUN} %')")
 sql(f"delete from {TABLE} where title like '{RUN} %'")
+sql(f"delete from tags where id in (select tag_id from content_terms where slug like '{RUN}-%')")
 
 bulk_rounds = len(told["bulk_actions_over_the_same_entries_at_once"])
 print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rounds * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "

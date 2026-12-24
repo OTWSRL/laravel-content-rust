@@ -1,0 +1,173 @@
+//! The tables categories and tags are kept in: made where they are missing, left alone where the
+//! application has them, and refused in words where another table has their name.
+
+mod common;
+
+/// The migration itself, as the crate ships it: the tests run its function.
+#[path = "../database/migrations/2026_12_25_000000_create_content_terms.rs"]
+mod terms;
+
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use laravel::db::{self, AssertSqlSafe, Transaction};
+use laravel::testing::prelude::*;
+use serde_json::json;
+use spatie_tags::Tags;
+
+/// Runs `before`, and then the migration, in one transaction on a database that has none of its
+/// tables, and returns the migration's own answer.
+///
+/// MySQL and MariaDB end a test's transaction at the first statement that changes a table, and the
+/// framework then finds its savepoint gone (see `converted` in `tests/charset.rs`). The
+/// migration's answer is kept apart from that and is what is asked.
+async fn migrated(before: impl AsyncFn(&mut Transaction<'_>) -> laravel::Result<()>) -> laravel::Result<()> {
+    let answer = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&answer);
+    let _ = db::transaction(async move |tx| {
+        for table in ["content_terms", "taggables", "tags"] {
+            tx.schema().drop_if_exists(table).await?;
+        }
+        before(tx).await?;
+        *kept.lock().unwrap() = Some(terms::migrate(tx).await);
+        Ok(())
+    })
+    .await;
+    answer.lock().unwrap().take().expect("the migration was run")
+}
+
+async fn has(table: &str) -> laravel::Result<bool> {
+    db::connection(&driver())?.schema().has_table(table).await
+}
+
+/// What `sql` answers, a text for each row, on MySQL and MariaDB.
+async fn said(sql: &'static str) -> laravel::Result<Vec<String>> {
+    let rows = db::connection(&driver())?.query(sql).select().await?;
+
+    rows.iter().map(|row| row.try_get("said")).collect()
+}
+
+/// One test for the whole file: on MySQL and MariaDB a statement that changes a table is kept
+/// whatever becomes of the test's transaction, so what follows starts from what came before.
+#[laravel::test(app = create)]
+async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> laravel::Result<()> {
+    // The application has none of them: all three are made.
+    migrated(async |_| Ok(())).await?;
+    for table in ["tags", "taggables", "content_terms"] {
+        assert!(has(table).await?, "{table}");
+    }
+    if ["mysql", "mariadb"].contains(&driver().as_str()) {
+        the_indexes_fit_a_server_that_makes_compact_rows().await?;
+        // Any character in a description, whatever the database was made with, and indexes
+        // that fit every row format.
+        let sets = said(
+            "select concat(column_name, ' ', character_set_name) as said from information_schema.columns \
+             where table_schema = database() and table_name = 'content_terms' and character_set_name is not null \
+             order by column_name",
+        )
+        .await?;
+        assert_eq!(
+            sets,
+            ["default_of ascii", "description utf8mb4", "kind ascii", "slug ascii"]
+        );
+    }
+
+    // The application uses Spatie's package already: its tags stay, and nothing about its two
+    // tables changes.
+    migrated(async |tx| {
+        spatie_tags::migrate(tx).await?;
+        Tags::new("en")?.create(json!({ "en": "Kept" }), Some("colour")).await?;
+        Ok(())
+    })
+    .await?;
+    term("colour", "Kept").await?;
+    assert!(has("content_terms").await?);
+
+    // A table of the application's own under one of the two names: nothing is made beside it.
+    let refused = migrated(async |tx| {
+        tx.schema()
+            .create("tags", |table| {
+                table.id();
+                table.string("label");
+            })
+            .await
+    })
+    .await
+    .expect_err("the application's own table is in the way")
+    .to_string();
+    assert_eq!(
+        refused,
+        "categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
+         database has a table of one of those names that is not that package's, or only one of the two. Rename the \
+         table that is in the way and run `migrate` again: it then makes both. (Another name for `taggables` can be \
+         set with TAGS_TABLE. `tags` has no other name.)"
+    );
+    assert!(!has("taggables").await? && !has("content_terms").await?);
+    // Followed as it says, it makes them.
+    migrated(async |tx| {
+        tx.schema()
+            .create("own_tags", |table| {
+                table.id();
+                table.string("label");
+            })
+            .await
+    })
+    .await?;
+    assert!(has("taggables").await? && has("content_terms").await?);
+
+    // Only one of the two, though it is Spatie's.
+    let refused = migrated(async |tx| {
+        spatie_tags::migrate(tx).await?;
+        tx.schema().drop("taggables").await
+    })
+    .await;
+    assert!(refused.is_err());
+    // Both names taken by tables that are not Spatie's.
+    let refused = migrated(async |tx| {
+        tx.schema()
+            .create("tags", |table| {
+                table.id();
+                table.json("name");
+                table.json("slug");
+                table.string("type");
+                table.integer("order_column");
+            })
+            .await?;
+        tx.schema()
+            .create("taggables", |table| {
+                table.id();
+                table.string("photo");
+            })
+            .await
+    })
+    .await;
+    assert!(refused.is_err());
+
+    Ok(())
+}
+
+/// A server whose rows are in the older format takes no index of more than 767 bytes. The format
+/// is the whole server's, so this is no test of its own, beside which another could run.
+async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<()> {
+    let before = said("select @@global.innodb_default_row_format as said").await?;
+    let formatted = async |format: &str| {
+        db::connection(&driver())?
+            .query(AssertSqlSafe(format!(
+                "set global innodb_default_row_format = '{format}'"
+            )))
+            .statement()
+            .await
+    };
+    formatted("compact").await?;
+    let made = migrated(async |tx| {
+        // Spatie's tables are the application's own matter: they are there already.
+        tx.query("create table tags (id bigint unsigned primary key auto_increment, name json, slug json, `type` varchar(100), order_column int) row_format=dynamic").statement().await?;
+        tx.query("create table taggables (tag_id bigint unsigned, taggable_type varchar(100), taggable_id bigint unsigned) row_format=dynamic").statement().await?;
+        Ok(())
+    })
+    .await;
+    formatted(&before[0]).await?;
+    made?;
+
+    Ok(())
+}

@@ -94,7 +94,10 @@ impl Status {
 ///
 /// The admin's screens write entries. The application's own pages read them, through
 /// [`published`] and [`find_published`], which hand out only what the public may see.
-#[model(table = "content_entries", hooks)]
+///
+/// A post is filed under categories and tags in Spatie's `taggables` table, under the name
+/// `content_entry`.
+#[model(table = "content_entries", morph = "content_entry", hooks)]
 pub struct Entry {
     /// The entry's key.
     pub id: i64,
@@ -140,6 +143,11 @@ pub struct Entry {
     pub created_at: Timestamp,
     /// When it was last saved.
     pub updated_at: Timestamp,
+}
+
+/// Lets an application read and write what an entry is tagged with through Spatie's own calls.
+impl spatie_tags::HasTags for Entry {
+    type Tag = spatie_tags::Tag;
 }
 
 /// Keeps an entry's month in step with its date, and its public slug in step with its status
