@@ -3,13 +3,14 @@
 Posts and Pages for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
 [Laravel Rust](https://laravel.com/rust), as a package. It adds a Posts screen and a Pages screen to the admin, with
 WordPress's statuses, its five roles' rights and its wording, files posts under categories and tags, and hands the
-application what is published through two functions.
+application what is published through a few functions.
 
 It is version one: writing, reviewing, publishing, scheduling and trashing posts and pages. What it leaves out is
 listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.5), so expect changes.
 
 This package has screens in the admin and nothing else: it registers no page of the site's own. The application's
-own pages read content through `published` and `find_published`, and show it however they like.
+own pages read content through `published`, `find_published` and the functions beside them, and show it however
+they like.
 
 Who may do what is [Spatie's](https://github.com/spatie/laravel-permission-rust) to say, as everywhere in the admin:
 each capability here is a Spatie permission, and every check asks the admin, which asks Spatie. Slugs are made by
@@ -738,9 +739,9 @@ Left as it is:
 
 ## Reading what is published
 
-The application's pages use two functions. Both hand out entries that are published and whose date has come, and
-nothing else: no draft, no entry waiting for review, none from the Trash, none scheduled for later, and no row
-under a status this version doesn't know.
+The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
+that are published and whose date has come, and nothing else: no draft, no entry waiting for review, none from the
+Trash, none scheduled for later, and no row under a status this version doesn't know.
 
 ```rust
 use laravel::prelude::*;
@@ -760,10 +761,40 @@ pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
 let latest = published(Kind::Post).limit(10).get().await?;
 ```
 
+Categories and tags, each function one statement however much there is:
+
+```rust
+use otwdesign_content::{TermKind, categories, filed, find_term, post_counts, tags};
+
+/// The posts of the category at `/category/{slug}`, and of those under it.
+let Some(category) = find_term(TermKind::Category, &slug).await? else {
+    laravel::abort!(404);
+};
+let posts = published(Kind::Post).in_category(&slug).limit(10).get().await?;
+
+/// The posts with a tag. The two narrow the same query, and go together.
+let tagged = published(Kind::Post).tagged("rust").in_category("news").get().await?;
+
+/// What each post of a list is filed under, by the post's key.
+let filed = filed(&posts).await?;
+
+/// Every category with how deep it is, each after the one it is under; every tag, by name; and how
+/// many published posts each has, by its key.
+let tree = categories().await?;
+let every_tag = tags().await?;
+let counts = post_counts(&every_tag.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
+```
+
+A slug that no category or tag has finds nothing, and `in_category` and `tagged` then give no entries: ask
+`find_term` first where the page should answer 404. It is compared as it is stored, on every database: `News` doesn't
+answer for `news`. `site/src/pages.rs` has the pages of a category and of a tag, a post's own links to both, and the
+categories with their counts on the home page.
+
 `text` there is the application's own escaping (`&`, `<`, `>`, `"`, `'`), or its template engine's.
 
 **Escape everything but the body.** The title, the excerpt, the slug and whatever else a page prints of an entry
-are text, and a row that something else wrote can hold anything in them: `site/src/pages.rs` shows it, and
+are text, and so are the name and the description of a category and a tag, which whoever may write a post can name.
+A row that something else wrote can hold anything in them: `site/src/pages.rs` shows it, and
 `site/tests/pages.rs` plants such a row.
 
 **Link an entry by its `public_slug`, as one segment of a path.** That is the name `find_published` finds it by;

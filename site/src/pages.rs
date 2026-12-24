@@ -10,7 +10,9 @@
 
 use laravel::prelude::*;
 use laravel::view::Html;
-use otwdesign_content::{Kind, find_published, published};
+use otwdesign_content::{
+    Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
+};
 
 /// `value` as text in a page, or inside a quoted attribute.
 fn text(value: &str) -> String {
@@ -37,14 +39,14 @@ fn segment(value: &str) -> String {
         .collect()
 }
 
-/// `GET /`: the ten newest posts.
-pub async fn home() -> laravel::Result<Html> {
-    let posts = published(Kind::Post).limit(10).get().await?;
+/// Links to `posts`, in a list.
+///
+/// An entry's address is its public slug, which is what `find_published` finds it by. It is the
+/// entry's slug when the admin wrote it, and whatever was stored when something else did: so it
+/// goes into the address as one segment of a path, whatever it holds.
+fn list(posts: &[Entry]) -> String {
     let links: String = posts
         .iter()
-        // An entry's address is its public slug, which is what `find_published` finds it by. It
-        // is the entry's slug when the admin wrote it, and whatever was stored when something
-        // else did: so it goes into the address as one segment of a path, whatever it holds.
         .filter_map(|post| Some((post.public_slug.as_deref()?, post)))
         .map(|(address, post)| {
             format!(
@@ -55,15 +57,93 @@ pub async fn home() -> laravel::Result<Html> {
         })
         .collect();
 
-    Ok(Html::raw(format!("<h1>Blog</h1><ul>{links}</ul>")))
+    format!("<ul>{links}</ul>")
 }
 
-/// `GET /blog/{slug}`: one post. A draft, an entry in the Trash and one scheduled for later
-/// are not found.
+/// Links to categories or tags, whose pages are at `/{at}/{slug}`, after `said`; nothing when
+/// there are none, as for a post that something else wrote.
+fn links(said: &str, at: &str, terms: &[TermLink]) -> String {
+    if terms.is_empty() {
+        return String::new();
+    }
+    let links: Vec<String> = terms
+        .iter()
+        .map(|term| format!("<a href=\"/{at}/{}\">{}</a>", segment(&term.slug), text(&term.name)))
+        .collect();
+
+    format!("<p>{said} {}</p>", links.join(", "))
+}
+
+/// `GET /`: the ten newest posts, and the categories that have any.
+pub async fn home() -> laravel::Result<Html> {
+    let posts = published(Kind::Post).limit(10).get().await?;
+    let categories = categories().await?;
+    let ids: Vec<i64> = categories.iter().map(|(category, _)| category.id).collect();
+    let counts = post_counts(&ids).await?;
+    let categories: String = categories
+        .iter()
+        .filter_map(|(category, depth)| Some((category, depth, counts.get(&category.id)?)))
+        .map(|(category, depth, posts)| {
+            format!(
+                "<li>{}<a href=\"/category/{}\">{}</a> ({posts})</li>",
+                "&mdash; ".repeat(*depth),
+                segment(&category.slug),
+                text(&category.name)
+            )
+        })
+        .collect();
+
+    Ok(Html::raw(format!(
+        "<h1>Blog</h1>{}<h2>Categories</h2><ul>{categories}</ul>",
+        list(&posts)
+    )))
+}
+
+/// `GET /blog/{slug}`: one post, with what it is filed under. A draft, an entry in the Trash and
+/// one scheduled for later are not found.
 pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
     let Some(post) = find_published(Kind::Post, &slug).await? else {
         laravel::abort!(404);
     };
+    let filed = filed(std::slice::from_ref(&post))
+        .await?
+        .remove(&post.id)
+        .unwrap_or_default();
 
-    Ok(Html::raw(format!("<h1>{}</h1>{}", text(&post.title), post.body)))
+    Ok(Html::raw(format!(
+        "<h1>{}</h1>{}{}{}",
+        text(&post.title),
+        post.body,
+        links("In", "category", &filed.categories),
+        links("Tagged", "tag", &filed.tags)
+    )))
+}
+
+/// `GET /category/{slug}`: the ten newest posts of a category and of those under it.
+pub async fn category(Params(slug): Params<String>) -> laravel::Result<Html> {
+    let Some(category) = find_term(TermKind::Category, &slug).await? else {
+        laravel::abort!(404);
+    };
+    let posts = published(Kind::Post).in_category(&slug).limit(10).get().await?;
+
+    Ok(archive(&category, &posts))
+}
+
+/// `GET /tag/{slug}`: the ten newest posts with a tag.
+pub async fn tag(Params(slug): Params<String>) -> laravel::Result<Html> {
+    let Some(tag) = find_term(TermKind::Tag, &slug).await? else {
+        laravel::abort!(404);
+    };
+    let posts = published(Kind::Post).tagged(&slug).limit(10).get().await?;
+
+    Ok(archive(&tag, &posts))
+}
+
+fn archive(term: &Term, posts: &[Entry]) -> Html {
+    Html::raw(format!(
+        "<h1>{}</h1><p>{}</p>{}",
+        text(&term.name),
+        text(&term.description),
+        list(posts)
+    ))
 }

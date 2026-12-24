@@ -599,7 +599,9 @@ dependencies = [
  "otwdesign-laravel-admin",
  "otwdesign-laravel-content",
  "serde",
+ "serde_json",
  "spatie-laravel-permission",
+ "spatie-laravel-tags",
 ]
 
 [[package]]

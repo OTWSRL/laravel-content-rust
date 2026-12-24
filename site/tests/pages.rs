@@ -3,7 +3,9 @@
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use otwdesign_content::TABLE;
+use otwdesign_content::{Kind, TABLE, published};
+use serde_json::json;
+use spatie_tags::{HasTags, Tags};
 
 /// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
 /// names, as the package's own tests take it.
@@ -187,6 +189,81 @@ async fn the_home_page_links_each_entry_by_the_address_it_answers_at(app: Applic
         if slug != public {
             app.get(format!("/blog/{slug}")).await.assert_not_found();
         }
+    }
+
+    Ok(())
+}
+
+/// A category or a tag of the site's, as its screen writes one: Spatie's row, and the package's.
+async fn term(kind: &str, name: &str, slug: &str, parent: Option<i64>) -> laravel::Result<i64> {
+    let tag = Tags::new("en")?.create(json!({ "en": name }), Some(kind)).await?;
+    db::table("content_terms")
+        .insert(values! {
+            tag_id: tag.id,
+            kind: kind,
+            slug: slug,
+            parent_id: parent,
+            description: "All about <em>it</em> & more",
+        })
+        .await?;
+
+    Ok(tag.id)
+}
+
+/// The pages of a category and of a tag, and the links to them: names and descriptions are what
+/// somebody typed, and are printed as text.
+#[laravel::test(app = create)]
+async fn a_category_and_a_tag_have_a_page_and_are_linked_as_text(app: Application) -> laravel::Result<()> {
+    row("First post", "first-post", "<p>Body</p>").await?;
+    row("Second post", "second-post", "<p>Body</p>").await?;
+    let news = term("category", "News <script>alert(1)</script>", "news", None).await?;
+    let local = term("category", "Local", "local", Some(news)).await?;
+    term("category", "Empty", "empty", None).await?;
+    let tag = term("post_tag", "\"R&B\"", "r-b", None).await?;
+    let posts = published(Kind::Post).get().await?;
+    let first = posts.iter().find(|post| post.title == "First post").expect("planted");
+    first.taggable().attach(&[local, tag]).await?;
+
+    let post = app.get("/blog/first-post").await.text();
+    assert!(
+        post.contains(
+            "<p>In <a href=\"/category/local\">Local</a></p><p>Tagged <a href=\"/tag/r-b\">&quot;R&amp;B&quot;</a></p>"
+        ),
+        "{post}"
+    );
+    app.get("/blog/second-post").await.assert_ok();
+    let home = app.get("/").await.text();
+    assert!(
+        home.contains("<h2>Categories</h2><ul><li>&mdash; <a href=\"/category/local\">Local</a> (1)</li></ul>"),
+        "{home}"
+    );
+    for (path, posts) in [
+        ("/category/news", 1),
+        ("/category/local", 1),
+        ("/category/empty", 0),
+        ("/tag/r-b", 1),
+    ] {
+        let page = app.get(path).await;
+        page.assert_ok();
+        let page = page.text();
+        assert_eq!(page.matches("/blog/first-post").count(), posts, "{path}: {page}");
+        assert!(
+            !page.contains("second-post") && !page.contains("<script>"),
+            "{path}: {page}"
+        );
+        assert!(
+            page.contains("<p>All about &lt;em&gt;it&lt;/em&gt; &amp; more</p>"),
+            "{path}: {page}"
+        );
+    }
+    for path in [
+        "/category/r-b",
+        "/tag/news",
+        "/category/News",
+        "/tag/nothing",
+        "/category/%00",
+    ] {
+        app.get(path).await.assert_not_found();
     }
 
     Ok(())

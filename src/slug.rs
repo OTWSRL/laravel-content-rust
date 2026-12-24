@@ -52,7 +52,6 @@ pub(crate) fn cut(slug: &str) -> String {
 
 /// Whether `slug` is one this package makes: lowercase letters, digits and hyphens, of a slug's
 /// length.
-#[cfg(test)]
 pub(crate) fn is_plain(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= MAX

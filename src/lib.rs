@@ -21,6 +21,7 @@ mod cut;
 mod entry;
 mod filing;
 mod form;
+mod reading;
 mod rules;
 mod screen;
 mod slug;
@@ -38,6 +39,7 @@ use otwdesign_admin::{AdminUser, RegistersAdmin};
 
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
+pub use reading::{Filed, Term, TermLink, categories, filed, find_term, post_counts, tags};
 pub use screen::Entries;
 pub use term::TermKind;
 pub use terms::Terms;

@@ -25,6 +25,8 @@ pub fn configure() -> ApplicationBuilder {
             routing.web(|route| {
                 route.get("/", pages::home);
                 route.get("/blog/{slug}", pages::post);
+                route.get("/category/{slug}", pages::category);
+                route.get("/tag/{slug}", pages::tag);
             });
         })
 }

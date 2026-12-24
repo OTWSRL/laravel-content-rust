@@ -1,0 +1,310 @@
+//! What the site's own pages read of categories and tags. Each function is one statement, however
+//! much there is.
+//!
+//! A category or a tag is found by the slug this package keeps, which is unique among its kind and
+//! stays when the name changes: that is its address. One that something else made through Spatie's
+//! package has none until it is saved on its screen, and is in none of these answers.
+
+use std::collections::BTreeMap;
+
+use laravel::db::{self, Builder, Json, col};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::entry::{Entry, Loose, Published};
+use crate::slug;
+use crate::term::{self, Category, MAX_DEPTH, TAGS, TERMS, TermKind, Tree, called, in_order};
+use crate::terms::counted;
+
+/// A category or a tag. Everything in it is text, to escape in a page: a name and a description
+/// are what somebody typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Term {
+    /// Its key in Spatie's `tags` table.
+    pub id: i64,
+    /// Whether it is a category or a tag.
+    pub kind: TermKind,
+    /// What it is called, as it was typed.
+    pub name: String,
+    /// Its name in an address: lowercase letters, digits and hyphens.
+    pub slug: String,
+    /// What its screen says of it, as it was typed; empty for one without.
+    pub description: String,
+    /// The category a category is under.
+    pub parent_id: Option<i64>,
+}
+
+/// A category or a tag of an entry: what a link to it takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TermLink {
+    /// Its key in Spatie's `tags` table.
+    pub id: i64,
+    /// What it is called, as it was typed.
+    pub name: String,
+    /// Its name in an address.
+    pub slug: String,
+}
+
+/// What an entry is filed under, each kind by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Filed {
+    /// Its categories: a post the admin saved has one at least.
+    pub categories: Vec<TermLink>,
+    /// Its tags.
+    pub tags: Vec<TermLink>,
+}
+
+#[derive(db::FromRow)]
+struct Read {
+    id: i64,
+    name: Loose<Json<Value>>,
+    slug: Loose<String>,
+    description: Loose<String>,
+    parent_id: Loose<Option<i64>>,
+}
+
+impl Read {
+    fn term(self, kind: TermKind, locale: &str) -> Term {
+        Term {
+            id: self.id,
+            kind,
+            name: called(&self.name.0.0, locale),
+            slug: self.slug.0,
+            description: self.description.0,
+            parent_id: self.parent_id.0,
+        }
+    }
+}
+
+/// Those of `kind` that have an address, by this package's own index.
+fn addressed(kind: TermKind) -> Builder {
+    db::table(TERMS)
+        .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("content_terms.kind").eq(kind.name()))
+        .select([
+            "tags.id",
+            "tags.name",
+            "content_terms.slug",
+            "content_terms.description",
+            "content_terms.parent_id",
+        ])
+}
+
+async fn read(kind: TermKind) -> laravel::Result<Vec<Term>> {
+    let locale = term::locale();
+    let rows: Vec<Read> = addressed(kind).get().await?;
+
+    Ok(rows.into_iter().map(|row| row.term(kind, &locale)).collect())
+}
+
+/// Every category, each after the one it is under, with how many are above it: 0 at the top. Those
+/// under one category come by name.
+///
+/// ```ignore
+/// for (category, depth) in otwdesign_content::categories().await? {
+///     // …
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn categories() -> laravel::Result<Vec<(Term, usize)>> {
+    let mut read: BTreeMap<i64, Term> = read(TermKind::Category)
+        .await?
+        .into_iter()
+        .map(|term| (term.id, term))
+        .collect();
+    let tree = Tree::of(
+        read.values()
+            .map(|term| Category {
+                id: term.id,
+                name: term.name.clone(),
+                slug: term.slug.clone(),
+                parent: term.parent_id,
+                depth: 0,
+                default: false,
+            })
+            .collect(),
+    );
+
+    Ok(tree
+        .0
+        .into_iter()
+        .filter_map(|category| Some((read.remove(&category.id)?, category)))
+        .map(|(term, category)| {
+            let parent_id = category.parent;
+            (Term { parent_id, ..term }, category.depth)
+        })
+        .collect())
+}
+
+/// Every tag, by name.
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn tags() -> laravel::Result<Vec<Term>> {
+    let mut tags = read(TermKind::Tag).await?;
+    tags.sort_by_cached_key(|tag| (in_order(&tag.name), tag.id));
+
+    Ok(tags)
+}
+
+/// The category or tag of `kind` whose slug is `slug`, or `None`. What isn't spelled as a slug is
+/// (`News`, `n%C3%A9ws`) is nobody's, on every database.
+///
+/// ```ignore
+/// let Some(category) = otwdesign_content::find_term(TermKind::Category, &slug).await? else {
+///     laravel::abort!(404);
+/// };
+/// let posts = published(Kind::Post).in_category(&category.slug).limit(10).get().await?;
+/// ```
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn find_term(kind: TermKind, slug: &str) -> laravel::Result<Option<Term>> {
+    if !slug::is_plain(slug) {
+        return Ok(None);
+    }
+    let locale = term::locale();
+    let found: Vec<Read> = addressed(kind).filter(col("content_terms.slug").eq(slug)).get().await?;
+
+    Ok(found.into_iter().next().map(|row| row.term(kind, &locale)))
+}
+
+/// How many published posts each of the categories and tags `ids` has, by its key: a post under a
+/// category below it is not counted, as in WordPress. One that has none is not in the answer.
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn post_counts(ids: &[i64]) -> laravel::Result<BTreeMap<i64, u64>> {
+    Ok(counted(ids)
+        .await?
+        .into_iter()
+        .filter_map(|(id, posts)| Some((id, u64::try_from(posts).ok()?)))
+        .collect())
+}
+
+/// What each of `entries` is filed under, by the entry's key: one statement for a whole list. An
+/// entry that is filed under nothing is not in the answer.
+///
+/// ```ignore
+/// let posts = published(Kind::Post).limit(10).get().await?;
+/// let filed = otwdesign_content::filed(&posts).await?;
+/// ```
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
+    #[derive(db::FromRow)]
+    struct Link {
+        entry: i64,
+        id: i64,
+        kind: Loose<String>,
+        name: Loose<Json<Value>>,
+        slug: Loose<String>,
+    }
+
+    if entries.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids: Vec<i64> = entries.iter().map(|entry| entry.id).collect();
+    let (pivot, locale) = (term::pivot(), term::locale());
+    let rows: Vec<Link> = pivot
+        .of_entries()
+        .join(TERMS, col("content_terms.tag_id").eq(col(pivot.tag())))
+        .join(TAGS, col("tags.id").eq(col(pivot.tag())))
+        .filter(col(pivot.entry()).is_in(ids))
+        .select([
+            col(pivot.entry()).alias("entry"),
+            col("tags.id").alias("id"),
+            col("content_terms.kind").alias("kind"),
+            col("tags.name").alias("name"),
+            col("content_terms.slug").alias("slug"),
+        ])
+        .get()
+        .await?;
+    let mut filed: BTreeMap<i64, Filed> = BTreeMap::new();
+    for row in rows {
+        let Some(kind) = TermKind::named(&row.kind.0) else {
+            continue;
+        };
+        let link = TermLink {
+            id: row.id,
+            name: called(&row.name.0.0, &locale),
+            slug: row.slug.0,
+        };
+        let filed = filed.entry(row.entry).or_default();
+        match kind {
+            TermKind::Category => filed.categories.push(link),
+            TermKind::Tag => filed.tags.push(link),
+        }
+    }
+    for filed in filed.values_mut() {
+        for links in [&mut filed.categories, &mut filed.tags] {
+            links.sort_by_cached_key(|link| (in_order(&link.name), link.id));
+        }
+    }
+
+    Ok(filed)
+}
+
+impl Published {
+    /// Only the entries under the category whose slug is `slug`, or under one below it, as
+    /// WordPress's page of a category shows them. It is still one query, and a slug that no
+    /// category has gives no entries.
+    #[must_use]
+    pub fn in_category(self, slug: &str) -> Self {
+        if !slug::is_plain(slug) {
+            return self.with_none();
+        }
+        // Ten steps down and no further, whatever is stored: a loop, which only something else
+        // can have left, ends there too.
+        let last = MAX_DEPTH as i64;
+        let category = TermKind::Category.name();
+        let branch = db::table(db::raw!(
+            "(with recursive branch (tag_id, step) as (\
+                 select tag_id, 1 from content_terms where kind = {category} and slug = {slug} \
+                 union all \
+                 select below.tag_id, branch.step + 1 \
+                 from content_terms below join branch on below.parent_id = branch.tag_id \
+                 where branch.step < {last}\
+             ) select tag_id from branch) branch"
+        ))
+        .select(["branch.tag_id"]);
+
+        self.under(branch)
+    }
+
+    /// Only the entries with the tag whose slug is `slug`. A slug that no tag has gives none.
+    #[must_use]
+    pub fn tagged(self, slug: &str) -> Self {
+        if !slug::is_plain(slug) {
+            return self.with_none();
+        }
+        let tag = db::table(TERMS)
+            .filter(col("content_terms.kind").eq(TermKind::Tag.name()) & col("content_terms.slug").eq(slug))
+            .select(["content_terms.tag_id"]);
+
+        self.under(tag)
+    }
+
+    /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
+    fn under(self, terms: Builder) -> Self {
+        let pivot = term::pivot();
+        let carriers = pivot
+            .of_entries()
+            .filter(col(pivot.tag()).is_in(terms))
+            .select([pivot.entry()]);
+
+        self.filter(Entry::id.is_in(carriers))
+    }
+
+    fn with_none(self) -> Self {
+        self.filter(Entry::id.is_in(Vec::<i64>::new()))
+    }
+}
