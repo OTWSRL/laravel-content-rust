@@ -539,7 +539,7 @@ pub async fn add_category(
     let parent = parent.map(|parent| parent.to_string()).unwrap_or_default();
     let added = add(app, session, "categories", &[("name", name), ("parent", &parent)]).await;
     added.assert_redirect();
-    let said = errors(app, &added, "/admin/categories/new").await;
+    let said = errors(app, &added, "/admin/categories").await;
     assert_eq!(said, serde_json::json!({}), "{name} was added");
     let newest: Option<i64> = laravel::db::table("content_terms")
         .filter(laravel::db::col("kind").eq("category"))

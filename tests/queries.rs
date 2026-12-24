@@ -82,7 +82,7 @@ impl Shelf {
 /// Categories and tags cost the list of posts two (the tree of categories for its filter, and
 /// what the page's posts are filed under), a new post one (the tree) and an edit form two. A page
 /// of the Pages screens runs what it ran before there were any.
-const PAGES: [(&str, usize); 18] = [
+const PAGES: [(&str, usize); 16] = [
     // The counts and months: one. The page of rows: one. Their authors' names: one. The
     // categories: one. What the rows are filed under: one.
     ("/admin/posts", 7),
@@ -97,13 +97,12 @@ const PAGES: [(&str, usize); 18] = [
     ("/admin/posts/new", 3),
     // The entry: one. Its author's name: one. The categories, and what it is filed under: two.
     ("/admin/posts/{post}/edit", 6),
-    // The categories: one. How many posts each of the page has: one.
+    // The categories, which the form beside the list offers too: one. How many posts each of the
+    // page has: one.
     ("/admin/categories", 4),
     // The tags are counted, and a page of them read: two. Their posts: one.
     ("/admin/tags", 5),
-    ("/admin/categories/new", 3),
     ("/admin/categories/{category}/edit", 4),
-    ("/admin/tags/new", 2),
     ("/admin/tags/{tag}/edit", 3),
     // A page's forms read one page of parents to choose from, the page's own first: one more.
     ("/admin/pages/new", 3),

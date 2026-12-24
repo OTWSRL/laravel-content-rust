@@ -699,9 +699,10 @@ makes it one in the table.
 ## Categories and tags
 
 Posts are filed as in WordPress. **Posts › Categories** and **Posts › Tags** list them, with how many published posts
-each has, and add, change and delete them. A post's form has a box of categories to tick, each under its parent, and
-a box of tags to type, which suggests names from the second letter and offers the most used ones. The list of posts
-shows both, and is narrowed to a category and those under it. Pages have neither.
+each has, and add, change and delete them, the form for a new one at the left of the list. A post's form has a box
+of categories to tick, each under its parent, and a box of tags to type, which suggests names from the second letter
+and offers the most used ones. The list of posts shows both, and is narrowed to a category and those under it. Pages
+have neither.
 
 - **They are Spatie's tags**, of the types `category` and `post_tag`, on entries under the name `content_entry`.
   Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and nowhere else.
@@ -865,8 +866,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | A page's add screen | 3 | one page of parents to choose from |
 | A page's edit screen | 5 | the entry, its author's name, its parent and one page of parents to choose from |
 | A search in the parent picker | as the form it is asked of | the same statement, narrowed by what was typed |
-| Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own |
-| A category's add and edit screens, a tag's | 3, 4; 2, 3 | the categories to choose a parent from; the one that is edited |
+| Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own. The form for a new one, beside the list, takes none more |
+| The form of a category, of a tag | 4, 3 | the one that is edited, and for a category those to choose a parent from |
 | The names the Tags box suggests | 3 | one statement, for twenty names, or for the forty-five most used |
 
 | Change | Queries |

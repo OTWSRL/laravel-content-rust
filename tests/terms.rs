@@ -16,13 +16,15 @@ use spatie_tags::{Tag, Taggable, Tags};
 async fn refusal(app: &Application, session: &TestResponse, screen: &str, pairs: &[(&str, &str)]) -> Value {
     let refused = add(app, session, screen, pairs).await;
 
-    errors(app, &refused, &format!("/admin/{screen}/new")).await
+    errors(app, &refused, &format!("/admin/{screen}")).await
 }
 
 /// The choices of the field `key` on the form at `path`, as they are shown.
 async fn choices(app: &Application, session: &TestResponse, path: &str, key: &str) -> Vec<String> {
     let props = page(app, session, path).await;
-    let fields = props["fields"].as_array().expect("a form has fields").clone();
+    // The form that adds one stands beside the list.
+    let form = props.get("adding").unwrap_or(&props);
+    let fields = form["fields"].as_array().expect("a form has fields").clone();
     let field = fields
         .iter()
         .find(|field| field["key"] == key)
@@ -340,7 +342,7 @@ async fn a_category_is_never_under_itself_and_never_too_deep(app: Application) -
         format!(
             "{}{}",
             answered.text(),
-            errors(&app, &answered, "/admin/categories/new").await
+            errors(&app, &answered, "/admin/categories").await
         )
     };
     let deep = "Categories go 10 levels deep at most. Choose a parent nearer the top.";
@@ -366,7 +368,7 @@ async fn a_category_is_never_under_itself_and_never_too_deep(app: Application) -
     // What the form offers: none of its own, and none it would be too deep under.
     let offered = choices(&app, &eves, &format!("/admin/categories/{}/edit", line[2]), "parent").await;
     assert_eq!(offered, ["Level 1", "...Level 2", "Uncategorized"]);
-    let offered = choices(&app, &eves, "/admin/categories/new", "parent").await;
+    let offered = choices(&app, &eves, "/admin/categories", "parent").await;
     assert_eq!(
         offered.len(),
         11,
@@ -609,7 +611,7 @@ async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Ap
     );
     // Until then no other is put under it: this package keeps what is under what.
     assert_eq!(
-        choices(&app, &eves, "/admin/categories/new", "parent").await,
+        choices(&app, &eves, "/admin/categories", "parent").await,
         Vec::<String>::new()
     );
     // A tag with no name in the application's language goes by the first it has.
@@ -634,7 +636,7 @@ async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Ap
     .assert_redirect_to(&edit);
     assert_eq!(kept(shop.id).await?, Some(("shop".into(), None, String::new())));
     assert_eq!(
-        choices(&app, &eves, "/admin/categories/new", "parent").await,
+        choices(&app, &eves, "/admin/categories", "parent").await,
         ["Store", "Uncategorized"]
     );
     // The names in other languages are Spatie's, and stay.

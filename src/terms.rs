@@ -748,8 +748,8 @@ struct Every {
     foreign: BTreeSet<i64>,
 }
 
-/// Every category, read once for a request: the screen lists them, and the form for a new one
-/// offers them to put it under.
+/// Every category, read once for a request: the screen lists them, and the form beside the list
+/// offers them to put a new one under.
 #[laravel::once]
 async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
     let locale = term::locale();
@@ -920,6 +920,11 @@ impl<U: AdminUser> Resource for Terms<U> {
     }
 
     fn editable(&self) -> bool {
+        true
+    }
+
+    /// WordPress's own two screens have the form at the left of the list.
+    fn adds_beside_list(&self) -> bool {
         true
     }
 
