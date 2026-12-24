@@ -356,6 +356,11 @@ fn reads_utf8mb3() -> Application {
 /// is a body that holds what the Author wrote, and it was written unread. Whoever saves, a body
 /// the save changes is read back, the save undone where the row holds anything else, and the
 /// body the row held put back first.
+///
+/// On MariaDB, which stores a `?` for each byte of the emoji and says nothing. MySQL refuses a
+/// statement with such a text on such a connection, so there the save is the server's error and
+/// nothing is kept; what a refused save puts back is counted on MySQL by
+/// `a_body_the_row_does_not_hold_as_written_is_not_kept`.
 #[laravel::test(app = reads_utf8mb3)]
 async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application) -> laravel::Result<()> {
     if !mysql_or_mariadb() {
@@ -373,55 +378,72 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
         .await
         .assert_redirect_to(&edit);
     assert_eq!(stored(own).await?.unwrap().body, authors);
-    // That the connection does change a text with an emoji: written by a statement nobody
-    // reads back, the row holds something else.
+    // That the connection does not carry a text with an emoji: written by a statement nobody
+    // reads back, the row holds something else on MariaDB; MySQL refuses the statement.
     let reviewed = authors.replace("more here", "more \u{1f600} here");
-    db::table(TABLE)
+    let by_hand = db::table(TABLE)
         .filter(db::col("id").eq(own))
         .update(values! { body: reviewed.clone() })
-        .await?;
-    let held = stored(own).await?.unwrap().body;
-    assert_ne!(held, reviewed, "the connection carried the emoji");
-    db::table(TABLE)
-        .filter(db::col("id").eq(own))
-        .update(values! { body: authors })
-        .await?;
+        .await;
+    let carries = driver() == "mariadb";
+    if carries {
+        by_hand?;
+        assert_ne!(
+            stored(own).await?.unwrap().body,
+            reviewed,
+            "the connection carried the emoji"
+        );
+        db::table(TABLE)
+            .filter(db::col("id").eq(own))
+            .update(values! { body: authors })
+            .await?;
+    } else {
+        assert!(by_hand.is_err(), "MySQL took the statement");
+    }
 
     // The editor's change to it, and then the author's own: refused, and the entry as it was.
     for (session, title) in [(&eves, "Reviewed by Eve"), (&arts, "Art again")] {
         statements.take();
         let answered = save(&app, session, own, title, &reviewed).await;
         let ran = statements.take();
-        answered.assert_redirect_to(&edit);
-        assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
+        if carries {
+            answered.assert_redirect_to(&edit);
+            assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
+            // The body the row held is written back before the transaction is ended: a table
+            // whose engine undoes nothing would keep the new one otherwise.
+            let updates = ran
+                .iter()
+                .filter(|sql| sql.to_lowercase().starts_with("update"))
+                .count();
+            assert_eq!(updates, 2, "{title}: {ran:?}");
+        } else {
+            answered.assert_server_error();
+        }
         let now = stored(own).await?.unwrap();
         assert_eq!(
             (now.title.as_str(), now.body.as_str()),
             ("Art's own", authors),
             "{title}"
         );
-        // The body the row held is written back before the transaction is ended: a table whose
-        // engine undoes nothing would keep the new one otherwise.
-        let updates = ran
-            .iter()
-            .filter(|sql| sql.to_lowercase().starts_with("update"))
-            .count();
-        assert_eq!(updates, 2, "{title}: {ran:?}");
     }
     // An editor's add of such a body is undone too, and its row removed first.
     statements.take();
     let answered = add(&app, &eves, "Eve adds", &reviewed).await;
     let ran = statements.take();
-    answered.assert_redirect_to("/admin/posts/new");
-    assert_eq!(
-        errors(&app, &answered, "/admin/posts/new").await["body"],
-        NOT_AS_WRITTEN
-    );
+    if carries {
+        answered.assert_redirect_to("/admin/posts/new");
+        assert_eq!(
+            errors(&app, &answered, "/admin/posts/new").await["body"],
+            NOT_AS_WRITTEN
+        );
+        assert!(
+            ran.iter().any(|sql| sql.to_lowercase().starts_with("delete from")),
+            "{ran:?}"
+        );
+    } else {
+        answered.assert_server_error();
+    }
     assert!(titled("Eve adds").await?.is_none());
-    assert!(
-        ran.iter().any(|sql| sql.to_lowercase().starts_with("delete from")),
-        "{ran:?}"
-    );
 
     Ok(())
 }
