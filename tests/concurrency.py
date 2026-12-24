@@ -1325,13 +1325,15 @@ def categories_moved_under_each_other(number):
 
 
 def categories_added_with_one_name_at_once(number):
-    """Eight categories of one name added at the same moment: one is made, and the others are told."""
+    """Eight people add a category of one name at the same moment: one is made, and the others are told. Both
+    lead back to the list the form stands beside, so each person's own session says which of the two it was."""
     scenario = "one category added eight times at once"
-    eves = login("editor@example.test")
+    eves = [login("editor@example.test") for _ in range(8)]
     name = f"{RUN} once {number}"
-    answers = at_once(8, lambda _: call(eves, "POST", CATEGORIES, {"values[name]": name}))
-    expect(scenario, "the adds", sum(1 for _, location in answers if location.endswith(CATEGORIES)), 1)
-    expect(scenario, "the messages", sum(1 for _, location in answers if location.endswith("/new")), 7)
+    answers = at_once(8, lambda which: call(eves[which], "POST", CATEGORIES, {"values[name]": name}))
+    expect(scenario, "the answers", [status for status, location in answers if location.endswith(CATEGORIES)], [302] * 8)
+    refused = [page for page in (inertia(eve, CATEGORIES) for eve in eves) if page["errors"]]
+    expect(scenario, "what those who are refused are told of", [sorted(page["errors"]) for page in refused], [["name"]] * 7)
     expect(scenario, "the rows", int(one(
         f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
 
