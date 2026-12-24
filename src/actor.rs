@@ -7,6 +7,7 @@ use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written};
+use tokio::sync::watch;
 
 use crate::entry::Kind;
 use crate::rules::{Deleting, Editing};
@@ -383,12 +384,31 @@ const QUERY_CANCELED: &str = "57014";
 /// task of its own, with the line it leaves in the log, and the handler waits for the task: a
 /// client that hangs up takes the wait away and nothing else. So a change is made and logged,
 /// or not made at all.
+///
+/// An application that is told to stop waits for the requests it is answering, and for
+/// [background work](laravel::task::background), up to its own limit; it doesn't wait for a task
+/// like this one. So while the change runs a piece of background work stands for it: a change
+/// whose client has left is made and logged before the process ends. That piece of work ends
+/// with the change, however it ends, and holds nothing but the process.
 pub(crate) async fn to_the_end<T, F>(change: F) -> laravel::Result<T>
 where
     F: Future<Output = laravel::Result<T>> + Send + 'static,
     T: Send + 'static,
 {
-    match laravel::task::spawn(change).await {
+    let (running, mut ended) = watch::channel(());
+    let change = laravel::task::spawn(async move {
+        // Dropped when the change has ended, has failed or has panicked.
+        let _running = running;
+        change.await
+    });
+    // Refused once the application is stopping. This request is one it is still answering then,
+    // and it waits for that.
+    let _ = laravel::task::background(async move {
+        while ended.changed().await.is_ok() {}
+
+        Ok(())
+    });
+    match change.await {
         Ok(done) => done,
         Err(stopped) => Err(laravel::Error::msg(format!(
             "a change to content stopped before its end: {stopped}"

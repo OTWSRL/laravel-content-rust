@@ -17,8 +17,9 @@ left out, which is how `./test-all.sh` runs it.
 
 It runs against the application `e2e/serve.sh` starts, with the test accounts' password in
 `E2E_PASSWORD`, and exits 1 if any round ends wrong. `./test-all.sh` runs it on PostgreSQL, MySQL
-and MariaDB. With `CONTENT_E2E_LOG` naming the file the application's log is written to, the last
-scenario also looks for the line each change leaves.
+and MariaDB. With `CONTENT_E2E_LOG` naming the file the application's log is written to, the scenario of the
+client that hangs up also looks for the line each change leaves. With `CONTENT_E2E_PID` naming the application's
+process, the run ends by telling it to stop while a change is on its way: it doesn't run any more after that.
 
 Every row it reads or changes is one it made in this run, found by the title or the id it gave it.
 """
@@ -28,6 +29,7 @@ import os
 import queue
 import random
 import shlex
+import signal
 import socket
 import struct
 import subprocess
@@ -47,6 +49,9 @@ PASSWORD = os.environ.get("E2E_PASSWORD", "")
 if not PASSWORD:
     sys.exit("Set E2E_PASSWORD to the password e2e/serve.sh gave the test accounts.")
 LOG = os.environ.get("CONTENT_E2E_LOG")
+# The application's own process: named, it is told to stop at the end of the run, and what is on its way then
+# is looked for.
+SITE = int(os.environ["CONTENT_E2E_PID"]) if os.environ.get("CONTENT_E2E_PID") else None
 # What this run's titles start with, so that it reads and counts only rows of its own.
 RUN = "c" + uuid.uuid4().hex[:8]
 TABLE = "content_entries"
@@ -1119,6 +1124,38 @@ def a_client_that_hangs_up(number):
     return made
 
 
+def runs(process):
+    """Whether the process is still there. One that ended and that its parent has not asked after yet is not."""
+    state = subprocess.run(["ps", "-o", "state=", "-p", str(process)], capture_output=True, text=True, check=False)
+    return state.stdout.strip()[:1] not in ("", "Z")
+
+
+def a_copy_told_to_stop_ends_what_is_on_its_way():
+    """A client sends a save of a page and leaves, and the application is told to stop, as a deployment tells it,
+    while the save waits. Somebody else has moved the page by the time the save gets its row, so the save is run
+    again in a transaction of its own: between the two it holds nothing that a stop would wait for by itself. It is
+    made all the same, with its line, before the process ends."""
+    scenario = "a save on its way when the application is told to stop"
+    ada = login("admin@example.test")
+    above, page = add(ada, f"{RUN} above", screen="pages"), add(ada, f"{RUN} page", screen="pages")
+    title = f"{RUN} saved at the stop"
+    before = lines_for(page)
+    holder = Holder().take(page)
+    hang_up(ada, "PUT", f"/admin/pages/{page}/edit", fields(title), after=0.5)
+    once_one_waits()
+    os.kill(SITE, signal.SIGTERM)
+    time.sleep(0.5)
+    expect(scenario, "whether the process waits for the save", runs(SITE), True)
+    told_at = time.monotonic()
+    holder.let_go(f"update {TABLE} set parent_id = {above} where id = {page}")
+    while runs(SITE) and time.monotonic() - told_at < 30:
+        time.sleep(0.05)
+    expect(scenario, "whether the process has ended once the save was made", runs(SITE), False)
+    expect(scenario, "the page's title", row(page)[0], title)
+    if before is not None:
+        expect(scenario, "the lines the save left", lines_for(page) - before, 1)
+
+
 def binned(session, number):
     """The entry the bulk actions of round `number` are cut on, made when it is first asked for."""
     title = f"{RUN} bin {number}"
@@ -1211,6 +1248,10 @@ cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
 ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
 kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
 ended_in_all = deadlocks() - ended_before
+
+if SITE is not None and ONLY is None:
+    a_copy_told_to_stop_ends_what_is_on_its_way()
+    ran += 1
 
 # The rows this run made are taken away again: nothing else is touched.
 sql(f"delete from {TABLE} where title like '{RUN} %'")

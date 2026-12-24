@@ -300,8 +300,9 @@ while IFS='|' read -r name url sql <&3; do
     fi
     the_site_listens "$name"
     status=0
-    E2E_PASSWORD="$password" CONTENT_E2E_LOG="$log" python3 tests/concurrency.py "http://127.0.0.1:$PORT" "$sql" || status=$?
-    # serve.sh ends by becoming the site, so this stops the site.
+    # serve.sh ends by becoming the site: this is the process the check tells to stop when it has done the rest.
+    E2E_PASSWORD="$password" CONTENT_E2E_LOG="$log" CONTENT_E2E_PID="$site" \
+        python3 tests/concurrency.py "http://127.0.0.1:$PORT" "$sql" || status=$?
     kill "$site" 2>/dev/null || true
     wait "$site" 2>/dev/null || true
     site=

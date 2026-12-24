@@ -857,7 +857,10 @@ child pages, one more line for each page that took some says which deleted pages
 went to and how many they were. They are counted and not named, since a page may have any number of them: each is
 found afterwards under its new parent, with the time of the deletion as its `updated_at`. A change runs to its end and leaves its line whatever becomes of the
 request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
-that is refused leaves no line (`tests/record.rs`).
+that is refused leaves no line (`tests/record.rs`). An application that is told to stop (`SIGTERM`, a deployment's
+way) ends the changes on their way first, whether their clients are still there or not: `tests/concurrency.py` ends its
+run by telling the application to stop under a save whose client has left. It waits as long as the framework's stop
+does (`SERVER_SHUTDOWN_TIMEOUT`, twenty seconds as it comes); a change that still waits for a row then is not made, and has changed nothing.
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
 two leaves the change without its line: the reviewer killed the process eight times under load, and 14 of 7,244
@@ -1001,7 +1004,7 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
 The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, `9201e38` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
+against, `1ee6076` of its `security-fixes` branch. Left as it is: that pin is moved by hand when the admin moves, and the job
 can't run until the secret it reads the admin with exists. The workflow has never run.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
