@@ -471,6 +471,7 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
         }
         let category = shelf.category.to_string();
         let named = format!("Added in round {round}");
+        let on_a_post = format!("Added from a post in round {round}");
         let renamed = format!("Renamed in round {round}");
         let new_tag = format!("New tag {round}");
         let changes = [
@@ -478,6 +479,13 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
                 "add a category",
                 app.post("/admin/categories")
                     .form(form(&[("name", &named), ("parent", &category)])),
+            ),
+            // The box on a post's form sends the same to the same address, and is answered in JSON.
+            (
+                "add a category from a post's form",
+                app.post("/admin/categories")
+                    .header("accept", "application/json")
+                    .form(form(&[("name", &on_a_post), ("parent", &category)])),
             ),
             (
                 "rename a category and move it to the top",
@@ -505,7 +513,11 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
             queries.take();
             let answered = sent.with_cookies_from(&eves).await;
             let ran = queries.take();
-            answered.assert_redirect();
+            assert!(
+                [201, 302, 303].contains(&answered.status().as_u16()),
+                "{what}: {}",
+                answered.text()
+            );
             if std::env::var("CONTENT_SHOW_QUERIES").is_ok() {
                 println!("== {what}: {}\n  {}", ran.len(), ran.join("\n  "));
             }
@@ -515,6 +527,7 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
             now,
             [
                 ("add a category", 12 + read_back),
+                ("add a category from a post's form", 12 + read_back),
                 ("rename a category and move it to the top", 14),
                 // Eleven, and two of Spatie's for each post that had no other.
                 ("delete a category that three posts and a category are under", 17),

@@ -279,7 +279,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `delete_posts` | move their own posts to the Trash, restore and delete them | yes | yes | yes | yes | |
 | `delete_others_posts` | the same for other people's posts that they are shown: all of them with `edit_others_posts`; without it the published ones, and in the Trash the ones that were published | yes | yes | | | |
 | `delete_published_posts` | the same for posts that are published or scheduled | yes | yes | yes | | |
-| `manage_categories` | see the Categories and Tags screens, and add, change and delete there | yes | yes | | | |
+| `manage_categories` | see the Categories and Tags screens, and add, change and delete there; add a category from a post's form | yes | yes | | | |
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
 
 So, as in WordPress:
@@ -306,8 +306,10 @@ its author and its status as they are then:
 - The author of an entry is whoever added it. No form sets it.
 - Filing a post, by ticking categories and by typing tags, is part of editing it and takes nothing more, as in
   WordPress: a contributor makes a new tag by typing it on a draft of their own. `manage_categories` is for the two
-  screens alone. It is asked again inside each change, once the change holds what it is about to change
-  (`only_who_manages_categories_comes_to_the_two_screens`).
+  screens, and for "+ Add Category" on a post's form, which an author's and a contributor's don't have. It is asked
+  again inside each change, once the change holds what it is about to change
+  (`only_who_manages_categories_comes_to_the_two_screens`,
+  `a_category_is_added_from_a_posts_form_by_whoever_manages_categories`).
 
 The same rules decide at every door: what the list shows shut, what the edit screen opens, what a save writes and
 what each bulk action does to each ticked entry. A bulk action in which one ticked entry is not the person's to
@@ -707,8 +709,15 @@ have neither.
 - **They are Spatie's tags**, of the types `category` and `post_tag`, on entries under the name `content_entry`.
   Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and nowhere else.
   What Spatie keeps no place for is in `content_terms`, a row for each, which goes when the tag goes.
+- **"+ Add Category"** under the box of categories opens a name and a list of parents, as in WordPress. The new
+  category is made there and then, as on the Categories screen and by the same rules, and stands ticked in the box.
+  The post is put under it when the post is saved, and nothing else on the form is sent or changed. One name is one
+  category, a comma in it included, where WordPress makes one of each part; and a name that is taken is refused in
+  words, where WordPress adds nothing and says nothing.
 - **The default category.** A post that is saved with no category ticked is put under the default one. It is made
-  when it is first needed, as "Uncategorized"; it can be renamed and moved, and not deleted.
+  when it is first needed, as "Uncategorized"; it can be renamed and moved, and not deleted. Its row has no "Delete",
+  as in WordPress, nor has its own screen, and a bulk action that includes it leaves it and says so
+  (`the_default_category_is_offered_no_delete_on_its_row_nor_on_its_screen`).
 - **Deleting a category deletes no post.** The categories under it go to its parent, and the posts that had no
   other category to the default one (`a_deleted_category_leaves_its_children_to_its_parent_and_its_posts_to_the_default`).
   Deleting a tag takes it off its posts.
@@ -861,7 +870,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | The list of posts, with any view, month or order | 7 | the counts and months, the page of rows, their authors' names, their categories and tags, and the categories for the filter |
 | The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
 | The list of pages, and with a search | 5, 6 | the first three of those, and the count |
-| A post's add screen | 3 | the categories |
+| A post's add screen | 3 | the categories, for the box and for the parents of a new one |
 | A post's edit screen | 6 | the entry, its author's name, its categories and tags, the categories to choose from |
 | A page's add screen | 3 | one page of parents to choose from |
 | A page's edit screen | 5 | the entry, its author's name, its parent and one page of parents to choose from |
@@ -883,7 +892,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
 | Restoring pages, posts | 8, 9 |
 | Deleting posts for good | 11, and one more for each post: Spatie's package takes the tags off one post at a time |
-| Adding, saving, deleting a category | 12 (13 on MySQL), 14, 10; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category |
+| Adding, saving, deleting a category | 12 (13 on MySQL), 14, 10; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category |
 | Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 7; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
@@ -1013,7 +1022,8 @@ holds nothing.
   save that leaves both alone holds none. Every change of the Categories screen holds the default category for itself,
   and with it the rows it changes: so changes of the tree are made one after another, on every copy of the
   application, and none makes a loop or an eleventh level that another couldn't see
-  (`categories_moved_under_each_other`). A change of a tag holds that tag. A category that is deleted while a post is
+  (`categories_moved_under_each_other`). "+ Add Category" on a post's form is one of them: two clicks at once make one
+  category (`a_category_added_from_a_posts_form_eight_times_at_once`). A change of a tag holds that tag. A category that is deleted while a post is
   put under it is deleted first, and the save is refused, or after, and its deletion files the post
   (`a_category_deleted_while_posts_are_put_under_it`).
 - **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and
@@ -1125,7 +1135,7 @@ key would be the author of the old user's entries: delete or reassign those entr
 
 ## Not in this version
 
-Categories and tags of pages; quick edit; adding a category from a post's form; the most used categories; choosing
+Categories and tags of pages; quick edit; the most used categories; choosing
 which category is the default; merging tags; names in more than one language; media and featured images; revisions
 and autosave; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
 a "Mine" view; previews and "View post" links (the package knows no address of the site's); sticky posts; page
@@ -1149,12 +1159,12 @@ tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at 
 containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
 this machine. No variable names another project or port.
 
-Eleven of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Twelve of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
-`a_category_deleted_while_posts_are_put_under_it`, `categories_moved_under_each_other`,
-`one_new_tag_typed_on_many_posts_at_once`, `a_page_deleted_while_its_child_pages_are_changed`,
+`a_category_added_from_a_posts_form_eight_times_at_once`, `a_category_deleted_while_posts_are_put_under_it`,
+`categories_moved_under_each_other`, `one_new_tag_typed_on_many_posts_at_once`, `a_page_deleted_while_its_child_pages_are_changed`,
 `a_parent_that_is_refused_holds_nothing`, `allowed_adds_beside_an_editors_moves`,
 `moves_beside_an_editors_bulk_actions` and `pages_moved_under_each_other`.
 

@@ -751,3 +751,43 @@ async fn a_language_that_is_no_languages_name_stops_the_start() {
         }
     }
 }
+
+#[laravel::test(app = create)]
+async fn a_category_added_from_a_full_posts_form_is_made_and_the_post_says_it_holds_no_more(
+    app: Application,
+) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let news = add_category(&app, &eves, "News", None).await?;
+    let names: Vec<String> = (0..49).map(|number| format!("Tag {number}")).collect();
+    let tags = names.join(",");
+    let news = news.to_string();
+    let post = draft(&app, &eves, "Full", &[("categories", &news), ("tags", &tags)]).await?;
+    let before = carried(post.id).await?;
+    assert_eq!(before.len(), 50);
+
+    // Adding one files nothing: it stands ticked on a form that isn't saved yet.
+    let added = app
+        .post("/admin/categories")
+        .header("accept", "application/json")
+        .with_cookies_from(&eves)
+        .form(form(&[("name", "One more")]))
+        .await;
+    assert_eq!(added.status(), 201, "{}", added.text());
+    assert_eq!(carried(post.id).await?, before);
+    let both = format!("{news},{}", term("category", "One more").await?);
+    assert_eq!(
+        saved(&app, &eves, post.id, &[("categories", &both), ("tags", &tags)]).await,
+        json!({ "categories": "A post takes 50 categories and tags at most, and this would be 51." })
+    );
+    assert_eq!(carried(post.id).await?, before);
+    // With one taken off, the new one is in.
+    let only = term("category", "One more").await?.to_string();
+    assert_eq!(
+        saved(&app, &eves, post.id, &[("categories", &only), ("tags", &tags)]).await,
+        json!({})
+    );
+    assert_eq!(carried(post.id).await?.len(), 50);
+
+    Ok(())
+}

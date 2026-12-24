@@ -73,7 +73,12 @@ impl Asked {
         let many = |categories: usize, tags: usize| categories.max(1) + tags;
         let asked = many(self.categories.len(), self.tags.len());
         if asked > MOST.max(many(was.categories.len(), was.tags.len())) {
-            let field = if self.tags.is_empty() { CATEGORIES } else { TAG_NAMES };
+            // Said at the box that was changed: no tag more than there was, and it is a category.
+            let field = if self.tags.len() > was.tags.len() {
+                TAG_NAMES
+            } else {
+                CATEGORIES
+            };
             return Err(Invalid::field(
                 field,
                 format!("A post takes {MOST} categories and tags at most, and this would be {asked}."),

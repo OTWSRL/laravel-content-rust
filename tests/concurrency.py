@@ -227,10 +227,12 @@ def client():
     return session
 
 
-def call(session, method, path, form=None):
+def call(session, method, path, form=None, accept=None):
     """The status of the answer, and where it sends the browser."""
     data = urllib.parse.urlencode(form, doseq=True).encode() if form is not None else None
     request = urllib.request.Request(BASE + path, data=data, method=method)
+    if accept is not None:
+        request.add_header("Accept", accept)
     request.add_header("Sec-Fetch-Site", "same-origin")
     request.add_header("Origin", BASE)
     try:
@@ -1338,6 +1340,28 @@ def categories_added_with_one_name_at_once(number):
         f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
 
 
+def a_category_added_from_a_posts_form_eight_times_at_once(number):
+    """The box on a post's form sends one category eight times at the same moment, in one person's session, and
+    two people's list forms send it too. One is made, whichever way it came, and each script is told by its status."""
+    scenario = "one category added from a post's form eight times at once"
+    eves = login("editor@example.test")
+    beside = [login("editor@example.test") for _ in range(2)]
+    name = f"{RUN} box {number}"
+    form = {"values[name]": name}
+    # Each answer with who sent it: they come back in the order they were given.
+    answers = at_once(10, lambda which: (which < 8, call(eves, "POST", CATEGORIES, form, "application/json") if which < 8
+                                         else call(beside[which - 8], "POST", CATEGORIES, form)))
+    scripts = [status for script, (status, _) in answers if script]
+    made = [not inertia(person, CATEGORIES)["errors"] for person in beside]
+    expect(scenario, "the forms' answers", [status for script, (status, _) in answers if not script], [302] * 2)
+    expect(scenario, "how many were told that it is made", scripts.count(201) + sum(made), 1)
+    expect(scenario, "what the other scripts were told", [status for status in scripts if status != 201],
+           [422] * (8 - scripts.count(201)))
+    expect(scenario, "the rows", int(one(
+        f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
+    a_tree(scenario)
+
+
 FILERS = 6
 
 
@@ -1600,6 +1624,7 @@ SCENARIOS = [
     one_new_tag_typed_on_many_posts_at_once,
     categories_moved_under_each_other,
     categories_added_with_one_name_at_once,
+    a_category_added_from_a_posts_form_eight_times_at_once,
     a_category_deleted_while_posts_are_put_under_it,
     changes_of_the_tree_beside_each_other,
     the_right_to_categories_lost_while_a_change_waits,

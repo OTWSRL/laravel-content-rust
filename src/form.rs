@@ -23,7 +23,8 @@ use crate::entry::{
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
-use crate::term::{self, Filed, MAX_NAME, MOST, Tree};
+use crate::term::{self, Filed, MAX_NAME, MOST, TermKind, Tree};
+use crate::terms;
 use crate::when::Zone;
 
 const TITLE: &str = "title";
@@ -780,7 +781,13 @@ fn form_fields(
         );
     }
     if kind == Kind::Post {
-        fields.push(Field::checklist(CATEGORIES, "Categories", categories).side("Categories"));
+        // "+ Add Category", for whoever the Categories screen lets add one: it is sent there.
+        fields.push(
+            Field::checklist(CATEGORIES, "Categories", categories)
+                .side("Categories")
+                .adds(TermKind::Category.noun().1, terms::NAME, Some(terms::PARENT))
+                .levels(term::MAX_DEPTH),
+        );
         fields.push(
             Field::tags(TAG_NAMES, "Tags", SUGGESTED, MOST)
                 .max(MAX_NAME)

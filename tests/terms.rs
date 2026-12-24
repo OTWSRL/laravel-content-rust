@@ -785,3 +785,220 @@ async fn what_a_change_holds_is_named_by_its_key_and_held_in_order(app: Applicat
 
     Ok(())
 }
+
+/// Adds a category as the box on a post's form does.
+async fn add_from_a_post(app: &Application, session: &TestResponse, pairs: &[(&str, &str)]) -> TestResponse {
+    app.post("/admin/categories")
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .with_cookies_from(session)
+        .form(form(pairs))
+        .await
+}
+
+/// Whether the Categories box of the form at `path` is told how to add one.
+async fn adds_one(app: &Application, session: &TestResponse, path: &str) -> Option<Value> {
+    let props = page(app, session, path).await;
+    let fields = props["fields"].as_array().expect("a form has fields").clone();
+
+    fields
+        .into_iter()
+        .find(|field| field["key"] == "categories")
+        .expect("the box is there")
+        .get("adds")
+        .cloned()
+}
+
+/// What a script is told of a category that wasn't added: the answer's status, and the sentence at
+/// each field.
+fn told(answer: &TestResponse) -> (u16, Value) {
+    (answer.status().as_u16(), answer.json()["errors"].clone())
+}
+
+#[laravel::test(app = create)]
+async fn a_category_is_added_from_a_posts_form_by_whoever_manages_categories(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let (eves, arts, cys) = (
+        enter(&app, "Eve").await,
+        enter(&app, "Art").await,
+        enter(&app, "Cy").await,
+    );
+    let at = moment("2026-12-01T00:00:00Z");
+    let news = add_category(&app, &eves, "News", None).await?;
+
+    let offered = json!({ "to": "categories", "name": "name", "parent": "parent", "levels": 10, "noun": "Category" });
+    assert_eq!(adds_one(&app, &eves, "/admin/posts/new").await, Some(offered.clone()));
+    // Neither an author nor a contributor manages categories. Their form has no word of it, on a
+    // new post and on their own, and what they send to the address is refused.
+    for (session, account) in [(&arts, &people.author), (&cys, &people.contributor)] {
+        let own = plant(Kind::Post, account, "Their own", Status::Draft, at).await?;
+        for path in ["/admin/posts/new".to_owned(), format!("/admin/posts/{}/edit", own.id)] {
+            assert_eq!(adds_one(&app, session, &path).await, None, "{path}");
+        }
+        add_from_a_post(&app, session, &[("name", "Theirs")])
+            .await
+            .assert_forbidden();
+        assert_eq!(terms_called("category", "Theirs").await?, Vec::<i64>::new());
+        // Eve edits the same post, and is offered it there.
+        let path = format!("/admin/posts/{}/edit", own.id);
+        assert_eq!(adds_one(&app, &eves, &path).await, Some(offered.clone()));
+    }
+
+    let added = add_from_a_post(&app, &eves, &[("name", "Local"), ("parent", &news.to_string())]).await;
+    let local = term("category", "Local").await?;
+    let default = term("category", "Uncategorized").await?;
+    assert_eq!(
+        (added.status().as_u16(), added.json()),
+        (201, json!({ "id": local.to_string() }))
+    );
+    // It is the category the screen's own form would have made: a slug of its name, no description.
+    assert_eq!(
+        kept(local).await?,
+        Some(("local".to_owned(), Some(news), String::new()))
+    );
+    // The next page is told nothing, and offers it, under its parent.
+    let next = page(&app, &eves, "/admin/posts/new").await;
+    assert_eq!(next["admin"]["notice"], Value::Null);
+    let offers = next["fields"].as_array().unwrap().iter();
+    let offers = offers.filter(|field| field["key"] == "categories");
+    let offers: Vec<_> = offers.map(|field| field["options"].clone()).collect();
+    assert_eq!(
+        offers,
+        [json!([
+            [news.to_string(), "News", 0],
+            [local.to_string(), "Local", 1],
+            [default.to_string(), "Uncategorized", 0]
+        ])]
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_category_from_a_posts_form_is_held_to_the_rules_of_its_own_screen(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let news = add_category(&app, &eves, "News", None).await?.to_string();
+    add_category(&app, &eves, "Local", Some(news.parse()?)).await?;
+    let gone = add_category(&app, &eves, "Gone", None).await?;
+    bulk(&app, &eves, "categories", "delete", &[gone]).await;
+    let gone = gone.to_string();
+    let before = db::table("tags").count().await?;
+
+    let one_too_long = "é".repeat(201);
+    for (pairs, field, said) in [
+        (vec![("name", "")], "name", "Name is required."),
+        (vec![("name", " \t ")], "name", "Name is required."),
+        (
+            vec![("name", "NEWS")],
+            "name",
+            "There is a category with that name already.",
+        ),
+        (
+            vec![("name", "local"), ("parent", &*news)],
+            "name",
+            "There is a category with that name under that parent already.",
+        ),
+        (
+            vec![("name", &*one_too_long)],
+            "name",
+            "Name can be at most 200 characters.",
+        ),
+        // The parent was there when the form was opened.
+        (
+            vec![("name", "Orphan"), ("parent", &*gone)],
+            "parent",
+            "Choose one of the options for Parent Category.",
+        ),
+    ] {
+        let refused = add_from_a_post(&app, &eves, &pairs).await;
+        assert_eq!(told(&refused), (422, json!({ field: [said] })), "{pairs:?}");
+    }
+    assert_eq!(db::table("tags").count().await?, before);
+
+    // Its longest name is taken whole, and one with a comma is one name.
+    let longest = "é".repeat(200);
+    for name in [&*longest, "Food, drink"] {
+        let added = add_from_a_post(&app, &eves, &[("name", name)]).await;
+        assert_eq!(added.status(), 201, "{}", added.text());
+        term("category", name).await?;
+    }
+
+    // Ten levels deep and no deeper: a category at the tenth is a parent on neither form.
+    let mut parent = news;
+    for depth in 2..=11 {
+        let name = format!("Level {depth}");
+        let added = add_from_a_post(&app, &eves, &[("name", &name), ("parent", &parent)]).await;
+        if depth <= 10 {
+            assert_eq!(added.status(), 201, "{name}: {}", added.text());
+            parent = added.json()["id"].as_str().expect("an id").to_owned();
+        } else {
+            let said = "Choose one of the options for Parent Category.";
+            assert_eq!(told(&added), (422, json!({ "parent": [said] })));
+        }
+    }
+
+    // A session that ended adds nothing, and the answer is one a script can tell.
+    let ended = app.post("/admin/logout").with_cookies_from(&eves).await;
+    let refused = add_from_a_post(&app, &ended, &[("name", "Later")]).await;
+    assert_eq!(refused.status(), 401);
+    assert_eq!(terms_called("category", "Later").await?, Vec::<i64>::new());
+
+    Ok(())
+}
+
+/// The keys of the actions a row or a screen offers.
+fn keys(actions: &Value) -> Vec<&str> {
+    let actions = actions.as_array().expect("a list of actions");
+
+    actions.iter().filter_map(|action| action["key"].as_str()).collect()
+}
+
+#[laravel::test(app = create)]
+async fn the_default_category_is_offered_no_delete_on_its_row_nor_on_its_screen(
+    app: Application,
+) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    add_category(&app, &eves, "News", None).await?;
+    let news = term("category", "News").await?;
+    add(&app, &eves, "posts", &[("title", "Filed nowhere")]).await;
+    let default = term("category", "Uncategorized").await?;
+    add(&app, &eves, "tags", &[("name", "Rust")]).await;
+    let rust = term("post_tag", "Rust").await?;
+
+    let without = async |path: &str| {
+        let props = page(&app, &eves, path).await;
+        let rows = props["rows"].as_array().expect("a list has rows").clone();
+        let marked = rows.into_iter().filter(|row| row.get("without").is_some());
+
+        marked.map(|row| (row["id"].clone(), row["without"].clone())).collect()
+    };
+    let marked: Vec<(Value, Value)> = without("/admin/categories").await;
+    assert_eq!(marked, [(json!(default.to_string()), json!(["delete"]))]);
+    // It is the one row, however the list is asked for.
+    for path in ["/admin/categories?s=uncat", "/admin/categories?orderby=name&order=desc"] {
+        assert_eq!(without(path).await, marked, "{path}");
+    }
+    assert_eq!(without("/admin/tags").await, Vec::<(Value, Value)>::new());
+
+    for (path, offered) in [
+        (format!("/admin/categories/{default}/edit"), vec![]),
+        (format!("/admin/categories/{news}/edit"), vec!["delete"]),
+        (format!("/admin/tags/{rust}/edit"), vec!["delete"]),
+    ] {
+        let props = page(&app, &eves, &path).await;
+        assert_eq!(keys(&props["actions"]), offered, "{path}");
+    }
+    // Sent all the same, as a page opened before it was the default one can, it is refused.
+    let left = "No categories were deleted. The default category can't be deleted and was left: a post with no other \
+                is put under it.";
+    let sent = bulk(&app, &eves, "categories", "delete", &[default]).await;
+    assert_eq!(
+        notice(&app, &sent, "/admin/categories").await,
+        json!({ "kind": "error", "message": left })
+    );
+    assert!(kept(default).await?.is_some());
+
+    Ok(())
+}

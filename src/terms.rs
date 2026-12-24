@@ -33,9 +33,9 @@ use crate::form::{entry_id, written};
 use crate::slug;
 use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, TAGS, TERMS, TermKind, Tree, called};
 
-const NAME: &str = "name";
+pub(crate) const NAME: &str = "name";
 const SLUG: &str = "slug";
-const PARENT: &str = "parent";
+pub(crate) const PARENT: &str = "parent";
 const DESCRIPTION: &str = "description";
 
 /// The key of "Delete".
@@ -822,6 +822,7 @@ async fn categories_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u6
             name: format!("{}{}", UNDER.repeat(category.depth), category.name),
             id: category.id,
             slug: category.slug,
+            default: category.default,
         })
         .collect();
 
@@ -834,6 +835,8 @@ struct Shown {
     name: String,
     slug: String,
     description: String,
+    /// Whether it is the default category, which is never deleted.
+    default: bool,
 }
 
 /// The rows of the Tags screen, one page of them, by name, and how many there are.
@@ -865,6 +868,7 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
                 name: row.name(&locale),
                 slug: row.slug(&locale),
                 description: row.description.0.unwrap_or_default(),
+                default: false,
             })
             .collect(),
         total,
@@ -949,12 +953,14 @@ impl<U: AdminUser> Resource for Terms<U> {
         let counted = counted(&ids).await?;
         let rows = shown
             .into_iter()
-            .map(|row| {
-                Row::new(row.id)
-                    .cell(NAME, row.name)
-                    .cell(DESCRIPTION, row.description)
-                    .cell(SLUG, row.slug)
-                    .cell("count", counted.get(&row.id).copied().unwrap_or(0))
+            .map(|shown| {
+                let row = Row::new(shown.id)
+                    .cell(NAME, shown.name)
+                    .cell(DESCRIPTION, shown.description)
+                    .cell(SLUG, shown.slug)
+                    .cell("count", counted.get(&shown.id).copied().unwrap_or(0));
+
+                if shown.default { row.without(DELETE) } else { row }
             })
             .collect();
 
@@ -971,6 +977,18 @@ impl<U: AdminUser> Resource for Terms<U> {
             .await?
             .first()
             .map(|whole| values_of(self.kind, whole, &tree)))
+    }
+
+    /// The default category stays, whoever asks: its form says so before anyone does.
+    async fn withholds(&self, _: &Request, id: &str) -> laravel::Result<Vec<String>> {
+        let Some(id) = entry_id(id) else {
+            return Ok(Vec::new());
+        };
+        // What `find` read, and no statement more.
+        let whole = loaded(self.kind, id).await?;
+        let default = whole.first().is_some_and(|whole| whole.default_of.0.is_some());
+
+        Ok(if default { vec![DELETE.to_owned()] } else { Vec::new() })
     }
 
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
