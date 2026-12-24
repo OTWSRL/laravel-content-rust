@@ -130,8 +130,10 @@ database's own, so the odd names it holds, such as `Factory`, pass.
 A body may be 500,000 characters of HTML, and the table holds that many on SQLite, PostgreSQL, MySQL and MariaDB
 whatever the characters are: on MySQL and MariaDB that is the second migration's doing where the database is not
 `utf8mb4` (see "Installing"). Laravel reads a request of up to 2 MB, which is room for half a million plain letters
-and for fewer in a script whose characters take three or four bytes: a larger request is answered `413` by the
-framework before the admin sees it. To take the full length in any script, raise the limit on the admin:
+and for fewer in a script whose characters take three or four bytes (a form sends each of those bytes as three
+characters, so 499,990 emoji are a request of some 6 MB): a larger request is answered `413` by the framework
+before the admin sees it, and a client that is still sending may see the connection close in place of the
+answer. To take the full length in any script, raise the limit on the admin:
 
 ```rust
 use laravel::http::middleware::LimitBody;

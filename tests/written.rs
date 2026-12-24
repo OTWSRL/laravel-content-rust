@@ -541,6 +541,55 @@ async fn the_command_lists_the_entries_whose_body_ends_unfinished(app: Applicati
     Ok(())
 }
 
+/// What the command tells its reader to do works in every hand that may do it: an entry whose
+/// body ends unfinished, opened and saved as it is stored by an administrator, an editor or its
+/// author, is stored without that end and with nothing else of it changed, and the command
+/// lists it no more.
+#[laravel::test(app = create)]
+async fn a_save_of_a_listed_entry_mends_it_for_everyone(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let statements = Statements::listen();
+    // What an editor wrote, cut inside a link; and cut inside a style.
+    let bodies = [
+        (
+            "<p class=\"lead\">One</p><script>window.kept()</script><p><a href=\"/somewhere",
+            "<p class=\"lead\">One</p><script>window.kept()</script><p>",
+        ),
+        ("<p>One</p><style>.lead{color:red}", "<p>One</p>"),
+    ];
+    for name in ["Ada", "Eve", "Art"] {
+        let session = enter(&app, name).await;
+        for (cut, mended) in bodies {
+            let id = with_a_body(&people.author, &format!("{name}'s to mend")).await?;
+            db::table(TABLE)
+                .filter(db::col("id").eq(id))
+                .update(values! { body: cut })
+                .await?;
+            app.command("content:cut-bodies").await.assert_exit_code(1);
+            statements.take();
+            save(&app, &session, id, "Saved as it was", cut)
+                .await
+                .assert_redirect_to(format!("/admin/posts/{id}/edit"));
+            let now = stored(id).await?.unwrap();
+            assert_eq!(
+                (now.title.as_str(), now.body.as_str()),
+                ("Saved as it was", mended),
+                "{name}"
+            );
+            // The mended body is one the save wrote: it is read back like any other.
+            assert_eq!(statements.read_back(), reads_back(), "{name}");
+            app.command("content:cut-bodies").await.assert_exit_code(0);
+            // Saved again, it is whole: nothing is written of it, and nothing read back.
+            statements.take();
+            save(&app, &session, id, "Saved again", mended).await.assert_redirect();
+            assert_eq!(stored(id).await?.unwrap().body, mended);
+            assert_eq!(statements.read_back(), 0, "{name}");
+        }
+    }
+
+    Ok(())
+}
+
 /// Every field the command prints is whatever a row holds: a type and a status written by
 /// another program are quoted as the title is, so that no control character reaches the
 /// terminal and no field makes a line of its own.
