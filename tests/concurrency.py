@@ -594,6 +594,28 @@ def a_writer_deleted_while_their_autosave_waits(number):
     sql(f"delete from model_has_roles where model_id = {gone}")
 
 
+def an_autosave_passes_nobody_who_waits(number):
+    """Somebody waits to change an account whose row is held. An autosave of that person's that comes then stands in
+    line behind the change. Held with others, the row would be the autosave's at once on PostgreSQL, and the next one's
+    after it: whoever waits to hold it alone would wait for as long as somebody types."""
+    scenario = "an autosave beside a change that waits for the account"
+    cys = login("contributor@example.test")
+    entry = add(cys, f"{RUN} in line {number}")
+    first, change = Holder(), Holder()
+    held = first.run(f"select id from accounts where id = {CY} {'lock in share mode' if MARIADB else 'for share'}")
+    assert held == [str(CY)], f"the session did not take the row of {CY}: {held}"
+    changed = change.send(f"update accounts set name = name where id = {CY}")
+    once_one_waits()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        autosave = pool.submit(typed, cys, entry, "Typed")
+        concurrent.futures.wait([autosave], timeout=2)
+        expect(scenario, "whether the autosave went first", autosave.done(), False)
+        first.let_go()
+        change.answer(changed)
+        change.let_go()
+        expect(scenario, "its answer, and what is kept", (autosave.result()[0], autosaves(entry)), (200, [f"{CY}|Typed"]))
+
+
 def what_somebody_types_keeps_nobody_waiting(number):
     """Sixteen windows of one person send what is typed into one entry as fast as they are answered. An editor's saves
     of the entry, and changes of the person's account, come through beside them. (While an autosave held both with
@@ -604,7 +626,9 @@ def what_somebody_types_keeps_nobody_waiting(number):
     eves = login("editor@example.test")
     entry = add(cys[0], f"{RUN} busy {number}")
     body = "<p>" + "Words and more words. " * 9000 + "</p>"
-    ends, kept, slowest = time.monotonic() + 4, [], {"save": 0.0, "account": 0.0}
+    # Whoever is passed over waits until the typing ends: it goes on for twice as long as anybody may wait.
+    most = 3
+    ends, kept, slowest = time.monotonic() + 2 * most, [], {"save": 0.0, "account": 0.0}
 
     def types(session):
         turn = 0
@@ -631,7 +655,7 @@ def what_somebody_types_keeps_nobody_waiting(number):
         thread.join()
     expect(scenario, "the autosaves' answers", set(kept), {200})
     for what, took in slowest.items():
-        if took > 4:
+        if took > most:
             wrong.append(f"{scenario}: the {what} took {took:.1f}s beside {len(kept)} autosaves")
 
 
@@ -2081,6 +2105,7 @@ SCENARIOS = [
     an_autosave_beside_a_change_of_its_entry,
     standing_lost_while_an_autosave_waits,
     a_writer_deleted_while_their_autosave_waits,
+    an_autosave_passes_nobody_who_waits,
     what_somebody_types_keeps_nobody_waiting,
     saves_of_one_entry_at_once_leave_every_version,
     two_windows_and_a_save_at_once,
