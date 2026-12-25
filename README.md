@@ -747,8 +747,8 @@ have neither.
   for the tag in ASCII with the same slug, as in WordPress: `C++` for `C`, until somebody adds `C++` on the Tags screen,
   and from then on each is its own. In any other script a name nobody has is a new tag: `北京` and `背景` make one
   slug, and are two words, the second at `bei-jing-2` (`a_name_in_any_script_is_its_own_tag`). A tag's name has no
-  comma in it, since commas are what separates tags where they are typed. One that something else gave a comma is left as it is:
-  a post's form doesn't show it, and a save leaves it on the post.
+  comma in it, since commas are what separates tags where they are typed. One that something else gave a comma is left
+  as it is: a post's form doesn't show it, and a save leaves it on the post.
 - **Limits:** 50 categories and tags together on a post, 200 characters of a name and of a slug, 5,000 of a
   description, ten levels of categories. Each is refused in words at its field, with everything that was typed kept.
 - **What an application's own code files** follows Spatie's API on the entry (`post.taggable()`, `HasTags`). Give the
@@ -759,8 +759,8 @@ have neither.
   package writes for it is written after that change, never inside it, and can't make it fail. A tag that a query
   writes into Spatie's table has no row: the Tags screen and a post that carries it show it, the box doesn't suggest
   it, and its name typed on a post makes another. Saved on its screen it has its row and its address. An entry
-  deleted through its model (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a query's `delete()`, leaves
-  Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
+  deleted through its model (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a
+  query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
 
 Left as it is:
 
@@ -1126,8 +1126,8 @@ holds nothing.
   (`categories_moved_under_each_other`). "+ Add Category" on a post's form is one of them: two clicks at once make one
   category (`a_category_added_from_a_posts_form_eight_times_at_once`). No post waits for that row, and a deletion
   holds the default category only when it puts posts under it, and then with others who file posts
-  (`a_post_is_saved_while_a_category_is_deleted_slowly`). A change of a tag holds that tag. A category that is deleted while a post is
-  put under it is deleted first, and the save is refused, or after, and its deletion files the post
+  (`a_post_is_saved_while_a_category_is_deleted_slowly`). A change of a tag holds that tag. A category that is deleted
+  while a post is put under it is deleted first, and the save is refused, or after, and its deletion files the post
   (`a_category_deleted_while_posts_are_put_under_it`).
 - **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and
   finds it (`one_new_tag_typed_on_many_posts_at_once`: twelve posts at once with the same three new tags).
