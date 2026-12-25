@@ -30,7 +30,7 @@ impl Zone {
         Self::named(&config.section::<ContentConfig>().timezone).unwrap_or(Self(TimeZone::UTC))
     }
 
-    fn local(&self, at: Timestamp) -> ZonedDateTime {
+    pub(crate) fn local(&self, at: Timestamp) -> ZonedDateTime {
         at.to_zoned_datetime(self.0.clone())
     }
 

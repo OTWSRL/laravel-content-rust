@@ -286,7 +286,7 @@ async fn every_round(filed: &mut usize, rests: bool) -> laravel::Result<()> {
 
 /// Rests for as long as the work since `began` took, where it `rests` at all, and says when the next
 /// begins.
-async fn rested(began: Instant, rests: bool) -> laravel::Result<Instant> {
+pub(crate) async fn rested(began: Instant, rests: bool) -> laravel::Result<Instant> {
     if rests {
         laravel::task::sleep(i64::try_from(began.elapsed().as_millis())?.milliseconds()).await;
         // Refused, as every new work is, once it is stopping.

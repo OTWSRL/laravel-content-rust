@@ -21,6 +21,8 @@ mod cut;
 mod entry;
 mod filing;
 mod form;
+mod history;
+mod prune;
 mod reading;
 mod rules;
 mod screen;
@@ -98,13 +100,16 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
+        app.commands().add::<prune::PruneRevisions>();
         app.instance(unfiled::Rounds::default());
+        app.instance(prune::Waiting::default());
         // An application that deletes an entry through the model takes its tags with it. The
         // admin's own deletion takes them itself.
         spatie_tags::listen::<Entry>(app.events());
         app.events()
             .listen_at_dispatch(filing::tag_made)
-            .listen_at_dispatch(filing::tag_changed);
+            .listen_at_dispatch(filing::tag_changed)
+            .listen_at_dispatch(history::goes_with::<U>);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -121,6 +126,14 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             return Err(laravel::Error::msg(format!(
                 "CONTENT_LOCALE is `{locale}`, which can't be the language of a name. Name one in letters, digits, `-` \
                  and `_`, such as `it` or `pt-BR`, or leave it unset for `en`."
+            )));
+        }
+
+        let revisions = &app.config().section::<ContentConfig>().revisions;
+        if prune::Limit::named(revisions).is_none() {
+            return Err(laravel::Error::msg(format!(
+                "CONTENT_REVISIONS is `{revisions}`, which doesn't say how many earlier versions of a post or a page \
+                 are kept. Write a number such as `10`, `none` or `all`, or leave it unset for 25."
             )));
         }
 

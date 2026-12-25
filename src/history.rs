@@ -1,0 +1,475 @@
+//! What an entry said before, and what somebody typed into its form and hasn't saved.
+//!
+//! A save that changes the title, the text or the excerpt first copies what the entry held into
+//! `content_revisions` ([`keep_what_was`]). What is typed is kept once a minute in `content_autosaves`, one row for
+//! each person and entry ([`autosave`]), and nothing of the entry changes by it.
+//!
+//! Everything here is asked for by an entry's key, and answers for the person asking as the entry's form does
+//! ([`form::opened`]): whoever may not edit the entry now is shown nothing of what it said.
+
+use std::collections::BTreeSet;
+
+use laravel::db::{self, Builder, Condition, Driver, Transaction, col};
+use laravel::event::Event;
+use laravel::model::Deleted;
+use laravel::prelude::Request;
+use laravel::time::Timestamp;
+use otwdesign_admin::{AdminUser, Autosaved, Invalid, KeptBeside, Values, Version, Versions, Which, stored_as_written};
+use sha2::{Digest, Sha256};
+
+use crate::actor::{self, Actor, Door, Entered};
+use crate::entry::{Kind, Loose, TABLE, driver};
+use crate::form::{self, BODY, BODY_LABEL, EXCERPT, Stored, TITLE, entry_id, value};
+use crate::prune::Limit;
+use crate::when::Zone;
+
+/// The table of earlier versions.
+pub(crate) const REVISIONS: &str = "content_revisions";
+/// The table of forms that were kept and not saved.
+pub(crate) const AUTOSAVES: &str = "content_autosaves";
+
+/// How far the revisions of an entry are counted, for one of which every version is kept.
+const COUNTED: u64 = 10_000;
+
+/// The three texts of an entry that have a history, in short: the first eight bytes of their SHA-256. Each goes in
+/// behind its length, so that no text is taken for another that is divided elsewhere.
+pub(crate) fn mark_of(title: &str, body: &str, excerpt: &str) -> i64 {
+    let mut hash = Sha256::new();
+    for text in [title, body, excerpt] {
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text);
+    }
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash.finalize()[..8]);
+
+    i64::from_be_bytes(first)
+}
+
+/// Who wrote the words an entry has, and when, and the columns of its row that say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// Nothing where it isn't known.
+    pub(crate) by: Option<i64>,
+    pub(crate) at: Option<Timestamp>,
+    pub(crate) mark: i64,
+    columns: (Option<&'static str>, &'static str),
+}
+
+impl Written {
+    /// What the row `entry` says of its words.
+    ///
+    /// A save notes who wrote them, with their mark. Where there is no note the entry has never been saved through
+    /// its form since there are any: while nothing else has changed it either, its words are the ones its author
+    /// added it with. Where the mark isn't theirs, something other than a form has written them since, and what is
+    /// known is when the row was last changed.
+    pub(crate) fn of(entry: &Stored) -> Self {
+        let mark = mark_of(&entry.title.0, &entry.body.0, &entry.excerpt.0);
+        let untouched = entry.created_at.0.is_some() && entry.created_at.0 == entry.updated_at.0;
+        let (by, at, columns) = match entry.written_mark.0 {
+            Some(noted) if noted == mark => (
+                entry.written_by.0,
+                entry.written_at.0,
+                (Some("written_by"), "written_at"),
+            ),
+            None if untouched => (
+                Some(entry.author_id.0),
+                entry.created_at.0,
+                (Some("author_id"), "created_at"),
+            ),
+            _ => (None, entry.updated_at.0, (None, "updated_at")),
+        };
+
+        Self { by, at, mark, columns }
+    }
+
+    /// The words `actor` writes now.
+    pub(crate) fn now(actor: i64, now: Timestamp, (title, body, excerpt): (&str, &str, &str)) -> Self {
+        Self {
+            by: Some(actor),
+            at: Some(now),
+            mark: mark_of(title, body, excerpt),
+            columns: (None, "updated_at"),
+        }
+    }
+}
+
+/// Copies the words the entry `id` has now, which are `was`, into its history. For a save that is about to change
+/// them, inside its transaction and with the entry's row held: one statement, in which the texts don't leave the
+/// database.
+pub(crate) async fn keep_what_was(id: i64, was: &Written) -> laravel::Result<()> {
+    let whole = match driver() {
+        Some(Driver::MySql | Driver::MariaDb) => "signed",
+        _ => "bigint",
+    };
+    let (by, at) = was.columns;
+    let by = match (by, whole) {
+        (Some(by), _) => db::Selection::from(by),
+        (None, "signed") => db::raw!("cast(null as signed)").alias("written_by"),
+        (None, _) => db::raw!("cast(null as bigint)").alias("written_by"),
+    };
+    let mark = was.mark;
+    let mark = if whole == "signed" {
+        db::raw!("cast({mark} as signed)")
+    } else {
+        db::raw!("cast({mark} as bigint)")
+    };
+    let held = db::table(TABLE)
+        .filter(col("id").eq(id))
+        .select(["id", "title", "body", "excerpt"])
+        .add_select([by, at.into(), mark.alias("written_mark")]);
+    db::table(REVISIONS)
+        .insert_using(
+            [
+                "entry_id",
+                "title",
+                "body",
+                "excerpt",
+                "written_by",
+                "written_at",
+                "written_mark",
+            ],
+            held,
+        )
+        .await?;
+
+    Ok(())
+}
+
+/// The key of the autosave that `user` has of the entry `id`.
+fn key_of(id: i64, user: i64) -> String {
+    format!("{id}-{user}")
+}
+
+/// The autosave that `user` has of the entry `id`.
+fn own(id: i64, user: i64) -> Condition {
+    col("id").eq(key_of(id, user))
+}
+
+#[derive(db::FromRow)]
+struct Beside {
+    revisions: i64,
+    mark: Option<String>,
+    saved_at: Loose<Option<Timestamp>>,
+}
+
+/// What there is beside the entry `id` for its form: one statement.
+pub(crate) async fn kept(kind: Kind, request: &Request, id: &str) -> laravel::Result<KeptBeside> {
+    let Some(entry) = form::opened(kind, request, id).await? else {
+        return Ok(KeptBeside::default());
+    };
+    let (id, own) = (entry.id, key_of(entry.id, Actor::of(request)?.id));
+    // What is beyond the setting is deleted a moment after a save, and is counted by nobody until then.
+    let most = i64::try_from(Limit::of_application().most().unwrap_or(COUNTED).min(COUNTED))?;
+    let beside: Option<Beside> = db::table(db::raw!(
+        "(select count(*) as revisions from (\
+             select id from content_revisions where entry_id = {id} limit {most}\
+         ) counted) beside \
+         left join content_autosaves on content_autosaves.id = {own}"
+    ))
+    .select(["revisions", "mark", "saved_at"])
+    .first()
+    .await?;
+    let Some(beside) = beside else {
+        return Ok(KeptBeside::default());
+    };
+    let newer = beside.mark.filter(|_| {
+        beside
+            .saved_at
+            .0
+            .is_some_and(|saved| Some(saved) > Written::of(&entry).at)
+    });
+
+    Ok(KeptBeside::revisions(u64::try_from(beside.revisions)?).with_autosave(newer))
+}
+
+/// An earlier version as the list of them is read: without its words.
+#[derive(db::FromRow)]
+struct Listed {
+    id: i64,
+    entry_id: i64,
+    written_by: Loose<Option<i64>>,
+    written_at: Loose<Option<Timestamp>>,
+}
+
+/// An autosave without its words.
+#[derive(db::FromRow)]
+struct Kept {
+    entry_id: i64,
+    user_id: i64,
+    saved_at: Loose<Option<Timestamp>>,
+    mark: String,
+}
+
+fn dated(version: Version, at: Option<Timestamp>) -> Version {
+    match at {
+        Some(at) => version.at(Zone::of_application().local(at)),
+        None => version,
+    }
+}
+
+impl Listed {
+    fn version(&self) -> Version {
+        dated(Version::revision(self.id, self.entry_id), self.written_at.0)
+    }
+}
+
+impl Kept {
+    fn version(&self) -> Version {
+        dated(
+            Version::autosave(self.entry_id, self.user_id, &self.mark),
+            self.saved_at.0,
+        )
+    }
+}
+
+/// The versions of the entry `id`, the newest first and without their words: three statements.
+pub(crate) async fn versions<U: AdminUser>(
+    kind: Kind,
+    request: &Request,
+    id: &str,
+    older_than: Option<&str>,
+    limit: usize,
+) -> laravel::Result<Versions> {
+    let Some(entry) = form::opened(kind, request, id).await? else {
+        laravel::abort!(404);
+    };
+    let me = Actor::of(request)?.id;
+    let earlier = db::table(REVISIONS).filter(col("entry_id").eq(entry.id));
+    let limit = u64::try_from(limit)?;
+    let earlier: Vec<Listed> = match older_than.map(entry_id) {
+        // No version has such an id.
+        Some(None) => Vec::new(),
+        Some(Some(older)) => listed(earlier.filter(col("id").lt(older)), limit).await?,
+        None => match Limit::of_application().most() {
+            Some(0) => Vec::new(),
+            most => listed(earlier, most.unwrap_or(limit).min(limit)).await?,
+        },
+    };
+    let autosave: Option<Kept> = db::table(AUTOSAVES)
+        .filter(own(entry.id, me))
+        .select(["entry_id", "user_id", "saved_at", "mark"])
+        .first()
+        .await?;
+    let now = Written::of(&entry);
+    let mut people: BTreeSet<i64> = earlier.iter().filter_map(|version| version.written_by.0).collect();
+    people.extend(now.by);
+    people.extend(autosave.as_ref().map(|kept| kept.user_id));
+    let names = actor::names::<U>(&people.into_iter().collect::<Vec<_>>()).await?;
+    let name = |by: Option<i64>| by.and_then(|by| names.get(&by).cloned());
+    let at = now.at.unwrap_or_default();
+
+    Ok(Versions::current(name(now.by), Zone::of_application().local(at))
+        .autosave(autosave.map(|kept| kept.version().by(name(Some(kept.user_id)))))
+        .earlier(
+            earlier
+                .iter()
+                .map(|version| version.version().by(name(version.written_by.0)))
+                .collect(),
+        ))
+}
+
+async fn listed(revisions: Builder, limit: u64) -> laravel::Result<Vec<Listed>> {
+    revisions
+        .select(["id", "entry_id", "written_by", "written_at"])
+        .order_by(col("id").desc())
+        .limit(limit)
+        .get()
+        .await
+}
+
+/// An earlier version with its words.
+#[derive(db::FromRow)]
+struct Earlier {
+    id: i64,
+    entry_id: i64,
+    written_at: Loose<Option<Timestamp>>,
+    written_mark: Loose<Option<i64>>,
+    title: Loose<String>,
+    body: Loose<String>,
+    excerpt: Loose<String>,
+}
+
+/// An autosave with its words.
+#[derive(db::FromRow)]
+struct Typed {
+    entry_id: i64,
+    user_id: i64,
+    saved_at: Loose<Option<Timestamp>>,
+    mark: String,
+    title: Loose<String>,
+    body: Loose<String>,
+    excerpt: Loose<String>,
+}
+
+fn values_of(title: Loose<String>, body: Loose<String>, excerpt: Loose<String>) -> Values {
+    Values::from([
+        (TITLE.to_owned(), title.0),
+        (BODY.to_owned(), body.0),
+        (EXCERPT.to_owned(), excerpt.0),
+    ])
+}
+
+/// One version of the entry `id` with its words: one statement.
+pub(crate) async fn version(
+    kind: Kind,
+    request: &Request,
+    id: &str,
+    which: Which<'_>,
+) -> laravel::Result<Option<Version>> {
+    let Some(entry) = form::opened(kind, request, id).await? else {
+        return Ok(None);
+    };
+    let revision = match which {
+        Which::Autosave => {
+            let typed: Option<Typed> = db::table(AUTOSAVES)
+                .filter(own(entry.id, Actor::of(request)?.id))
+                .select(["entry_id", "user_id", "saved_at", "mark", "title", "body", "excerpt"])
+                .first()
+                .await?;
+
+            return Ok(typed.map(|typed| {
+                let version = Version::autosave(typed.entry_id, typed.user_id, typed.mark);
+
+                dated(version, typed.saved_at.0).values(values_of(typed.title, typed.body, typed.excerpt))
+            }));
+        }
+        Which::Revision(asked) => entry_id(asked),
+    };
+    let Some(revision) = revision else {
+        return Ok(None);
+    };
+    // This version, of this entry, in one condition: its key alone names a version of any entry there is.
+    let found: Option<Earlier> = db::table(REVISIONS)
+        .filter(col("id").eq(revision) & col("entry_id").eq(entry.id))
+        .select([
+            "id",
+            "entry_id",
+            "written_at",
+            "written_mark",
+            "title",
+            "body",
+            "excerpt",
+        ])
+        .first()
+        .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    // These are the words the entry had, or nobody is shown them and nobody restores them. A table whose columns
+    // somebody changed can hold less than was copied into it, and a text that is cut inside a tag leaves it open.
+    if found.written_mark.0 != Some(mark_of(&found.title.0, &found.body.0, &found.excerpt.0)) {
+        return Err(laravel::Error::msg(format!(
+            "the words of the row {revision} of {REVISIONS} are not the ones that were kept there"
+        )));
+    }
+    let version = dated(Version::revision(found.id, found.entry_id), found.written_at.0);
+
+    Ok(Some(version.values(values_of(found.title, found.body, found.excerpt))))
+}
+
+/// Keeps what somebody typed into the form of the entry `id` beside it, for them, or what they typed into the form
+/// that adds one as a draft.
+pub(crate) async fn autosave<U: AdminUser>(
+    kind: Kind,
+    request: &Request,
+    id: Option<&str>,
+    values: &Values,
+) -> laravel::Result<Option<Result<Autosaved, Invalid>>> {
+    let Some(id) = id else {
+        let added = form::start::<U>(kind, request, values).await?;
+        return Ok(Some(added.map(Autosaved::added)));
+    };
+    // Asked before anything is held, as a save asks it: whoever may not edit the entry holds nothing of it.
+    let Some(entry) = form::opened(kind, request, id).await? else {
+        return Ok(None);
+    };
+    let entered = actor::entered::<U>(request, Some(BODY)).await?;
+    let (id, values) = (entry.id, values.clone());
+    let kept = actor::to_the_end(async move {
+        form::or_not_now(actor::change(async |tx| Box::pin(keep::<U>(tx, kind, id, &entered, &values)).await).await)
+    })
+    .await?;
+
+    Ok(kept.transpose())
+}
+
+/// Keeps `values` beside the entry `id`, inside a transaction. `None` when the entry is gone, or has no form for this
+/// person any more.
+///
+/// It holds the entry's row with whoever else keeps something beside it, and so waits for a save of it and for
+/// nobody's autosave: what the entry says is asked behind that. Then it holds the person's own row, until the
+/// autosave is there: a person who is being deleted takes with them what is there by then ([`goes_with`]), and
+/// nothing is added after it. The entry's row is written by nothing here.
+async fn keep<U: AdminUser>(
+    tx: &mut Transaction<'_>,
+    kind: Kind,
+    id: i64,
+    entered: &Entered,
+    values: &Values,
+) -> laravel::Result<Result<Option<Autosaved>, Invalid>> {
+    let entry: Option<Stored> = form::stored(kind, id).shared_lock().first().await?;
+    let Some(entry) = entry else {
+        return Ok(Ok(None));
+    };
+    let actor = actor::now::<U>(entered, kind, Door::Autosave).await?;
+    let editing = actor.editing(kind).await?;
+    let now = laravel::now().timestamp();
+    if !form::open_to(&editing, &entry.standing(), now)? {
+        return Ok(Ok(None));
+    }
+    let (title, body, excerpt) = (value(values, TITLE), value(values, BODY), value(values, EXCERPT));
+    if !entered.body_stands(&actor, body, Some(&entry.body.0)).await? {
+        return Ok(Err(Invalid::stale()));
+    }
+    if (title, body, excerpt) == (&entry.title.0, &entry.body.0, &entry.excerpt.0) {
+        db::table(AUTOSAVES).filter(own(id, actor.id)).delete().await?;
+        return Ok(Ok(Some(Autosaved::same())));
+    }
+    let (key, mark) = (key_of(id, actor.id), laravel::str::random(16));
+    db::table(AUTOSAVES)
+        .upsert(
+            db::values! {
+                id: key.as_str(),
+                entry_id: id,
+                user_id: actor.id,
+                title: title,
+                body: body,
+                excerpt: excerpt,
+                saved_at: now,
+                mark: mark.as_str(),
+            },
+            ["id"],
+            ["title", "body", "excerpt", "saved_at", "mark"],
+        )
+        .await?;
+    // Read back where it was written, as a save's is: see `Entered::body_is_as_written`. The error ends the
+    // transaction, and what was kept before is there again; a table that undoes nothing keeps nothing.
+    if !stored_as_written(tx, AUTOSAVES, "body", "id", key.as_str(), body).await? {
+        db::table(AUTOSAVES).filter(own(id, actor.id)).delete().await?;
+        return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
+    }
+
+    Ok(Ok(Some(Autosaved::beside(mark))))
+}
+
+/// Lets go of the autosave this person has of the entry `id`, when it is the one with this `mark`.
+pub(crate) async fn forget(request: &Request, id: &str, mark: &str) -> laravel::Result<()> {
+    if let Some(id) = entry_id(id) {
+        db::table(AUTOSAVES)
+            .filter(own(id, Actor::of(request)?.id) & col("mark").eq(mark))
+            .delete()
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// A user who is deleted leaves none of what they typed and didn't save. It runs inside the transaction that deletes
+/// them. What they saved stays, and so does their key on it.
+pub(crate) async fn goes_with<U: AdminUser>(event: Event<Deleted<U>>) -> laravel::Result<()> {
+    if let Some(user) = actor::spelled(&event.model.auth_id().to_string()) {
+        db::table(AUTOSAVES).filter(col("user_id").eq(user)).delete().await?;
+    }
+
+    Ok(())
+}

@@ -8,8 +8,8 @@ use laravel::db::{self, Condition};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
-    Action, AdminUser, BulkAction, Column, Field, Filter, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
-    View,
+    Action, AdminUser, AnyHistory, Autosaved, BulkAction, Column, Field, Filter, History, Invalid, KeptBeside,
+    ListQuery, Listing, Notice, Resource, Row, Values, Version, Versions, View, Which,
 };
 
 use crate::actor::{self, Actor};
@@ -21,7 +21,7 @@ use crate::rules::{Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
-use crate::{bulk, form};
+use crate::{bulk, form, history};
 
 /// The key of the "All dates" filter.
 const MONTH: &str = "month";
@@ -420,7 +420,7 @@ impl<U: AdminUser> Resource for Entries<U> {
             .map(|(standing, listed)| {
                 let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
                 let mut row = Row::new(listed.id)
-                    .cell("title", &listed.title.0)
+                    .cell("title", form::called(&listed.title.0))
                     .cell("author", author)
                     .cell("date", listed.date(&standing, now, &zone));
                 if self.kind == Kind::Post {
@@ -480,6 +480,52 @@ impl<U: AdminUser> Resource for Entries<U> {
         values: &Values,
     ) -> laravel::Result<Option<Result<(), Invalid>>> {
         form::update::<U>(self.kind, request, id, values).await
+    }
+
+    fn history(&self) -> Option<&dyn AnyHistory> {
+        Some(self)
+    }
+}
+
+/// The title, the text and the excerpt of an entry have a history: see `history`.
+impl<U: AdminUser> History for Entries<U> {
+    fn texts(&self) -> Vec<&str> {
+        vec![form::TITLE, form::BODY, form::EXCERPT]
+    }
+
+    fn autosaves(&self) -> bool {
+        true
+    }
+
+    async fn kept(&self, request: &Request, id: &str) -> laravel::Result<KeptBeside> {
+        history::kept(self.kind, request, id).await
+    }
+
+    async fn versions(
+        &self,
+        request: &Request,
+        id: &str,
+        older_than: Option<&str>,
+        limit: usize,
+    ) -> laravel::Result<Versions> {
+        history::versions::<U>(self.kind, request, id, older_than, limit).await
+    }
+
+    async fn version(&self, request: &Request, id: &str, which: Which<'_>) -> laravel::Result<Option<Version>> {
+        history::version(self.kind, request, id, which).await
+    }
+
+    async fn autosave(
+        &self,
+        request: &Request,
+        id: Option<&str>,
+        values: &Values,
+    ) -> laravel::Result<Option<Result<Autosaved, Invalid>>> {
+        history::autosave::<U>(self.kind, request, id, values).await
+    }
+
+    async fn forget_autosave(&self, request: &Request, id: &str, mark: &str) -> laravel::Result<()> {
+        history::forget(request, id, mark).await
     }
 }
 

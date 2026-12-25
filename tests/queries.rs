@@ -34,13 +34,15 @@ impl Queries {
     /// The statements that read or write rows. Opening and closing a transaction is not
     /// counted: each database does it in its own words, and a test's own transaction turns the
     /// application's into savepoints. Neither is the one by which a change asks a server which
-    /// connection it has: [`changes`](Self::changes) has those.
+    /// connection it has: [`changes`](Self::changes) has those. And neither is what deletes the
+    /// versions beyond the setting, which nobody waits for: it comes after the answer.
     fn take(&self) -> Vec<String> {
         self.all()
             .into_iter()
             .filter(|sql| {
                 let sql = sql.trim_start().to_lowercase();
                 !asks_for_its_connection(&sql)
+                    && !comes_after_the_answer(&sql)
                     && ["select", "insert", "update", "delete"]
                         .iter()
                         .any(|verb| sql.starts_with(verb))
@@ -66,6 +68,17 @@ impl Queries {
 
 fn asks_for_its_connection(sql: &str) -> bool {
     sql.contains("pg_backend_pid()") || sql.contains("connection_id()")
+}
+
+/// What `prune` runs: which versions an entry has beyond the setting, their deletion, and the look at every entry
+/// there is, once for a process.
+fn comes_after_the_answer(sql: &str) -> bool {
+    let sql = sql.replace(['`', '"'], "");
+
+    sql.contains("revisions_kept")
+        || sql.starts_with("delete from content_revisions")
+        || sql.starts_with("select id from content_revisions where entry_id")
+        || sql.starts_with("select entry_id, count(*)")
 }
 
 /// A category with one under it, and two tags, as the screens make them.
@@ -117,8 +130,9 @@ const PAGES: [(&str, usize); 16] = [
     ("/admin/pages", 5),
     // The categories to choose from: one.
     ("/admin/posts/new", 3),
-    // The entry: one. Its author's name: one. The categories, and what it is filed under: two.
-    ("/admin/posts/{post}/edit", 6),
+    // The entry: one. Its author's name: one. The categories, and what it is filed under: two. How many
+    // versions it has, and the person's own autosave: one for both.
+    ("/admin/posts/{post}/edit", 7),
     // The categories, which the form beside the list offers too: one. How many posts each of the
     // page has: one.
     ("/admin/categories", 4),
@@ -128,7 +142,7 @@ const PAGES: [(&str, usize); 16] = [
     ("/admin/tags/{tag}/edit", 3),
     // A page's forms read one page of parents to choose from, the page's own first: one more.
     ("/admin/pages/new", 3),
-    ("/admin/pages/{page}/edit", 5),
+    ("/admin/pages/{page}/edit", 6),
     ("/admin/posts?paged=2", 7),
 ];
 
@@ -485,16 +499,13 @@ async fn a_featured_image_costs_one_question_to_the_library() -> laravel::Result
         let post = plant(Kind::Post, &people.editor, "A post", Status::Draft, at).await?;
         let a_page = plant(Kind::Page, &people.editor, "A page", Status::Draft, at).await?;
         let queries = Queries::listen();
-        // A post under no category is put under the default one by its first save.
-        let first = save(
-            &app,
-            &eves,
-            "posts",
-            post.id,
-            &[("title", "A post"), ("status", "draft")],
-        )
-        .await;
-        first.assert_redirect();
+        // A post under no category is put under the default one by its first save, and what either says is changed
+        // by it: the ones below change no text.
+        for (screen, id, title) in [("posts", post.id, "A post"), ("pages", a_page.id, "A page")] {
+            save(&app, &eves, screen, id, &[("title", title), ("status", "draft")])
+                .await
+                .assert_redirect();
+        }
         let read_back = usize::from(driver() == "mysql");
         for (picture, asked) in [("", 0), (HILLS, 1)] {
             let held: Option<i64> = picture.parse().ok();
@@ -506,8 +517,8 @@ async fn a_featured_image_costs_one_question_to_the_library() -> laravel::Result
                 ("/admin/pages".to_owned(), 5, 0),
                 ("/admin/posts/new".to_owned(), 3, 0),
                 ("/admin/pages/new".to_owned(), 3, 0),
-                (format!("/admin/posts/{}/edit", post.id), 6, asked),
-                (format!("/admin/pages/{}/edit", a_page.id), 5, asked),
+                (format!("/admin/posts/{}/edit", post.id), 7, asked),
+                (format!("/admin/pages/{}/edit", a_page.id), 6, asked),
             ] {
                 queries.take();
                 pictures.asked();
@@ -726,8 +737,10 @@ fn changes() -> [(&'static str, usize); 21] {
         ("add a post under no category", 9 + read_back),
         // Three more than a page's: what the post is filed under, for its form and again behind
         // its row, and the categories there are. Nothing of them is written.
-        ("save a post, its slug kept", 11),
-        ("save a post, its slug made again", 11),
+        // This one, the next and three below change the title: what the entry said before goes into its history,
+        // one more. A save that changes no text runs what it ran.
+        ("save a post, its slug kept", 12),
+        ("save a post, its slug made again", 12),
         // The categories it had and has, held: one. The new one counted, and written: two.
         ("save a post with another category", 14),
         // The tag of the name typed is looked for by its slug and by its name: two. It is made:
@@ -736,7 +749,7 @@ fn changes() -> [(&'static str, usize); 21] {
         // A category and a tag less, held: one. Taken off: one.
         ("save a post with less than it had", 13),
         // The author's name again, for what the form showed.
-        ("save a post from a form that says what it showed", 12),
+        ("save a post from a form that says what it showed", 13),
         // The slugs that are taken among what is published.
         ("publish a post that was a draft", 12),
         // The line of pages above the parent asked for, read once with nothing held, to judge
@@ -746,13 +759,12 @@ fn changes() -> [(&'static str, usize); 21] {
         // The same look, with the levels of pages under the moved page, before anything is
         // held; then the page and the line above its new parent, held in one statement by
         // their keys, in place of the one that held the page alone; then the levels under the
-        // page once more, behind the hold. Eleven, as in 0.1.0, which read the tree of pages
-        // twice.
-        ("move a page", 11),
+        // page once more, behind the hold. Its title is another, too: one.
+        ("move a page", 12),
         // Whether the parent the page has is a page that is there: one, by its key, on the
         // request's way in, where the tree of pages used to be read. Nothing of any other page
         // is read. The slugs that are taken: one, as for a post that is published.
-        ("save a page where it is", 10),
+        ("save a page where it is", 11),
         ("trash three posts", 11),
         // Restored, every entry is a draft: one statement.
         ("restore three posts", 9),
@@ -797,7 +809,8 @@ fn changes() -> [(&'static str, usize); 21] {
 /// SQLite, which keeps what it is handed. No page view runs it.
 ///
 /// (The numbers below are of a post, which costs more than those of the history above by what it
-/// is filed under: four for an add, three for a save. See [`changes`].)
+/// is filed under: four for an add, three for a save. See [`changes`]. And each save below changes
+/// a text, and leaves what was there before: one more, by which no text leaves the database.)
 #[laravel::test(app = create)]
 async fn a_body_a_change_writes_costs_one_statement_where_it_is_read_back(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -850,25 +863,147 @@ async fn a_body_a_change_writes_costs_one_statement_where_it_is_read_back(app: A
     let changed = count(save("Saved", "<p>Text</p>"), &arts).await;
     let kept = count(save("Saved again", "<p>Text</p>"), &arts).await;
     assert_eq!(
-        kept, 11,
+        kept, 12,
         "an author's save with the body kept: nothing more, on any database"
     );
-    assert_eq!(changed, 11 + asks, "an author's save that changes the body");
+    assert_eq!(changed, 12 + asks, "an author's save that changes the body");
     // An editor's: the same two numbers.
     assert_eq!(
         count(save("An editor's", "<p>Other text</p>"), &eves).await,
-        11 + asks,
+        12 + asks,
         "an editor's save that changes the body"
     );
     assert_eq!(
         count(save("An editor's again", "<p>Other text</p>"), &eves).await,
-        11,
+        12,
         "an editor's save with the body kept: nothing more, on any database"
     );
     assert_eq!(
         count(save("An editor empties it", ""), &eves).await,
-        11,
+        12,
         "a save that empties the body writes nothing a database could cut"
+    );
+
+    Ok(())
+}
+
+/// What an entry's history and its autosave cost, pinned like the rest. The admin's own two come first, and every
+/// address asks for the entry, its author's name, and for a post the categories and what it is filed under, before
+/// it asks for its history: six, as the edit screen does.
+#[laravel::test(app = create)]
+async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let eves = enter(&app, "Eve").await;
+    let at = moment("2026-12-01T00:00:00Z");
+    let post = plant(Kind::Post, &people.author, "First", Status::Draft, at).await?.id;
+    let queries = Queries::listen();
+    let read_back = usize::from(driver() != "sqlite");
+    let screen = format!("/admin/posts/{post}/revisions");
+    let sent = |values: [&str; 3]| {
+        let [title, body, excerpt] = values;
+        serde_json::json!({
+            "form": "0123456789abcdef0123456789abcdef",
+            "values": { "title": title, "body": body, "excerpt": excerpt },
+        })
+    };
+    // By a few, and then by twenty-five more: the same.
+    for (round, versions) in [2, 25].into_iter().enumerate() {
+        for number in 0..versions {
+            let title = format!("Version {round}, {number}");
+            let session = if number % 2 == 0 {
+                &eves
+            } else {
+                &enter(&app, "Art").await
+            };
+            save(
+                &app,
+                session,
+                "posts",
+                post,
+                &[("title", &title), ("body", "<p>x</p>"), ("status", "draft")],
+            )
+            .await
+            .assert_redirect();
+        }
+        let first: i64 = db::table("content_revisions")
+            .filter(db::col("entry_id").eq(post))
+            .max("id")
+            .await?
+            .expect("a version is there");
+        let count = |what: &str, budget: usize| {
+            let ran = queries.take();
+            assert_eq!(ran.len(), budget, "{what}, round {round}, ran:\n  {}", ran.join("\n  "));
+        };
+        let json = async |request: laravel::testing::TestRequest| {
+            queries.take();
+            request
+                .header("accept", "application/json")
+                .with_cookies_from(&eves)
+                .await
+                .assert_ok();
+        };
+        // The entry is read, and the person, and what they hold, again behind the entry's row: three. The autosave
+        // is written: one. Its text is read back: one where a server could change it.
+        for (what, title) in [("the first autosave", "Typed"), ("the next", "Typed on")] {
+            json(
+                app.post(format!("/admin/posts/{post}/autosave"))
+                    .json(sent([title, "<p>y</p>", ""])),
+            )
+            .await;
+            count(what, 10 + read_back);
+        }
+        // The earlier versions, the autosave, and the names of whoever wrote them: three.
+        queries.take();
+        visit(&app, &eves, &screen).await.assert_ok();
+        count("the compare screen", 9);
+        for version in ["autosave".to_owned(), first.to_string()] {
+            json(app.get(format!("{screen}/{version}"))).await;
+            count("the words of a version", 7);
+        }
+        json(app.get(format!("{screen}/current"))).await;
+        count("the words the entry has", 6);
+
+        // What was typed is what the entry says: it is let go of, and nothing is written.
+        let entry = stored(post).await?.expect("the entry is there");
+        json(
+            app.post(format!("/admin/posts/{post}/autosave"))
+                .json(sent([&entry.title, &entry.body, &entry.excerpt])),
+        )
+        .await;
+        count("an autosave of what the entry says", 10);
+
+        // The version, and a save.
+        let seen = page(&app, &eves, &screen).await["options"]["seen"].clone();
+        let words = app
+            .get(format!("{screen}/{first}"))
+            .header("accept", "application/json")
+            .with_cookies_from(&eves)
+            .await;
+        let mark = words.json()["mark"].clone();
+        queries.take();
+        app.post(format!("{screen}/{first}/restore"))
+            .json(serde_json::json!({ "seen": seen, "mark": mark }))
+            .with_cookies_from(&eves)
+            .await
+            .assert_redirect_to(&format!("/admin/posts/{post}/edit"));
+        count("restoring a version", 14);
+    }
+
+    // A draft made of what is typed: as an add of a post under no category, which is given the default one.
+    queries.take();
+    app.post("/admin/posts/autosave")
+        .json(sent(["A new post", "<p>x</p>", ""]))
+        .header("accept", "application/json")
+        .with_cookies_from(&eves)
+        .await
+        .assert_ok();
+    let ran = queries.take();
+    let own_key = usize::from(driver() == "mysql");
+    assert_eq!(
+        ran.len(),
+        9 + read_back + own_key,
+        "a draft of what is typed ran:\n  {}",
+        ran.join("\n  ")
     );
 
     Ok(())

@@ -16,4 +16,8 @@ pub struct ContentConfig {
     /// longer sorted by it.
     #[env("CONTENT_LOCALE", default = "en")]
     pub locale: String,
+    /// How many earlier versions of an entry are kept: a number, `none`, or `all`. An autosave is none
+    /// of them.
+    #[env("CONTENT_REVISIONS", default = "25")]
+    pub revisions: String,
 }
