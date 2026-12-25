@@ -63,7 +63,8 @@ async fn narrowed(
     taken: &'static str,
     what: &str,
 ) -> laravel::Result<TestResponse> {
-    narrowed_from(session, sent, again, &HELD, taken, what).await
+    // On the heap: a test that asks many of them holds each one's place on its stack.
+    Box::pin(narrowed_from(session, sent, again, &HELD, taken, what)).await
 }
 
 /// The same, for a role that starts each round holding `held`.
@@ -154,6 +155,25 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
         assert_eq!(stored(own.id).await?.unwrap().title, "Saved in time", "{path}");
     }
 
+    // What is kept of a form while somebody types: the same two doors, and the entry's own rule behind them.
+    let typed = |title: &str, body: &str| {
+        app.post(format!("/admin/posts/{}/autosave", own.id))
+            .header("accept", "application/json")
+            .form(form(&[("title", title), ("body", body), ("excerpt", "")]))
+    };
+    let kept = async || -> laravel::Result<Vec<String>> { db::table("content_autosaves").pluck("title").await };
+    for taken in ["access_admin", "edit_posts"] {
+        let answered = narrowed(
+            &session,
+            typed("Typed in time", ""),
+            typed("Typed late", ""),
+            taken,
+            "autosave",
+        );
+        answered.await?.assert_forbidden();
+        assert_eq!(kept().await?, ["Typed in time"], "{taken}");
+    }
+
     // The bulk actions sit on the list: they ask the door into the admin, the list's capability
     // and their own. Each one taken alone refuses the action, with the other two still held.
     for path in ["/admin/posts/bulk", "/admin/direct/posts/bulk"] {
@@ -235,6 +255,19 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
         );
         assert_eq!(Entry::query().filter(Entry::title.eq(late)).count().await?, 0, "{path}");
     }
+    // Kept beside the entry it would be restored from there: it is stored as it was written for nobody who may no
+    // longer write it.
+    Box::pin(narrowed_from(
+        &session,
+        typed("Typed while trusted", "<p>1</p><script>run()</script>"),
+        typed("Typed as trust was taken", "<p>2</p><script>run()</script>"),
+        &trusted,
+        "unfiltered_html",
+        "an autosave with a script in it",
+    ))
+    .await?
+    .assert_forbidden();
+    assert_eq!(kept().await?, ["Typed while trusted"]);
     // A bulk action stores no body, and is not refused for it.
     let ticked = plant(Kind::Post, &pat, "Ticked while trusted", Status::Draft, at).await?;
     let later = plant(Kind::Post, &pat, "Ticked as trust was taken", Status::Draft, at).await?;

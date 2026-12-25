@@ -985,7 +985,7 @@ async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Applicatio
             .json(serde_json::json!({ "seen": seen, "mark": mark }))
             .with_cookies_from(&eves)
             .await
-            .assert_redirect_to(&format!("/admin/posts/{post}/edit"));
+            .assert_redirect_to(format!("/admin/posts/{post}/edit"));
         count("restoring a version", 14);
     }
 

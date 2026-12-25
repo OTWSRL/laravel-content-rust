@@ -305,7 +305,7 @@ async fn reworded(app: &Application, session: &TestResponse, id: i64, times: usi
         let title = format!("{id} in its version {time}");
         save(app, session, "posts", id, &[("title", &title), ("status", "draft")])
             .await
-            .assert_redirect_to(&format!("/admin/posts/{id}/edit"));
+            .assert_redirect_to(format!("/admin/posts/{id}/edit"));
     }
 }
 
@@ -730,7 +730,7 @@ async fn restoring_is_a_save_of_the_three_texts(app: Application) -> laravel::Re
         .with_cookies_from(&cys)
         .await;
     let screen = format!("/admin/posts/{id}/revisions");
-    late.assert_redirect_to(&format!("{screen}?revision={first}"));
+    late.assert_redirect_to(format!("{screen}?revision={first}"));
     let said = notice(&app, &late, &screen).await["message"]
         .as_str()
         .unwrap()
