@@ -141,9 +141,13 @@ pub(crate) fn name_in_small_letters() -> Expr {
     let locale = locale();
     let name = match driver() {
         // Of a name that holds the character U+0000 it keeps the text as it was written and reads nothing: asked
-        // for a part of it, it ends the whole statement. That name is none here, and the tag can be deleted.
+        // for a part of it, it ends the whole statement. That name is none here, and the tag can be deleted. A
+        // backslash that somebody typed is written as two, so the six signs alone aren't the character.
         Some(Driver::Postgres) => {
-            format!("case when strpos(tags.name::text, '\\u0000') = 0 then tags.name->>'{locale}' end")
+            format!(
+                "case when strpos(tags.name::text, '\\u0000') = 0 \
+                 or tags.name::text !~ '(^|[^\\\\])(\\\\\\\\)*\\\\u0000' then tags.name->>'{locale}' end"
+            )
         }
         Some(Driver::MySql | Driver::MariaDb) => format!("json_unquote(json_extract(tags.name, '$.\"{locale}\"'))"),
         _ => format!("json_extract(tags.name, '$.\"{locale}\"')"),

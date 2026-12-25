@@ -76,7 +76,7 @@ async fn what_the_application_makes_is_given_its_row_after_its_own_change(app: A
     let seen = Arc::clone(&ran);
     db::listen(move |query| {
         let sql = query.sql.to_lowercase().replace(['`', '"'], "");
-        if sql.contains("content_terms") {
+        if sql.contains("content_terms") || sql.starts_with("select name, type from tags") {
             seen.lock().unwrap_or_else(PoisonError::into_inner).push(sql);
         }
     });
@@ -93,6 +93,16 @@ async fn what_the_application_makes_is_given_its_row_after_its_own_change(app: A
     })
     .await?;
     assert_eq!(inside, Vec::<String>::new());
+    // The tag is held while its row is written. It could get another name in between otherwise, and the row that
+    // change writes would be written over with the older one. SQLite has one that writes at a time.
+    let after = ran();
+    let read = |sql: &&String| sql.starts_with("select name, type from tags");
+    let held = |sql: &String| sql.contains("for share") || sql.contains("lock in share mode");
+    assert_eq!(after.iter().filter(read).count(), 3, "{after:#?}");
+    assert!(
+        driver() == "sqlite" || after.iter().filter(read).all(held),
+        "{after:#?}"
+    );
     assert_eq!(row_of(made).await?, kept(TAG, "rust-2026"));
     assert_eq!(row_of(other).await?, kept(CATEGORY, "news"));
 
@@ -229,6 +239,14 @@ async fn a_name_the_database_cannot_read_closes_no_screen(app: Application) -> l
     assert_eq!(listed["rows"].as_array().expect("rows").len(), 2);
     let found = page(&app, &eves, "/admin/tags?s=rust").await;
     assert_eq!(found["rows"].as_array().expect("rows").len(), 1);
+    // The same six signs typed by a person are a name like any other.
+    for typed in [r"rust \u0000", r"rust \\u0000"] {
+        add(&app, &eves, "tags", &[("name", typed)]).await.assert_redirect();
+        assert!(
+            offered(&app, &eves, "rust").await.contains(&typed.to_owned()),
+            "{typed}"
+        );
+    }
     // And it can be deleted, or given another name.
     page(&app, &eves, &format!("/admin/tags/{odd}/edit")).await;
     bulk(&app, &eves, "tags", "delete", &[odd]).await;

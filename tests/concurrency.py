@@ -1837,7 +1837,7 @@ SCENARIOS = [
     a_client_that_hangs_up_inside_the_commit,
 ]
 if ONLY is not None:
-    unknown = ONLY - {scenario.__name__ for scenario in SCENARIOS}
+    unknown = ONLY - {scenario.__name__ for scenario in [*SCENARIOS, a_copy_told_to_stop_ends_what_is_on_its_way]}
     if unknown:
         sys.exit(f"No scenario is called {', '.join(sorted(unknown))}.")
 # What each scenario hands back, added up over the rounds: the slowest bulk action, the moves made of
@@ -1859,7 +1859,7 @@ ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
 kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
 ended_in_all = deadlocks() - ended_before
 
-if SITE is not None and ONLY is None:
+if SITE is not None and (ONLY is None or a_copy_told_to_stop_ends_what_is_on_its_way.__name__ in ONLY):
     a_copy_told_to_stop_ends_what_is_on_its_way()
     ran += 1
 
