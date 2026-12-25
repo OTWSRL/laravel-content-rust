@@ -106,7 +106,8 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
         "categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
          database has a table of one of those names that is not that package's, or only one of the two. Rename the \
          table that is in the way and run `migrate` again: it then makes both. (Another name for `taggables` can be \
-         set with TAGS_TABLE. `tags` has no other name.)"
+         set with TAGS_TABLE. `tags` has no other name.) Where an earlier `migrate` was cut short, which leaves one of \
+         the two on MySQL and MariaDB, that one is empty and can be dropped instead."
     );
     assert!(!has("taggables").await? && !has("content_terms").await?);
     // Followed as it says, it makes them.
@@ -128,6 +129,63 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     })
     .await;
     assert!(refused.is_err());
+    // What a run of `migrate` that was cut short leaves on MySQL and MariaDB, which keep each table as it is made: the
+    // next makes them whole, wherever it stopped.
+    for cut_after in 1..=4 {
+        migrated(async |tx| {
+            spatie_tags::migrate(tx).await?;
+            if cut_after > 1 {
+                tx.query("create table content_terms (tag_id bigint primary key)")
+                    .statement()
+                    .await?;
+            }
+            if cut_after > 2 {
+                tx.query("create table content_state (id bigint primary key)")
+                    .statement()
+                    .await?;
+            }
+            if cut_after > 3 {
+                tx.query("insert into content_state (id) values (1)").insert().await?;
+            }
+            Ok(())
+        })
+        .await?;
+        let row = db::table("content_state").filter(db::col("unfiled_at").is_null());
+        assert_eq!(row.count().await?, 1, "cut after {cut_after}");
+        let none = db::table("content_terms").filter(db::col("slug").eq("x"));
+        assert_eq!(none.count().await?, 0, "cut after {cut_after}");
+    }
+    // Between Spatie's two it can't be told from an application's own, and it is said what to do.
+    let refused = migrated(async |tx| {
+        spatie_tags::migrate(tx).await?;
+        tx.schema().drop("taggables").await
+    })
+    .await
+    .expect_err("one of the two")
+    .to_string();
+    assert!(
+        refused.contains("that one is empty and can be dropped instead"),
+        "{refused}"
+    );
+    // One with rows was made by something else, and is left.
+    let refused = migrated(async |tx| {
+        tx.query("create table content_terms (tag_id bigint primary key)")
+            .statement()
+            .await?;
+        tx.query("insert into content_terms (tag_id) values (7)")
+            .insert()
+            .await
+            .map(drop)
+    })
+    .await
+    .expect_err("somebody's rows")
+    .to_string();
+    assert!(
+        refused.starts_with("`content_terms`, which categories and tags"),
+        "{refused}"
+    );
+    migrated(async |_| Ok(())).await?;
+
     // Both names taken by tables that are not Spatie's.
     let refused = migrated(async |tx| {
         tx.schema()

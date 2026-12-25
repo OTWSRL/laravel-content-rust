@@ -11,18 +11,21 @@
 //! finds the post.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 
-use laravel::db::{self, Condition, Driver, col};
-use laravel::event::Event;
-use laravel::model::{CreateBuilder, Created, Updated};
+use laravel::db::{self, Builder, Condition, Driver, col};
+use laravel::event::{Dispatcher, Event};
+use laravel::model::{CreateBuilder, Created, Deleted, Updated};
 use otwdesign_admin::{Invalid, Values, change_within};
 use serde_json::{Value, json};
-use spatie_tags::{Tag, TagModel, Taggable, Tags};
+use spatie_tags::{HasTags, Tag, TagModel, Taggable, Tags};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::actor::{self, Again};
-use crate::entry::{Loose, driver};
+use crate::entry::{Entry, Loose, driver};
 use crate::form::{entry_id, written};
-use crate::slug;
+use crate::mending::mend_later;
+use crate::slug::{self, Slug};
 use crate::term::{self, CARRIER, Filed, Label, MOST, TAGS, TERMS, TermKind, called};
 
 /// The form's fields.
@@ -139,10 +142,11 @@ impl Changed {
         [&self.put, &self.taken].map(|ids| (!ids.is_empty()).then(|| listed(ids)))
     }
 
-    /// Says in the log which categories and tags were made for the post, by whom.
-    pub(crate) fn told(&self, actor: i64) {
+    /// Says in the log which categories and tags were made for the post, by whom. `kept` is said of a change that the
+    /// database didn't tell about.
+    pub(crate) fn told(&self, actor: i64, kept: Option<&str>) {
         for made in &self.made {
-            made.told(actor);
+            made.told(actor, kept);
         }
     }
 }
@@ -163,12 +167,13 @@ pub(crate) struct Made {
 
 impl Made {
     /// `actor` is the person who made it, or what did.
-    pub(crate) fn told(&self, actor: impl std::fmt::Display) {
+    pub(crate) fn told(&self, actor: impl std::fmt::Display, kept: Option<&str>) {
         tracing::info!(
             actor = %actor,
             term = %self.id,
             kind = self.kind.name(),
             slug = %self.slug,
+            kept,
             "Content: a category or a tag was added"
         );
     }
@@ -274,11 +279,50 @@ pub(crate) async fn slugs_taken(
         .collect())
 }
 
-/// What `name` is found by in this package's index on names: SHA-256 of its letters, whatever the
-/// capitals and whatever stands around it. The names themselves are in Spatie's table, as JSON and
-/// with no index, and that table may hold any number of tags: whoever writes posts makes them.
+/// `name` as two names are compared: in small letters, each accent on its letter, one space where there are any,
+/// and without what nobody sees. Two names that look the same are one, and whoever writes a post makes a tag by typing.
+fn folded(name: &str) -> String {
+    let seen: String = name.chars().filter(|character| !is_unseen(*character)).nfc().collect();
+    let words: Vec<&str> = seen
+        // The blank of Braille is a space to look at, and a symbol to Unicode.
+        .split(|character: char| character.is_whitespace() || character == '\u{2800}')
+        .filter(|word| !word.is_empty())
+        .collect();
+
+    words.join(" ").to_lowercase()
+}
+
+/// Whether nothing is drawn for `character`: a control character, or one that Unicode has a program not draw, which is
+/// its property `Default_Ignorable_Code_Point` and a few that annotate a text or stand for something that isn't one.
+fn is_unseen(character: char) -> bool {
+    (character.is_control() && !character.is_whitespace())
+        || matches!(
+            character,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffc}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// What `name` is found by in this package's index on names: SHA-256 of it as names are compared. The names themselves
+/// are in Spatie's table, as JSON and with no index, and that table may hold any number of tags: whoever
+/// writes posts makes them.
 pub(crate) fn name_key(name: &str) -> String {
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(name.trim().to_lowercase().as_bytes());
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(folded(name).as_bytes());
 
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -291,19 +335,26 @@ async fn tags_named(names: &[&str]) -> laravel::Result<Vec<Found>> {
     found(TermKind::Tag, col("content_terms.name_key").is_in(keys)).await
 }
 
+/// The tag that goes by `name`.
+async fn tag_of(name: &str) -> laravel::Result<Option<i64>> {
+    let named = tags_named(&[name]).await?;
+
+    Ok(named.iter().find(|tag| same_name(&tag.name, name)).map(|tag| tag.id))
+}
+
 /// Whether another tag than `own` goes by the name `name`, whatever the capitals.
 pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<bool> {
     let named = tags_named(&[name]).await?;
 
     Ok(named
         .iter()
-        .any(|tag| Some(tag.id) != own && same_name(tag.name.trim(), name)))
+        .any(|tag| Some(tag.id) != own && same_name(&tag.name, name)))
 }
 
 /// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a
 /// number behind it where another than `own` has it.
 pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
-    let base = term::slug_of(kind, name).await?;
+    let base = term::slug_of(kind, name).await?.text;
     let candidates = slug::candidates(&base);
     let there = slugs_taken(kind, candidates.to_vec(), own).await?;
     let taken = candidates.map(|candidate| there.contains(&candidate));
@@ -329,57 +380,171 @@ pub(crate) async fn next_place() -> laravel::Result<i32> {
 /// What this package is writing itself, and gives its row itself.
 enum Ours {
     Made(TermKind, String),
-    Renamed(i64),
+    Renamed(i64, String),
 }
 
 tokio::task_local! {
     /// Set while this package makes or renames a tag. It says which: a listener of the application's may make
-    /// one of its own meanwhile.
+    /// one of its own meanwhile, or give this one another name.
     static OURS: Ours;
+    /// Set in a change of this package's ([`settled_after`]): the categories and tags that something else made or
+    /// changed in it, whose rows haven't been looked at since.
+    static THEIRS: Mutex<BTreeSet<i64>>;
+}
+
+fn is_ours(asked: impl FnOnce(&Ours) -> bool) -> bool {
+    OURS.try_with(asked) == Ok(true)
+}
+
+/// Notes that something else made or changed the tag `id`, where a change of this package's is under way, and says whether
+/// one is.
+fn noted(id: i64) -> bool {
+    THEIRS
+        .try_with(|theirs| theirs.lock().unwrap_or_else(PoisonError::into_inner).insert(id))
+        .is_ok()
+}
+
+/// Has a category or a tag that the application makes or renames, or gives another type, through a model of its own
+/// over Spatie's table heard of as one made through Spatie's own model is: it is given its row of this package's, and
+/// is then found by its name and has an address.
+///
+/// ```ignore
+/// impl ServiceProvider for AppServiceProvider {
+///     fn register(&self, app: &mut Registrar) {
+///         otwdesign_content::listen::<Label>(app.events());
+///     }
+/// }
+/// ```
+///
+/// A tag that nobody told this package about, since a query wrote it or a model it wasn't told of, is given its row
+/// when somebody next opens the screen of tags or of categories, or by `content:mend-tags`.
+pub fn listen<T: TagModel>(events: &mut Dispatcher) {
+    events
+        .listen_at_dispatch(tag_made::<T>)
+        .listen_at_dispatch(tag_changed::<T>);
 }
 
 /// Gives a category or a tag that something else in the application makes, through Spatie's package,
-/// its row of this package's. It is then found by its name and has an address, as one that was made here.
+/// its row of this package's.
 ///
-/// The event comes inside the application's change, and the row is written after it ([`fits_soon`]).
-pub(crate) async fn tag_made(event: Event<Created<Tag>>) -> laravel::Result<()> {
-    let Some(kind) = event.model.r#type.as_deref().and_then(TermKind::named) else {
+/// The event comes inside a change. In one of this package's own the row is written before the change is kept
+/// ([`settled_after`]); in the application's, after it ([`fits_soon`]).
+async fn tag_made<T: TagModel>(event: Event<Created<T>>) -> laravel::Result<()> {
+    let tag = &event.model;
+    let Some(kind) = T::TYPE.get(tag).as_deref().and_then(TermKind::named) else {
         return Ok(());
     };
-    let name = called(&event.model.name.0, &term::locale());
-    if OURS.try_with(|ours| matches!(ours, Ours::Made(of, made) if *of == kind && *made == name)) == Ok(true) {
+    let name = called(&T::NAME.get(tag).0, &term::locale());
+    if is_ours(|ours| matches!(ours, Ours::Made(of, made) if *of == kind && *made == name)) {
         return Ok(());
     }
 
-    fits_soon(event.model.id).await
+    heard_of(*T::META.key.get(tag)).await
 }
 
 /// Has a category or a tag that something else in the application renames, or gives another type, through
 /// Spatie's package, found by what it is now, and not at all once it is none of this package's.
-pub(crate) async fn tag_changed(event: Event<Updated<Tag>>) -> laravel::Result<()> {
-    let id = event.model.id;
-    if OURS.try_with(|ours| matches!(ours, Ours::Renamed(tag) if *tag == id)) == Ok(true) {
+async fn tag_changed<T: TagModel>(event: Event<Updated<T>>) -> laravel::Result<()> {
+    if !event.changes.has(T::NAME) && !event.changes.has(T::TYPE) {
         return Ok(());
     }
-    if !event.changes.has(Tag::name) && !event.changes.has(Tag::r#type) {
+    let id = *T::META.key.get(&event.model);
+    let name = called(&T::NAME.get(&event.model).0, &term::locale());
+    if is_ours(|ours| matches!(ours, Ours::Renamed(tag, to) if *tag == id && *to == name)) {
+        return Ok(());
+    }
+
+    heard_of(id).await
+}
+
+/// Has the row of the tag `id` fit it: with the change of this package's that is under way, or once the application's
+/// own is kept.
+async fn heard_of(id: i64) -> laravel::Result<()> {
+    if noted(id) {
         return Ok(());
     }
 
     fits_soon(id).await
 }
 
+/// Does `change`, a change of this package's, and then makes the rows of the tags that something else touched in it fit
+/// what they are: a listener of the application's may have made one more, or have given one that was made or renamed
+/// here another name. Nothing is asked of the database where none did.
+pub(crate) async fn settled_after<T>(change: impl Future<Output = laravel::Result<T>>) -> laravel::Result<T> {
+    THEIRS
+        .scope(Mutex::default(), async {
+            let made = change.await?;
+            settled_theirs().await?;
+
+            Ok(made)
+        })
+        .await
+}
+
+/// Makes the rows of the tags that something else has made or changed in this change, since this was last asked, fit
+/// them, so that they are found, and says whether there was one.
+async fn settled_theirs() -> laravel::Result<bool> {
+    let theirs = THEIRS
+        .try_with(|theirs| std::mem::take(&mut *theirs.lock().unwrap_or_else(PoisonError::into_inner)))
+        .unwrap_or_default();
+    if theirs.is_empty() {
+        return Ok(false);
+    }
+    let locale = term::locale();
+    let rows: Vec<Beside> = Beside::of(db::table(TAGS))
+        .filter(col("tags.id").is_in(theirs.into_iter().collect::<Vec<_>>()))
+        .get()
+        .await?;
+    for row in rows.iter().filter(|row| !row.fits(&locale)) {
+        fit(row.id).await?;
+    }
+
+    Ok(true)
+}
+
+/// A tag of Spatie's with what this package's row beside it says of it.
+#[derive(db::FromRow)]
+pub(crate) struct Beside {
+    pub(crate) id: i64,
+    r#type: Loose<Option<String>>,
+    name: Loose<db::Json<Value>>,
+    kind: Loose<Option<String>>,
+    name_key: Loose<Option<String>>,
+}
+
+impl Beside {
+    /// `tags`, a query of Spatie's table, with the row beside each.
+    pub(crate) fn of(tags: Builder) -> Builder {
+        tags.left_join(TERMS, col("content_terms.tag_id").eq(col("tags.id")))
+            .select([
+                "tags.id",
+                "tags.type",
+                "tags.name",
+                "content_terms.kind",
+                "content_terms.name_key",
+            ])
+    }
+
+    /// Whether the row is what [`fit`] would make it.
+    pub(crate) fn fits(&self, locale: &str) -> bool {
+        match (self.r#type.0.as_deref().and_then(TermKind::named), &self.kind.0) {
+            (Some(is), Some(kind)) => {
+                *kind == is.name() && self.name_key.0.as_deref() == Some(&*name_key(&called(&self.name.0.0, locale)))
+            }
+            (is, kind) => is.is_none() && kind.is_none(),
+        }
+    }
+}
+
 /// Makes this package's row fit the tag `id` ([`fit`]) once the change that is being made is kept, and never at
 /// that change's cost. Written inside it, the row would take part in an order of locks nobody here knows:
 /// two changes of the application's own that make the same two tags in opposite orders would stop each
-/// other. What can't be written is said in the log, and is mended when the tag is saved on its screen.
+/// other. What can't be written is said in the log, and is mended as what isn't heard of is ([`mending`](crate::mending)):
+/// where an earlier listener of the application's fails after the same change, this isn't come to.
 async fn fits_soon(id: i64) -> laravel::Result<()> {
     db::after_commit(move || async move {
         if let Err(error) = fit_now(id).await {
-            tracing::error!(
-                term = %id,
-                error = %error,
-                "Content: what this package keeps of a category or a tag the application changed couldn't be written"
-            );
+            not_fitted(id, &error);
         }
 
         Ok(())
@@ -387,12 +552,21 @@ async fn fits_soon(id: i64) -> laravel::Result<()> {
     .await
 }
 
+pub(crate) fn not_fitted(id: i64, error: &laravel::Error) {
+    tracing::error!(
+        term = %id,
+        error = %error,
+        "Content: what this package keeps of a category or a tag the application changed couldn't be written. It is tried \
+         again when somebody next opens the tags or the categories, or by `content:mend-tags`"
+    );
+}
+
 /// How long that may take, in seconds.
 const FITS_WITHIN: u16 = 5;
 /// How often it is tried: another may take the slug in the same moment.
 const FIT_TRIES: usize = 5;
 
-async fn fit_now(id: i64) -> laravel::Result<()> {
+pub(crate) async fn fit_now(id: i64) -> laravel::Result<()> {
     let mut tried = 1;
     loop {
         match change_within(FITS_WITHIN, fit(id)).await {
@@ -455,12 +629,43 @@ async fn fit(id: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Gives the category or tag `tag` the name `name` in the site's language, through Spatie's own call,
-/// which keeps those in other languages. Its row of this package's is the caller's to write again.
-pub(crate) async fn rename(tag: &mut Tag, name: &str) -> laravel::Result<()> {
-    let ours = Ours::Renamed(tag.id);
+/// What became of a new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Renamed {
+    Yes,
+    Gone,
+    /// Something else wrote the row, and Spatie's package can't read it, or not all of its names.
+    Unreadable,
+}
 
-    OURS.scope(ours, Tags::new(term::locale())?.rename(tag, name)).await
+/// Gives the category or tag `id` the name `name` in the site's language, through Spatie's own call,
+/// which keeps those in other languages. Its row of this package's is the caller's to write again.
+pub(crate) async fn rename(id: i64, name: &str) -> laravel::Result<Renamed> {
+    let renamed = async {
+        let Some(mut tag) = Tag::query().filter(Tag::id.eq(id)).first().await? else {
+            return Ok(Renamed::Gone);
+        };
+        let names = Tags::new(term::locale())?;
+        OURS.scope(Ours::Renamed(id, name.to_owned()), names.rename(&mut tag, name))
+            .await?;
+
+        Ok(Renamed::Yes)
+    };
+
+    match renamed.await {
+        Err(error) if is_unreadable(&error) => Ok(Renamed::Unreadable),
+        renamed => renamed,
+    }
+}
+
+/// Whether `error` says that a tag's row isn't one that Spatie's package can have written.
+pub(crate) fn is_unreadable(error: &laravel::Error) -> bool {
+    error.is::<spatie_tags::Error>()
+        || error.is::<spatie_tags::spatie_translatable::Error>()
+        || matches!(
+            error.downcast_ref::<db::DatabaseError>(),
+            Some(db::DatabaseError::ColumnDecode { .. })
+        )
 }
 
 /// Makes a category or a tag, at `place` in Spatie's order ([`next_place`]): Spatie's row, with the
@@ -502,16 +707,37 @@ pub(crate) async fn default_category() -> laravel::Result<Option<i64>> {
 /// Makes the default category, of a site that has none: "Uncategorized". A category that has its
 /// slug already, which someone made before any post needed one, is made the default instead.
 pub(crate) async fn make_default() -> laravel::Result<(i64, Option<Made>)> {
-    let category = TermKind::Category;
-    // One that is gone, deleted by a program that doesn't look after foreign keys, may have left its row, and
-    // no other could be the default beside it.
-    let left = || db::table(TERMS).filter(col("default_of").eq(category.name()));
-    if left().exists().await? {
-        left().update(db::values! { default_of: None::<String> }).await?;
+    #[derive(db::FromRow)]
+    struct Left {
+        tag_id: i64,
+        r#type: Loose<Option<String>>,
     }
-    let slug = term::slug_of(category, UNCATEGORIZED).await?;
-    let there = with_slugs(category, std::slice::from_ref(&slug)).await?;
-    if let Some(there) = there.first() {
+
+    let category = TermKind::Category;
+    // One that is gone, deleted by a program that doesn't look after foreign keys, or that a query gave another
+    // type, may have left its row, and no other could be the default beside it.
+    let left: Vec<Left> = db::table(TERMS)
+        .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("content_terms.default_of").eq(category.name()))
+        .select(["content_terms.tag_id", "tags.type"])
+        .get()
+        .await?;
+    // Another has made one since this change looked for it.
+    if left.iter().any(|row| row.r#type.0.as_deref() == Some(category.name())) {
+        return Err(Again.into());
+    }
+    if !left.is_empty() {
+        // By their keys: another that does the same in this moment may have made the new one by the time this is
+        // let through, and that one stays. The index on the column then refuses this one's.
+        let left: Vec<i64> = left.into_iter().map(|row| row.tag_id).collect();
+        db::table(TERMS)
+            .filter(col("tag_id").is_in(left))
+            .update(db::values! { default_of: None::<String> })
+            .await?;
+    }
+    let made = term::slug_of(category, UNCATEGORIZED).await?.text;
+    let there = with_slugs(category, std::slice::from_ref(&made)).await?;
+    if let Some(there) = there.found.first() {
         // Whoever is deleting it holds it, and has read that it isn't the default one.
         let held = term::held(term::rows_by_key([there.id].into()).shared_lock()).await?;
         if held.get(&there.id) != Some(&category) {
@@ -547,36 +773,68 @@ struct FoundRow {
     tag_id: i64,
     slug: Loose<String>,
     name: Loose<db::Json<Value>>,
+    r#type: Loose<Option<String>>,
+}
+
+impl FoundRow {
+    fn is(&self, kind: TermKind) -> bool {
+        self.r#type.0.as_deref() == Some(kind.name())
+    }
+}
+
+/// What has some slugs.
+#[derive(Default)]
+struct BySlug {
+    found: Vec<Found>,
+    /// The slugs kept by a row whose tag is gone or is none of this package's any more. They are nobody's name, and
+    /// no other can have them.
+    left: BTreeSet<String>,
 }
 
 /// Those of `kind` that have one of `slugs`: one statement, by the table's own index.
-async fn with_slugs(kind: TermKind, slugs: &[String]) -> laravel::Result<Vec<Found>> {
-    found(kind, col("content_terms.slug").is_in(slugs.to_vec())).await
+async fn with_slugs(kind: TermKind, slugs: &[String]) -> laravel::Result<BySlug> {
+    let rows = rows_of(kind, col("content_terms.slug").is_in(slugs.to_vec())).await?;
+    let (found, left): (Vec<FoundRow>, Vec<FoundRow>) = rows.into_iter().partition(|row| row.is(kind));
+
+    Ok(BySlug {
+        found: named(found),
+        left: left.into_iter().map(|row| row.slug.0.to_ascii_lowercase()).collect(),
+    })
 }
 
 /// Those of `kind` whose row of this package's is as `asked`.
 async fn found(kind: TermKind, asked: Condition) -> laravel::Result<Vec<Found>> {
-    let locale = term::locale();
-    let rows: Vec<FoundRow> = db::table(TERMS)
-        .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-        .filter(col("content_terms.kind").eq(kind.name()) & term::is_a(kind) & asked)
-        .select(["content_terms.tag_id", "content_terms.slug", "tags.name"])
-        .get()
-        .await?;
+    let mut rows = rows_of(kind, asked).await?;
+    rows.retain(|row| row.is(kind));
 
-    Ok(rows
-        .into_iter()
+    Ok(named(rows))
+}
+
+/// The rows of this package's that are `asked` for and say `kind`, each with its tag, when there is one.
+async fn rows_of(kind: TermKind, asked: Condition) -> laravel::Result<Vec<FoundRow>> {
+    db::table(TERMS)
+        .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("content_terms.kind").eq(kind.name()) & asked)
+        .select(["content_terms.tag_id", "content_terms.slug", "tags.name", "tags.type"])
+        .get()
+        .await
+}
+
+fn named(rows: Vec<FoundRow>) -> Vec<Found> {
+    let locale = term::locale();
+
+    rows.into_iter()
         .map(|row| Found {
             id: row.tag_id,
             name: called(&row.name.0.0, &locale),
             slug: row.slug.0.to_ascii_lowercase(),
         })
-        .collect())
+        .collect()
 }
 
-/// Whether two names are one name: the letters, whatever the capitals.
+/// Whether two names are one name: what is seen of them, whatever the capitals.
 pub(crate) fn same_name(one: &str, other: &str) -> bool {
-    one == other || one.to_lowercase() == other.to_lowercase()
+    one == other || folded(one) == folded(other)
 }
 
 /// What typed names stand for.
@@ -617,25 +875,31 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     if unknown.is_empty() {
         return Ok(resolved);
     }
-    let mut slugs: Vec<(String, &str)> = Vec::with_capacity(unknown.len());
+    let mut slugs: Vec<(Slug, &str)> = Vec::with_capacity(unknown.len());
     for name in unknown {
         slugs.push((term::slug_of(TermKind::Tag, name).await?, name));
     }
+    // A slug that may have been cut says too little as well: two long names begin alike.
+    let says_it = |slug: &Slug, name: &str| name.is_ascii() && slug.whole;
     let plain: Vec<String> = slugs
         .iter()
-        .filter(|(_, name)| name.is_ascii())
-        .map(|(slug, _)| slug.clone())
+        .filter(|(slug, name)| says_it(slug, name))
+        .map(|(slug, _)| slug.text.clone())
         .collect();
-    let there: BTreeMap<String, Found> = if plain.is_empty() {
-        BTreeMap::new()
+    let BySlug { found, left } = if plain.is_empty() {
+        BySlug::default()
     } else {
-        let found = with_slugs(TermKind::Tag, &plain).await?;
-        found.into_iter().map(|found| (found.slug.clone(), found)).collect()
+        with_slugs(TermKind::Tag, &plain).await?
     };
+    if !left.is_empty() {
+        mend_later().await;
+    }
+    let there: BTreeMap<String, Found> = found.into_iter().map(|found| (found.slug.clone(), found)).collect();
     let mut given: BTreeSet<String> = BTreeSet::new();
     for (slug, name) in slugs {
+        let (says_it, slug) = (says_it(&slug, name), slug.text);
         let has_it = there.get(&slug);
-        if name.is_ascii() {
+        if says_it {
             if let Some(tag) = has_it.filter(|tag| tag.name.is_ascii()) {
                 resolved.there.insert(tag.id);
                 continue;
@@ -646,7 +910,7 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
             }
         }
         resolved.new.insert(New {
-            taken: !name.is_ascii() || has_it.is_some(),
+            taken: !says_it || has_it.is_some() || left.contains(&slug),
             name: name.to_owned(),
             slug,
         });
@@ -662,7 +926,7 @@ fn take<'a>(names: &[&'a str], tags: &[Found], resolved: &mut Resolved, unknown:
         let goes_by = tags
             .iter()
             .find(|tag| tag.name.trim() == *name)
-            .or_else(|| tags.iter().find(|tag| same_name(tag.name.trim(), name)));
+            .or_else(|| tags.iter().find(|tag| same_name(&tag.name, name)));
         match goes_by {
             Some(tag) => {
                 resolved.there.insert(tag.id);
@@ -688,6 +952,8 @@ pub(crate) async fn file(entry: i64, was: &Filed, asked: &Asked) -> laravel::Res
     let stays = |tag: &&Label| !fits_the_box(tag) || names.contains(tag.name.trim());
     let had_by_name: BTreeSet<&str> = was.tags.iter().map(|tag| tag.name.trim()).collect();
     let typed: Vec<&str> = names.difference(&had_by_name).copied().collect();
+    // A listener of the application's may have made a tag as the post was written: it is there for this one.
+    settled_theirs().await?;
     let resolved = if typed.is_empty() {
         Resolved::default()
     } else {
@@ -721,8 +987,16 @@ pub(crate) async fn file(entry: i64, was: &Filed, asked: &Asked) -> laravel::Res
     } else {
         next_place().await?
     };
+    // Whether something else has made or renamed a tag since the names were looked up, as the last one was made. A name
+    // may be that one's by now, and a slug may be taken.
+    let mut look_again = false;
     for New { slug, taken, name } in &resolved.new {
-        let slug = if *taken {
+        look_again |= settled_theirs().await?;
+        if look_again && let Some(there) = tag_of(name).await? {
+            wanted.tags.insert(there);
+            continue;
+        }
+        let slug = if *taken || look_again {
             free_slug(TermKind::Tag, name, None).await?
         } else {
             slug.clone()
@@ -821,6 +1095,15 @@ pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Takes every category and tag off an entry that the application deletes through its model, in the change that deletes
+/// it. What waits for that change to be kept isn't come to where an earlier listener of the application's
+/// fails. The admin's own deletion takes them itself ([`take_off`]).
+pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
+    event.model.taggable().detach_all().await?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,5 +1115,34 @@ mod tests {
             assert_eq!(name_key(typed), name_key("Rust"), "{typed:?}");
         }
         assert_ne!(name_key("Rust 2"), name_key("Rust"));
+    }
+
+    /// What nobody sees of a name makes no other name of it, and what is seen does.
+    #[test]
+    fn two_names_that_look_the_same_are_one() {
+        for typed in [
+            "New\u{a0}York",
+            "New  York",
+            "New\u{200b} York\u{feff}",
+            "\u{2060}New\u{ad} York",
+            "New York\u{fe0f}",
+            "New\u{2800}York",
+            "\u{3164}new\u{202e}\u{2028}york\u{e0041}",
+            "New\u{1} York",
+        ] {
+            assert!(same_name(typed, "New York"), "{typed:?}");
+            assert_eq!(name_key(typed), name_key("new york"), "{typed:?}");
+        }
+        assert!(same_name("Cafe\u{301}", "caf\u{e9}"));
+        assert!(same_name("e\u{200d}\u{301}", "\u{e9}"));
+        for (one, other) in [
+            ("Caf\u{e9}", "Cafe"),
+            ("Rust", "\u{420}ust"),
+            ("NewYork", "New York"),
+            ("\u{915}\u{93f}", "\u{915}"),
+            ("C++", "C"),
+        ] {
+            assert!(!same_name(one, other), "{one:?} {other:?}");
+        }
     }
 }

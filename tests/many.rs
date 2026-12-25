@@ -134,6 +134,86 @@ async fn a_name_that_something_else_gave_is_found(app: Application) -> laravel::
     Ok(())
 }
 
+/// The steps SQLite takes for `sql`, whatever its values are.
+async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
+    #[derive(db::FromRow)]
+    struct Step {
+        detail: String,
+    }
+
+    let sql = format!("explain query plan {}", sql.replace('?', "null"));
+    let steps: Vec<Step> = db::default_connection()?
+        .query(db::AssertSqlSafe(sql))
+        .select_as()
+        .await?;
+
+    Ok(steps.into_iter().map(|step| step.detail).collect())
+}
+
+/// A site may have a hundred thousand tags and as many posts. Which tags the most posts have, which the box asks for
+/// as it opens and a page of the site's may, and how many posts each of a list has: both go from each link to its
+/// post, once. SQLite went through every tag for each post, and PostgreSQL through every post for each tag, from
+/// the sixth time a connection had run the statement.
+#[laravel::test(app = create)]
+async fn no_link_is_looked_for_more_than_once(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let ran = heard();
+    visit(&app, &eves, "/admin/tags/names").await.assert_ok();
+    otwdesign_content::tags(45).await?;
+    let most_used = ran();
+    let both: Vec<&String> = most_used.iter().filter(|sql| sql.contains("count(*)")).collect();
+    assert_eq!(both.len(), 2, "{most_used:#?}");
+    let mut counts = Vec::new();
+    for ids in [vec![1], (1..=20).collect(), (1..=1_000).collect::<Vec<i64>>()] {
+        post_counts(&ids).await?;
+        counts.extend(ran());
+    }
+    match driver().as_str() {
+        "sqlite" => {
+            let by_both = |step: &&String| step.contains("taggables") && step.contains("(tag_id=? AND taggable_id=?");
+            for sql in both {
+                let steps = steps(sql).await?;
+                assert_eq!(steps.iter().filter(by_both).count(), 0, "{sql}: {steps:#?}");
+            }
+            for sql in &counts {
+                let steps = steps(sql).await?;
+                assert!(
+                    steps[0].contains("taggables") && steps[0].contains("(tag_id=?)"),
+                    "each tag's links first: {steps:#?}"
+                );
+                assert_eq!(steps.iter().filter(by_both).count(), 0, "{steps:#?}");
+            }
+        }
+        "postgres" => {
+            assert_eq!(counts[0], counts[1], "one statement, however many are asked about");
+            assert_eq!(counts[0], counts[2]);
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+/// A number of tags that no database counts to is as many as there are.
+#[laravel::test(app = create)]
+async fn a_page_may_ask_for_every_tag(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let post = [("title", "One"), ("status", "publish"), ("tags", "Rust, Go")];
+    add(&app, &eves, "posts", &post).await.assert_redirect();
+    for most in [u64::MAX, i64::MAX as u64 + 1] {
+        let names: Vec<String> = otwdesign_content::tags(most)
+            .await?
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        assert_eq!(names, ["Go", "Rust"]);
+    }
+
+    Ok(())
+}
+
 /// A page may ask about more posts and tags than a statement takes values: 32,766 on SQLite, and 65,535 on
 /// the servers.
 #[laravel::test(app = create)]

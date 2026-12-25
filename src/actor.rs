@@ -5,16 +5,16 @@ use std::fmt;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
-use laravel::task::TimedOut;
 use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{
-    Access, Action, AdminUser, IntegerKey, Library, kept_as_stored, stored_as_written, transaction_within,
+    Access, Action, AdminUser, IntegerKey, Library, Made, NotKnown, kept_as_stored, made_within, stored_as_written,
 };
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::Kind;
+use crate::filing;
 use crate::rules::{Deleting, Editing};
 
 /// The signed-in person: their key, and what Spatie says they may do.
@@ -350,16 +350,25 @@ pub(crate) const ATTEMPTS: u32 = 3;
 ///
 /// It has [`TAKES`] seconds, and what the application does in it, a listener at dispatch on an entry or a tag, has the
 /// same ones: a change that never ended would hold its rows from everybody else, and on SQLite the only writer there
-/// is, for as long as the process lives. At the limit it is ended at the database server too, and nothing of it is
-/// kept. One that is kept was made, whatever fails after it, such as a listener whose search index is away: whoever
-/// asked is told so, and what follows it here follows. Both are the admin's `transaction_within`.
-pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
+/// is, for as long as the process lives. The database server knows the limit too and ends it by itself, and nothing of
+/// it is kept. One that is kept was made, whatever fails after it, such as a listener whose search index is away:
+/// whoever asked is told so, and what follows it here follows. Both are the admin's `made_within`.
+///
+/// `asked_by` is whose request it is made for: each try has what that request has left, so that nothing is made
+/// after its answer. `None` is work of the application's own, which nobody waits for.
+///
+/// Where the database breaks off as it is asked to keep the change, nobody knows whether it did. Such a change is not
+/// tried again, since it may be made; the lines it leaves in the log are written all the same, and say it
+/// ([`Made::said`]).
+pub(crate) async fn change<T, F>(asked_by: Option<&Entered>, change: F) -> laravel::Result<Made<T>>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
     let mut tries = 1;
     loop {
-        match transaction_within(TAKES, change.clone()).await {
+        let seconds = asked_by.map_or(Ok(TAKES), |entered| entered.actor.access.seconds_left(TAKES))?;
+        let change = change.clone();
+        match made_within(seconds, async |tx| filing::settled_after(change(tx)).await).await {
             Err(error) if tries < ATTEMPTS && was_in_the_way(&error) => tries += 1,
             ended => return ended,
         }
@@ -395,7 +404,11 @@ fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
 /// What a person is told of a change that ended with `error` and may be sent again. `None` for any other
 /// error, which is one of the site's.
 pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
-    if error.is::<TimedOut>() {
+    if error.is::<NotKnown>() {
+        return Some(NOT_SAID);
+    }
+    // At its own limit, or at the end of what its request had.
+    if error.status().as_u16() == 504 {
         return Some(TOO_LONG);
     }
 
@@ -404,6 +417,10 @@ pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
 
 /// What a person is told of a change that was given up after [`TAKES`] seconds.
 const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";
+
+/// What a person is told of a change that may have been made and may not.
+const NOT_SAID: &str =
+    "The database did not say whether this was made. Look how it stands now before you send it again.";
 
 /// What a person is told when the database ended their change on every try.
 const IN_THE_WAY: &str =

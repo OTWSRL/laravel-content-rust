@@ -1422,22 +1422,29 @@ pub(crate) async fn create<U: AdminUser>(
     let values = values.clone();
 
     actor::to_the_end(async move {
-        let added = slug_taken(actor::change(async |tx| Box::pin(add::<U>(tx, kind, &entered, &values)).await).await)?;
-        // Said once the entry is kept, and by the task that added it.
-        if let Ok((entry, filed)) = &added {
-            filed.told(entry.author_id);
-            let [put, _] = filed.keys();
-            tracing::info!(
-                actor = %entry.author_id,
-                entry = %entry.id,
-                kind = kind.name(),
-                status = entry.status.name(),
-                put,
-                "Content: an entry was added"
-            );
-        }
+        let added = actor::change(Some(&entered), async |tx| {
+            Box::pin(add::<U>(tx, kind, &entered, &values)).await
+        })
+        .await;
+        // Said once the entry is kept, or may be, and by the task that added it.
+        let added = added.and_then(|made| {
+            made.said(|added, kept| {
+                let Ok((entry, filed)) = added else { return };
+                filed.told(entry.author_id, kept);
+                let [put, _] = filed.keys();
+                tracing::info!(
+                    actor = %entry.author_id,
+                    entry = %entry.id,
+                    kind = kind.name(),
+                    status = entry.status.name(),
+                    put,
+                    kept,
+                    "Content: an entry was added"
+                );
+            })
+        });
 
-        Ok(added.map(|(entry, _)| entry.id.to_string()))
+        Ok(slug_taken(added)?.map(|(entry, _)| entry.id.to_string()))
     })
     .await
 }
@@ -1494,6 +1501,33 @@ enum Saved {
     /// what this try knew and what it then held. Nothing was written. It carries the parent the
     /// page's row names now, for the next try to go by.
     Meanwhile(Option<i64>),
+}
+
+impl Saved {
+    /// Said once the change is kept, or may be, and by the task that made it.
+    fn told(&self, kind: Kind, kept: Option<&str>) {
+        let Self::Done {
+            actor,
+            entry,
+            status,
+            filed,
+        } = self
+        else {
+            return;
+        };
+        filed.told(*actor, kept);
+        let [put, taken] = filed.keys();
+        tracing::info!(
+            actor = %actor,
+            entry = %entry,
+            kind = kind.name(),
+            status = status.name(),
+            put,
+            taken,
+            kept,
+            "Content: an entry was changed"
+        );
+    }
 }
 
 /// Saves an entry, inside a transaction.
@@ -1771,7 +1805,7 @@ pub(crate) async fn update<U: AdminUser>(
                 }
                 _ => None,
             };
-            let saved = actor::change(async |tx| {
+            let saved = actor::change(Some(&entered), async |tx| {
                 Ok(
                     match Box::pin(save::<U>(tx, kind, id, &request, named, looked.as_ref())).await? {
                         Saved::Refused(invalid) => Err(invalid),
@@ -1779,7 +1813,8 @@ pub(crate) async fn update<U: AdminUser>(
                     },
                 )
             })
-            .await;
+            .await
+            .and_then(|made| made.said(|saved, kept| saved.iter().for_each(|saved| saved.told(kind, kept))));
             // A save that found the page, or the line above its new parent, moved between what
             // it knew and what it held wrote nothing and has let go of everything. It is run
             // again from its start, in a transaction of its own, by what the rows said; after
@@ -1790,29 +1825,8 @@ pub(crate) async fn update<U: AdminUser>(
                 saved => break saved,
             }
         };
-        let saved = slug_taken(saved)?;
-        // Said once the change is kept, and by the task that made it.
-        if let Ok(Saved::Done {
-            actor,
-            entry,
-            status,
-            filed,
-        }) = &saved
-        {
-            filed.told(*actor);
-            let [put, taken] = filed.keys();
-            tracing::info!(
-                actor = %actor,
-                entry = %entry,
-                kind = kind.name(),
-                status = status.name(),
-                put,
-                taken,
-                "Content: an entry was changed"
-            );
-        }
 
-        Ok(saved)
+        slug_taken(saved)
     })
     .await?;
 

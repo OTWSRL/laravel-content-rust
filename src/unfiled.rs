@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use laravel::console::{Command, Console, clap};
 use laravel::db::{self, Condition, col};
 use laravel::time::ToSpan;
+use otwdesign_admin::{NotKnown, change_within};
 use spatie_tags::{Tag, Taggable};
 
 use crate::actor::{self, Again};
@@ -85,7 +86,8 @@ pub(crate) async fn are_left() -> laravel::Result<()> {
 
 /// Whether posts that were left at `unfiled_at` are nobody's work any more.
 pub(crate) fn is_left(unfiled_at: i64) -> bool {
-    now().saturating_sub(unfiled_at) > NOBODY_WORKS_AFTER
+    // A sign from ahead of now is from a clock that is: by more than a minute, it is nobody's either.
+    now().abs_diff(unfiled_at) > NOBODY_WORKS_AFTER.unsigned_abs()
 }
 
 /// The sign that somebody files the posts that are left: what is written down of them, as whoever does it
@@ -98,14 +100,9 @@ struct Sign {
 impl Sign {
     /// Takes over what is written down, if anything is.
     async fn take() -> laravel::Result<Self> {
-        let last = db::table(STATE)
-            .filter(the_row())
-            .use_write_connection()
-            .pluck::<Option<i64>>("unfiled_at")
-            .await?
-            .into_iter()
-            .next()
-            .flatten();
+        let last = db::table(STATE).filter(the_row()).use_write_connection();
+        let last = looked(last.pluck::<Option<i64>>("unfiled_at")).await?;
+        let last = last.into_iter().next().flatten();
         let mut sign = Self {
             last,
             given: Instant::now(),
@@ -121,8 +118,8 @@ impl Sign {
         };
         let written = db::table(STATE)
             .filter(the_row() & col("unfiled_at").eq(last))
-            .update(db::values! { unfiled_at: new })
-            .await?;
+            .update(db::values! { unfiled_at: new });
+        let written = change_within(SIGNS_WITHIN, written).await?;
         self.last = new.filter(|_| written > 0);
         self.given = Instant::now();
 
@@ -208,7 +205,7 @@ pub(crate) async fn file_later() {
     }
     let begun = laravel::task::background(async move {
         let mut running = Running { rounds, ended: false };
-        let mut filed = 0;
+        let mut filed = Filed::default();
         let ended = loop {
             if let Err(error) = every_round(&mut filed, true).await {
                 break Err(error);
@@ -217,7 +214,12 @@ pub(crate) async fn file_later() {
                 break Ok(());
             }
         };
-        tracing::info!(posts = %filed, "Content: posts without a category were put under the default one");
+        tracing::info!(
+            posts = %filed.posts,
+            refused = %filed.refused,
+            held = %filed.held,
+            "Content: posts without a category were put under the default one"
+        );
         if let Err(error) = ended {
             stopped(&error);
         }
@@ -237,43 +239,167 @@ fn stopped(error: &laravel::Error) {
     );
 }
 
+/// How long one look at the posts may take, in seconds. Nothing is held for it: the limit is there for a connection
+/// that falls silent, which would keep this copy of the application from ever filing again.
+const LOOKS_WITHIN: i64 = 30;
+/// And how long a sign may, which waits for a deletion that holds the row.
+const SIGNS_WITHIN: u16 = 10;
+
+/// `look`, given up at its limit.
+pub(crate) async fn looked<T>(look: impl Future<Output = laravel::Result<T>>) -> laravel::Result<T> {
+    laravel::task::timeout(LOOKS_WITHIN.seconds(), look).await?
+}
+
+/// What a change that failed was refused for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// For what it asked: another may be let through.
+    OfThis,
+    /// Somebody else held what it needed for longer than it waits.
+    TooLong,
+    /// For whatever is asked: there is no database to ask, or nobody knows what became of the change.
+    OfAnything,
+}
+
+impl Refusal {
+    pub(crate) fn of(error: &laravel::Error) -> Self {
+        if error.is::<NotKnown>() {
+            return Self::OfAnything;
+        }
+        match error.downcast_ref::<db::DatabaseError>() {
+            Some(db::DatabaseError::Database(server)) if server.kind == db::ErrorKind::LostConnection => {
+                Self::OfAnything
+            }
+            Some(db::DatabaseError::Database(_) | db::DatabaseError::ColumnDecode { .. }) => {
+                if actor::ended_by_the_database(error) {
+                    Self::TooLong
+                } else {
+                    Self::OfThis
+                }
+            }
+            Some(_) => Self::OfAnything,
+            None if error.status().as_u16() == 504 || error.is::<Again>() => Self::TooLong,
+            None => Self::OfThis,
+        }
+    }
+}
+
+/// What going through the posts has come to.
+#[derive(Debug, Default)]
+struct Filed {
+    posts: usize,
+    /// Those that are left without a category, and named in the log: refused by the database, or by a listener of
+    /// the application's.
+    refused: usize,
+    /// Those that something else held for longer than a change waits. They are gone on with later.
+    held: usize,
+}
+
+/// After how many posts that are held, one after the other, the rest of the few beside them are left as well. Each is waited
+/// for as long as a change may take.
+const HELD_IN_A_ROW: usize = 5;
+/// How many are left so before the rest waits for another time.
+const HELD_AT_MOST: usize = 100;
+
+impl Filed {
+    /// Files `few`, which had no category a moment ago: in one change, or one by one where that is refused, so that a
+    /// post that can't be filed keeps no other from it. It fails where going on is of no use: without a database, or
+    /// where something holds post after post.
+    async fn put(&mut self, few: &[i64], sign: &mut Sign) -> laravel::Result<()> {
+        match filed_together(few).await {
+            Ok(posts) => {
+                self.posts += posts;
+                return Ok(());
+            }
+            Err(error) if Refusal::of(&error) == Refusal::OfAnything => return Err(error),
+            Err(_) => {}
+        }
+        let (mut refused, mut why, mut in_a_row, mut ended) = (Vec::new(), None, 0, Ok(()));
+        for (number, post) in few.iter().enumerate() {
+            sign.give().await?;
+            let error = match filed_together(&[*post]).await {
+                Ok(posts) => {
+                    self.posts += posts;
+                    in_a_row = 0;
+                    continue;
+                }
+                Err(error) => error,
+            };
+            match Refusal::of(&error) {
+                Refusal::OfAnything => return Err(error),
+                Refusal::OfThis => {
+                    refused.push(*post);
+                    (why, in_a_row) = (Some(error), 0);
+                }
+                Refusal::TooLong => {
+                    self.held += 1;
+                    in_a_row += 1;
+                    if self.held >= HELD_AT_MOST {
+                        ended = Err(error);
+                        break;
+                    }
+                    if in_a_row == HELD_IN_A_ROW {
+                        self.held += few.len() - number - 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(why) = why {
+            self.refused += refused.len();
+            // One line for all of them, however many a site has.
+            tracing::error!(
+                entries = ?refused,
+                error = %why,
+                "Content: posts without a category couldn't be put under the default one, and are left without. The reason \
+                 is the last one's. `content:file-posts` tries them again, and so does whoever saves one"
+            );
+        }
+
+        ended
+    }
+}
+
+/// Files `posts` in a change of their own, and says how many had no category still.
+async fn filed_together(posts: &[i64]) -> laravel::Result<usize> {
+    let change = actor::change(None, async |_| Box::pin(file(posts)).await).await?;
+    let (posts, _) = change.said(|(_, made), kept| {
+        if let Some(made) = made {
+            made.told("the application", kept);
+        }
+    })?;
+
+    Ok(posts)
+}
+
 /// Goes through the posts once, in the order of their keys, puts those without a category under the default
-/// one, and adds to `filed` how many that were. One that `rests` gives the others as much time as it
+/// one, and counts them in `filed`. One that `rests` gives the others as much time as it
 /// takes, and ends when the application is told to stop: a stop waits for work like this, and a
 /// deployment for the stop.
-async fn every_round(filed: &mut usize, rests: bool) -> laravel::Result<()> {
+async fn every_round(filed: &mut Filed, rests: bool) -> laravel::Result<()> {
     let mut after = None;
+    let held = filed.held;
     let mut sign = Sign::take().await?;
     loop {
-        let began = Instant::now();
+        let mut began = Instant::now();
         let posts = db::table(TABLE).filter(of_kind(Kind::Post));
         let posts = match after {
             Some(after) => posts.filter(col("id").gt(after)),
             None => posts,
         };
-        let mut posts: BTreeSet<i64> = posts
-            .order_by(col("id").asc())
-            .limit(LOOKED_AT)
-            .use_write_connection()
-            .pluck::<i64>("id")
-            .await?
-            .into_iter()
-            .collect();
+        let posts = posts.order_by(col("id").asc()).limit(LOOKED_AT).use_write_connection();
+        let mut posts: BTreeSet<i64> = looked(posts.pluck::<i64>("id")).await?.into_iter().collect();
         let Some(last) = posts.last() else {
-            return sign.done().await;
+            // Where somebody held one, what is written down stays, and whoever comes by later goes on with it.
+            return if filed.held > held { Ok(()) } else { sign.done().await };
         };
         after = Some(*last);
-        for categorised in term::categorised(&posts, &[]).await? {
+        for categorised in looked(term::categorised(&posts, &[])).await? {
             posts.remove(&categorised);
         }
         let posts: Vec<i64> = posts.into_iter().collect();
-        let mut began = began;
         for few in posts.chunks(AT_ONCE) {
-            let (put, made) = actor::change(async |_| Box::pin(file(few)).await).await?;
-            *filed += put;
-            if let Some(made) = made {
-                made.told("the application");
-            }
+            filed.put(few, &mut sign).await?;
             sign.give().await?;
             began = rested(began, rests).await?;
         }
@@ -286,7 +412,7 @@ async fn every_round(filed: &mut usize, rests: bool) -> laravel::Result<()> {
 
 /// Rests for as long as the work since `began` took, where it `rests` at all, and says when the next
 /// begins.
-async fn rested(began: Instant, rests: bool) -> laravel::Result<Instant> {
+pub(crate) async fn rested(began: Instant, rests: bool) -> laravel::Result<Instant> {
     if rests {
         laravel::task::sleep(i64::try_from(began.elapsed().as_millis())?.milliseconds()).await;
         // Refused, as every new work is, once it is stopping.
@@ -336,17 +462,30 @@ pub(crate) struct FilePosts;
 
 impl Command for FilePosts {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        let mut filed = 0;
+        let mut filed = Filed::default();
         every_round(&mut filed, false).await?;
-        match filed {
-            0 => console.success("Every post has a category."),
-            1 => console.success("1 post had no category, and is under the default one now."),
-            posts => console.success(format!(
+        match (filed.posts, filed.refused + filed.held) {
+            (0, 0) => console.success("Every post has a category."),
+            (0, _) => {}
+            (1, _) => console.success("1 post had no category, and is under the default one now."),
+            (posts, _) => console.success(format!(
                 "{posts} posts had no category, and are under the default one now."
             )),
         }
+        if filed.held > 0 {
+            console.error(format!(
+                "Posts without a category that something else is changing: {}. Run this again in a moment.",
+                filed.held
+            ));
+        }
+        if filed.refused > 0 {
+            console.error(format!(
+                "Posts that couldn't be put under it: {}. The log says which and why.",
+                filed.refused
+            ));
+        }
 
-        Ok(0)
+        Ok(u8::from(filed.refused + filed.held > 0))
     }
 }
 

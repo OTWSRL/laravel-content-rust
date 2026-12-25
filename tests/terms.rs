@@ -596,7 +596,7 @@ async fn a_form_opened_before_someone_elses_change_saves_nothing(app: Applicatio
 }
 
 /// What the application made through Spatie's package, with no row of this package's, is on the
-/// screens all the same, and is given its row when it is saved there.
+/// screens all the same, and is given its row when it is saved there, or by whoever saw it there.
 #[laravel::test(app = create)]
 async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
@@ -615,11 +615,18 @@ async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Ap
         (column(&listed, "name"), column(&listed, "slug")),
         (vec!["Shop".into()], vec!["shop".into()])
     );
-    // Until then no other is put under it: this package keeps what is under what.
-    assert_eq!(
-        choices(&app, &eves, "/admin/categories", "parent").await,
-        Vec::<String>::new()
-    );
+    // From then on another can be put under it: this package keeps what is under what, and has its row now.
+    let mut offered = Vec::new();
+    for _ in 0..100 {
+        offered = choices(&app, &eves, "/admin/categories", "parent").await;
+        if !offered.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(offered, ["Shop"]);
+    // Not at every page that is opened: one that comes to have none in the same minute waits.
+    db::table("content_terms").delete().await?;
     // A tag with no name in the application's language goes by the first it has.
     let mut listed = column(&page(&app, &eves, "/admin/tags").await, "name");
     listed.sort();

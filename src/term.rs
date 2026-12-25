@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::entry::{Entry, Loose, driver};
-use crate::{slug, unfiled};
+use crate::slug::{self, Slug};
+use crate::unfiled;
 
 /// The package's own table, a row for each category and each tag.
 pub(crate) const TERMS: &str = "content_terms";
@@ -140,17 +141,23 @@ pub(crate) fn in_order(name: &str) -> String {
 pub(crate) fn name_in_small_letters() -> Expr {
     let locale = locale();
     let name = match driver() {
-        // Of a name that holds the character U+0000 it keeps the text as it was written and reads nothing: asked
-        // for a part of it, it ends the whole statement. That name is none here, and the tag can be deleted. A
-        // backslash that somebody typed is written as two, so the six signs alone aren't the character.
+        // It keeps a name as the text it was written as, and reads one that holds the character U+0000 or half of one
+        // of the characters that JSON writes as two only to end the whole statement. Such a name is none here, and the
+        // tag can be deleted. Two backslashes are one that somebody typed, and begin nothing.
         Some(Driver::Postgres) => {
+            let written = "replace(tags.name::text, '\\\\', '__')";
+            let half = "[0-9a-fA-F]{2}";
             format!(
-                "case when strpos(tags.name::text, '\\u0000') = 0 \
-                 or tags.name::text !~ '(^|[^\\\\])(\\\\\\\\)*\\\\u0000' then tags.name->>'{locale}' end"
+                "case when strpos(tags.name::text, '\\u') = 0 \
+                 or tags.name::text !~ '\\\\u([dD][89a-fA-F]|0000)' \
+                 or (strpos({written}, '\\u0000') = 0 \
+                 and regexp_replace({written}, '\\\\u[dD][89abAB]{half}\\\\u[dD][c-fC-F]{half}', '_', 'g') \
+                 !~ '\\\\u[dD][89a-fA-F]') then tags.name->>'{locale}' end"
             )
         }
         Some(Driver::MySql | Driver::MariaDb) => format!("json_unquote(json_extract(tags.name, '$.\"{locale}\"'))"),
-        _ => format!("json_extract(tags.name, '$.\"{locale}\"')"),
+        // It keeps any text there, and ends the whole statement at one that isn't JSON.
+        _ => format!("case when json_valid(tags.name) then json_extract(tags.name, '$.\"{locale}\"') end"),
     };
 
     // A language's name, held to letters, digits, `-` and `_` when the application started.
@@ -168,10 +175,10 @@ pub(crate) fn name_holds(typed: &str) -> Condition {
 
 /// The slug `name` makes. A name that leaves nothing of itself in Latin letters (three
 /// exclamation marks) makes one of its characters' numbers, so that two such names are two tags.
-pub(crate) async fn slug_of(kind: TermKind, name: &str) -> laravel::Result<String> {
+pub(crate) async fn slug_of(kind: TermKind, name: &str) -> laravel::Result<Slug> {
     let made = slug::made_from(name, "", db::table(TERMS)).await?;
     if !made.is_empty() {
-        return Ok(slug::cut(&made));
+        return Ok(Slug::of(&made));
     }
     let numbers: Vec<String> = name
         .chars()
@@ -179,7 +186,7 @@ pub(crate) async fn slug_of(kind: TermKind, name: &str) -> laravel::Result<Strin
         .map(|character| format!("{:x}", u32::from(character)))
         .collect();
 
-    Ok(slug::cut(&format!("{}-{}", kind.noun().0, numbers.join("-"))))
+    Ok(Slug::of(&format!("{}-{}", kind.noun().0, numbers.join("-"))))
 }
 
 /// A category as the tree holds it.
@@ -407,6 +414,18 @@ impl Pivot {
     /// Those that say what entries carry.
     pub(crate) fn of_entries(&self) -> Builder {
         self.of_anything().filter(col(self.carrier()).eq(CARRIER))
+    }
+
+    /// The same as a condition by which SQLite looks for nothing: marked so, no index begins with it.
+    pub(crate) fn is_an_entrys_link(&self) -> Condition {
+        let quoted: Vec<String> = self
+            .carrier()
+            .split('.')
+            .map(|part| format!("\"{}\"", part.replace('"', "\"\"")))
+            .collect();
+
+        // Spatie's own setting, quoted.
+        db::expr(db::raw!(AssertSqlSafe(format!("+{}", quoted.join("."))))).eq(CARRIER)
     }
 
     /// The column that names the entry, with its table.

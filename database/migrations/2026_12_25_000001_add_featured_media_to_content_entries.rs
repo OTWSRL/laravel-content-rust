@@ -8,6 +8,11 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    // MySQL and MariaDB keep the column as soon as it is made, whether or not the run gets to say that it was.
+    if tx.schema().has_column("content_entries", "featured_media").await? {
+        return Ok(());
+    }
+
     tx.schema()
         .alter("content_entries", |table| {
             table.big_integer("featured_media").nullable();

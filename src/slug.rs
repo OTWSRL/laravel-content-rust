@@ -41,6 +41,24 @@ pub(crate) fn plain(text: &str) -> String {
     slug.trim_end_matches('-').to_owned()
 }
 
+/// The slug a name of a category or a tag makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Slug {
+    pub(crate) text: String,
+    /// Whether it stands for all of the name: one as long as a slug is cut to may be the beginning of another.
+    pub(crate) whole: bool,
+}
+
+impl Slug {
+    /// `made`, cut as any other ([`cut`]).
+    pub(crate) fn of(made: &str) -> Self {
+        Self {
+            text: cut(made),
+            whole: made.len() < MAX - ROOM,
+        }
+    }
+}
+
 /// A slug made from a title, cut to leave room for the number that may have to make it unique.
 /// A slug that a person typed is never cut: one that is too long is refused.
 pub(crate) fn cut(slug: &str) -> String {

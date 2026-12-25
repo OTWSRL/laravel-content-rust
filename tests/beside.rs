@@ -12,9 +12,9 @@ use laravel::event::Event;
 use laravel::model::{Created, Deleted};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status, TermKind, categories, find_term, tags};
+use otwdesign_content::{Entry, Kind, Status, TermKind, categories, find_term, published, tags};
 use serde_json::{Value, json};
-use spatie_tags::{HasTags, Tag, Taggable, Tags};
+use spatie_tags::{HasTags, Tag, Tags};
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 const TAG: &str = "content_tag";
@@ -51,20 +51,6 @@ async fn offered(app: &Application, session: &TestResponse, typed: &str) -> Vec<
         .iter()
         .filter_map(|one| Some(one[0].as_str()?.to_owned()))
         .collect()
-}
-
-async fn names_on(id: i64) -> laravel::Result<Vec<String>> {
-    let mut names: Vec<String> = Taggable::<Tag>::for_model("content_entry", id)
-        .tags()
-        .get()
-        .await?
-        .into_iter()
-        .filter(|tag| tag.r#type.as_deref() == Some(TAG))
-        .filter_map(|tag| Some(tag.name.0["en"].as_str()?.to_owned()))
-        .collect();
-    names.sort();
-
-    Ok(names)
 }
 
 /// A row written inside the application's own change would wait for others, and have others wait, in an
@@ -161,6 +147,63 @@ async fn a_tag_of_another_type_is_none_of_this_packages_any_more(app: Applicatio
     // From one kind to the other.
     becomes(rust, CATEGORY).await?;
     assert_eq!(row_of(rust).await?, kept(CATEGORY, "rust"));
+
+    Ok(())
+}
+
+/// The same, where a query took the type from it and nobody was told: the row of this package's says still what it was,
+/// and nothing goes by that.
+#[laravel::test(app = create)]
+async fn a_type_that_a_query_changed_counts_at_once(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let news = add_category(&app, &eves, "News", None).await?;
+    let local = add_category(&app, &eves, "Local", Some(news)).await?;
+    add(&app, &eves, "tags", &[("name", "Rust")]).await.assert_redirect();
+    let rust = term(TAG, "Rust").await?;
+    for (title, under) in [("One", [news, rust]), ("Two", [local, rust])] {
+        let post = plant(Kind::Post, &eve, title, Status::Publish, moment(NOW)).await?;
+        post.taggable().attach(&under).await?;
+    }
+    let all = || published(Kind::Post);
+    let read = async || -> laravel::Result<[u64; 3]> {
+        Ok([
+            all().tagged("rust").count().await?,
+            all().in_category("news").count().await?,
+            all().in_category("local").count().await?,
+        ])
+    };
+    assert_eq!(read().await?, [2, 2, 1]);
+    let becomes = async |id: i64, kind: &'static str| {
+        db::table("tags")
+            .filter(col("id").eq(id))
+            .update(values! { type: kind })
+            .await
+    };
+    // In other capitals it is another type, though MySQL and MariaDB hold it for the same.
+    for kind in ["colour", "Content_Tag"] {
+        becomes(rust, kind).await?;
+        assert_eq!(read().await?, [0, 2, 1], "{kind}");
+    }
+    for kind in ["colour", "Content_Category"] {
+        becomes(local, kind).await?;
+        assert_eq!(read().await?, [0, 1, 0], "{kind}");
+    }
+    becomes(local, CATEGORY).await?;
+    becomes(news, "colour").await?;
+    assert_eq!(read().await?, [0, 0, 1]);
+
+    // The default one, too: a post without a category isn't put under what is none any more.
+    let default = term(CATEGORY, "Uncategorized").await?;
+    becomes(default, "colour").await?;
+    add(&app, &eves, "posts", &[("title", "Three"), ("status", "draft")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    let new = term(CATEGORY, "Uncategorized").await?;
+    assert_ne!(new, default);
+    assert_eq!(carried(titled("Three").await?.id).await?, [new]);
+    let default_ones = db::table("content_terms").filter(col("default_of").is_not_null());
+    assert_eq!(default_ones.pluck::<i64>("tag_id").await?, [new]);
 
     Ok(())
 }

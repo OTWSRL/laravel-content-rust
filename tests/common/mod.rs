@@ -21,7 +21,7 @@ use spatie_permission::{HasRoles, PermissionRegistrar};
 pub mod log;
 pub mod pictures;
 
-laravel::db::migrations!(fn migrations = "tests/migrations");
+laravel::db::migrations!(pub fn migrations = "tests/migrations");
 
 pub const PASSWORD: &str = "correct-horse-battery";
 
@@ -525,6 +525,21 @@ pub async fn terms_called(kind: &str, name: &str) -> laravel::Result<Vec<i64>> {
         .filter(|tag| tag.name.0["en"] == name)
         .map(|tag| tag.id)
         .collect())
+}
+
+/// The names of the tags the entry `id` carries, in their order.
+pub async fn names_on(id: i64) -> laravel::Result<Vec<String>> {
+    let mut names: Vec<String> = spatie_tags::Taggable::<spatie_tags::Tag>::for_model("content_entry", id)
+        .tags()
+        .get()
+        .await?
+        .into_iter()
+        .filter(|tag| tag.r#type.as_deref() == Some("content_tag"))
+        .filter_map(|tag| Some(tag.name.0["en"].as_str()?.to_owned()))
+        .collect();
+    names.sort();
+
+    Ok(names)
 }
 
 /// The keys of what the entry `id` carries in Spatie's table, in the order of the keys.

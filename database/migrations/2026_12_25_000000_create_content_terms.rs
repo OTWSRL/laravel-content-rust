@@ -8,7 +8,27 @@
 //! tag, by the tag's own key. It goes when the tag goes, whoever deletes it. `content_state` is one
 //! row for all of them.
 
-use laravel::db::Transaction;
+use laravel::db::{AssertSqlSafe, Transaction};
+
+/// Drops `table`, one of this package's own, when it is there, so that it is made again. MySQL and MariaDB keep each table
+/// as it is made, so a run that was cut short has left some, perhaps without their indexes. Nothing is
+/// written to one before a run is over, so one with more rows than the run writes itself (`written_here`) is
+/// something else's.
+async fn begin_again(tx: &mut Transaction<'_>, table: &'static str, written_here: i64) -> laravel::Result<()> {
+    if !tx.schema().has_table(table).await? {
+        return Ok(());
+    }
+    let counted = AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}"));
+    let there: Option<i64> = tx.query(counted).scalar().await?;
+    if there > Some(written_here) {
+        return Err(laravel::Error::msg(format!(
+            "`{table}`, which categories and tags are to be kept in, is there and has rows, though `migrate` has never \
+             made it to the end. Look at what it holds. Rename it, and run `migrate` again: it then makes the table."
+        )));
+    }
+
+    tx.schema().drop(table).await
+}
 
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
@@ -38,7 +58,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 "categories and tags are kept in the tables `tags` and `{table}` of the spatie-laravel-tags \
                  package. This database has a table of one of those names that is not that package's, or only one \
                  of the two. Rename the table that is in the way and run `migrate` again: it then makes both. \
-                 (Another name for `{table}` can be set with TAGS_TABLE. `tags` has no other name.)",
+                 (Another name for `{table}` can be set with TAGS_TABLE. `tags` has no other name.) Where an earlier \
+                 `migrate` was cut short, which leaves one of the two on MySQL and MariaDB, that one is empty and can \
+                 be dropped instead.",
                 table = config.table,
             )));
         }
@@ -46,6 +68,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         spatie_tags::migrate(tx).await?;
     }
 
+    begin_again(tx, "content_terms", 0).await?;
     tx.schema()
         .create("content_terms", |table| {
             // A table made on MySQL or MariaDB takes its database's character set unless it
@@ -80,6 +103,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
     // One row, which is there from the start. Every change to the tree of categories holds it, so that no two of
     // them are made at once and a post that is saved waits for none.
+    begin_again(tx, "content_state", 1).await?;
     tx.schema()
         .create("content_state", |table| {
             table.id();

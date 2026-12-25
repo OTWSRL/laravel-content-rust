@@ -2752,6 +2752,7 @@ dependencies = [
  "spatie-laravel-tags",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "unicode-properties",
 ]
 
