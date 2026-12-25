@@ -2,8 +2,11 @@
 //! much there is.
 //!
 //! A category or a tag is found by the slug this package keeps, which is unique among its kind and
-//! stays when the name changes: that is its address. One that something else made through Spatie's
-//! package has none until it is saved on its screen, and is in none of these answers.
+//! stays when the name changes: that is its address. One that a query wrote into Spatie's table, past
+//! that package, has none until it is saved on its screen, and is in none of these answers.
+//!
+//! What nobody has approved is not in them either: whoever may write a post can name a tag, so a tag is
+//! read here once a published post has it.
 
 use std::collections::{BTreeMap, HashSet};
 

@@ -104,7 +104,9 @@ tables have no place for: a parent, a description, a slug that is unique, and wh
 makes Spatie's own two tables, `tags` and `taggables`, by that package's own function, when the database has
 neither:
 
-- an application that uses Spatie's tags already keeps its tables as they are, and its own tags beside these. Its own
+- an application that uses Spatie's tags already keeps its tables as they are, and its own tags beside these. The
+  package's have types of their own, `content_category` and `content_tag`: a tag of any other type is on none of its
+  screens, in none of its suggestions and in no page, and nothing here renames or deletes it. The application's own
   migration for them has to come first by its name, as one of a date before `2026_12_25` does; one of a later date
   that calls `spatie_tags::migrate` finds the tables made, and fails: take that call out;
 - where a table named `tags` or `taggables` is something else's, or only one of the two is there, the migration
@@ -710,8 +712,9 @@ of categories to tick, each under its parent, and a box of tags to type, which s
 and offers the most used ones. The list of posts shows both, and is narrowed to a category and those under it. Pages
 have neither.
 
-- **They are Spatie's tags**, of the types `category` and `post_tag`, on entries under the name `content_entry`.
-  Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and nowhere else.
+- **They are Spatie's tags**, of the types `content_category` and `content_tag`, on entries under the name
+  `content_entry`. Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and
+  nowhere else.
   What Spatie keeps no place for is in `content_terms`, a row for each, which goes when the tag goes.
 - **"+ Add Category"** under the box of categories opens a name and a list of parents, as in WordPress. The new
   category is made there and then, as on the Categories screen and by the same rules, and stands ticked in the box.
@@ -724,7 +727,14 @@ have neither.
   (`the_default_category_is_offered_no_delete_on_its_row_nor_on_its_screen`).
 - **Deleting a category deletes no post.** The categories under it go to its parent, and the posts that had no
   other category to the default one (`a_deleted_category_leaves_its_children_to_its_parent_and_its_posts_to_the_default`).
-  Deleting a tag takes it off its posts.
+  Deleting a tag takes it off its posts. Up to fifty such posts are filed in the deletion itself. Where there are more
+  the deletion is answered at once and says that its posts are being put under the default one: that goes on beside
+  everything else, fifty posts at a time, as work of the copy of the application that was asked, and rests as long as it
+  works. When that copy is stopped meanwhile, the rest of the posts are under no category, which is what posts from
+  before this version are too: each is given the default one when it is saved, and
+  `cargo run -- content:file-posts` files them all. It can be run at any time and any number of times.
+- **What other records of the application carry is left.** An application may put one of these tags on records of its
+  own as well. Such a category or tag isn't deleted from here, since those would lose it, and the notice names it.
 - **The slug is the address.** It is made of the name when none is typed, is the only one of its kind (a category and
   a tag may share one), and stays when the name changes. Spatie's own table has a slug beside each name, which that
   package makes again with every new name: read this package's.
@@ -735,9 +745,10 @@ have neither.
 - **Limits:** 50 categories and tags together on a post, 200 characters of a name and of a slug, 5,000 of a
   description, ten levels of categories. Each is refused in words at its field, with everything that was typed kept.
 - **What an application's own code files** follows Spatie's API on the entry (`post.taggable()`, `HasTags`). Give the
-  type when the tags of a post are replaced: `sync_with_type(&ids, Some("post_tag"))`. The plain `sync` takes the
-  categories off as well. A tag made that way has no row in `content_terms`: the screens and the forms show it, and
-  it has an address once it is saved on its screen or typed on a post. An entry deleted through its model
+  type when the tags of a post are replaced: `sync_with_type(&ids, Some("content_tag"))`. The plain `sync` takes the
+  categories off as well. A tag of these two types that is made or renamed through Spatie's package, wherever, has its
+  row in `content_terms` from that moment, with an address made of its name. One that a query writes into Spatie's table
+  has none: the screens and the forms show it, and it has an address once it is saved on its screen. An entry deleted through its model
   (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a query's `delete()`, leaves
   Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
 
@@ -750,6 +761,11 @@ Left as it is:
   one: the index on the slug sees to that.
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
+- **A name is found by the language it was written for.** After `CONTENT_LOCALE` is changed on a site whose tags have
+  names in both languages, one that is typed by its name in the new language is made again, until the old one is saved on
+  its screen.
+- **Whoever may write a post may make any number of tags**, fifty a post and save, as in WordPress. They cost the site
+  the row and nobody a wait ("What a page costs").
 
 ## Featured images
 
@@ -803,7 +819,9 @@ pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
 let latest = published(Kind::Post).limit(10).get().await?;
 ```
 
-Categories and tags, each function one statement however much there is:
+Categories and tags, each function one statement however much there is. A tag is among them once a post that is
+published has it: whoever may write a post can name a tag, and until the post is approved that name is nobody's to read.
+A category is public as it is made, since only whoever holds `manage_categories` makes one.
 
 ```rust
 use otwdesign_content::{TermKind, categories, filed, find_term, post_counts, tags};
@@ -842,8 +860,9 @@ for post in &posts {
 ```
 
 A slug that no category or tag has finds nothing, and `in_category` and `tagged` then give no entries: ask
-`find_term` first where the page should answer 404. It is compared as it is stored, on every database: `News` doesn't
-answer for `news`. `site/src/pages.rs` has the pages of a category and of a tag, a post's own links to both, and the
+`find_term` first where the page should answer 404. It finds a category whether it has posts or not, as WordPress does,
+and a tag that no published post has not at all, where WordPress answers with an empty page under its name. A slug is
+compared as it is stored, on every database: `News` doesn't answer for `news`. `site/src/pages.rs` has the pages of a category and of a tag, a post's own links to both, and the
 categories with their counts on the home page.
 
 `text` there is the application's own escaping (`&`, `<`, `>`, `"`, `'`), or its template engine's.
@@ -938,8 +957,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
 | Restoring pages, posts | 8, 9 |
 | Deleting posts for good | 11, and one more for each post: Spatie's package takes the tags off one post at a time |
-| Adding, saving, deleting a category | 12 (13 on MySQL), 14, 10; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category |
-| Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 7; and one for each tag after the first |
+| Adding, saving, deleting a category | 12 (13 on MySQL), 14, 11; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category, where they are fifty at most |
+| Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 8; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
@@ -1009,11 +1028,28 @@ Three costs do grow, each inside one query:
   entries of one person's belongs on a database server.
 - The categories are read whole, their names and what each is under, for the filter above the list of posts, for a
   post's form, and for their own screen, which also reads their descriptions; so are the tags of the site when the
-  Tags screen, a suggestion or a tag that isn't known yet looks for a name, inside the database: Spatie's table has
-  no index on names.
+  Tags screen or a suggestion looks for a part of a name, inside the database and with nothing held: Spatie's table has
+  no index on names. A tag that is typed on a post is found by its whole name, by an index of this package's own.
+  Measured on 25 December 2026 with a release build on the same machine, on a site with 100,000 tags and its database in
+  a container (SQLite: a file):
+
+  | | PostgreSQL | MySQL | MariaDB | SQLite |
+  | --- | --- | --- | --- | --- |
+  | A draft saved with 49 tags nobody has used | 0.06 s | 0.1 s | 0.07 s | 0.01 s |
+  | Twelve of those at once, the slowest | 0.2 s | 0.3 s | 0.2 s | 0.4 s |
+  | The Tags screen, and a search of it | 0.1 s, 0.3 s | 0.2 s, 0.5 s | 0.1 s, 0.6 s | 0.1 s, 0.2 s |
+
 - Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
-  in a savepoint, which is two more words with the server. One that is the only category of thousands of posts takes
-  thousands of statements in its one change, and every other change of a category waits for it.
+  in a savepoint, which is two more words with the server: fifty at most in the deletion, during which every other
+  change of a category waits for it, and the rest afterwards, fifty in a change. Measured as above, with a category that
+  was the only one of 20,000 posts, while twelve people went on saving posts and somebody asked for the sign-in page:
+
+  | | PostgreSQL | MySQL | MariaDB | SQLite |
+  | --- | --- | --- | --- | --- |
+  | The deletion | 0.03 s | 0.06 s | 0.08 s | 0.03 s |
+  | The slowest save meanwhile | 0.2 s | 0.1 s | 0.1 s | 0.2 s |
+  | The slowest sign-in page meanwhile | 0.2 s | 0.03 s | 0.1 s | 0.2 s |
+  | All of them under the default category | after 87 s | after three minutes | after 81 s | after 9 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.

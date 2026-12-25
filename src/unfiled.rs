@@ -96,9 +96,8 @@ pub(crate) async fn file_later() {
         let mut running = Running { rounds, ended: false };
         let mut filed = 0;
         let ended = loop {
-            match every_round(true).await {
-                Ok(posts) => filed += posts,
-                Err(error) => break Err(error),
+            if let Err(error) = every_round(&mut filed, true).await {
+                break Err(error);
             }
             if !running.goes_on() {
                 break Ok(());
@@ -123,10 +122,11 @@ fn stopped(error: &laravel::Error) {
     );
 }
 
-/// Goes through the posts without a category once, in the order of their keys, and returns how many it
-/// filed.
-async fn every_round(rests: bool) -> laravel::Result<usize> {
-    let (mut after, mut filed) = (None, 0);
+/// Goes through the posts without a category once, in the order of their keys, and adds to `filed` how many
+/// it filed. One that `rests` gives the others as much time as it takes, and ends when the application is
+/// told to stop: a stop waits for work like this, and a deployment for the stop.
+async fn every_round(filed: &mut usize, rests: bool) -> laravel::Result<()> {
+    let mut after = None;
     loop {
         let began = Instant::now();
         let posts = without_a_category();
@@ -136,13 +136,15 @@ async fn every_round(rests: bool) -> laravel::Result<usize> {
         };
         let posts: Vec<i64> = posts.limit(AT_ONCE as u64).pluck("content_entries.id").await?;
         let Some(last) = posts.last() else {
-            return Ok(filed);
+            return Ok(());
         };
         after = Some(*last);
         let posts = &posts;
-        filed += actor::change(async |_| Box::pin(file(posts)).await).await?;
+        *filed += actor::change(async |_| Box::pin(file(posts)).await).await?;
         if rests {
             laravel::task::sleep(i64::try_from(began.elapsed().as_millis())?.milliseconds()).await;
+            // Refused, as every new work is, once it is stopping.
+            laravel::task::background(std::future::ready(Ok(())))?;
         }
     }
 }
@@ -199,7 +201,9 @@ pub(crate) struct FilePosts;
 
 impl Command for FilePosts {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        match every_round(false).await? {
+        let mut filed = 0;
+        every_round(&mut filed, false).await?;
+        match filed {
             0 => console.success("Every post has a category."),
             1 => console.success("1 post had no category, and is under the default one now."),
             posts => console.success(format!(

@@ -1363,6 +1363,8 @@ def a_category_added_from_a_posts_form_eight_times_at_once(number):
 
 
 FILERS = 6
+# How many posts are under a category that is deleted: more than one change files.
+CROWD = 220
 
 
 def a_category_deleted_while_posts_are_put_under_it(number):
@@ -1414,6 +1416,104 @@ def a_category_deleted_while_posts_are_put_under_it(number):
         "select count(*) from taggables where taggable_type = 'content_entry' and not exists "
         f"(select 1 from {TABLE} where {TABLE}.id = taggables.taggable_id)"), "0")
     a_tree(scenario)
+
+
+def a_category_of_many_posts_deleted_while_others_save(number):
+    """A category is deleted that is the only one of more posts than one change files. The rest are filed once
+    the deletion is answered, fifty at a time; meanwhile some of them are put under another category, and a
+    dozen posts are added that need the default one. Nobody waits long, no request fails, and in the end every
+    post is under one category that is there: whoever chose one has theirs."""
+    scenario = "a category of many posts deleted while others save"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    doomed = category(eves, f"{RUN} crowd {number}")
+    chosen = category(eves, f"{RUN} chosen {number}")
+    title = f"{RUN} crowd {number}"
+    planted(title, CROWD, PEOPLE["editor@example.test"])
+    sql(f"insert into taggables (tag_id, taggable_type, taggable_id) select {doomed}, 'content_entry', id "
+        f"from {TABLE} where title like '{title} %'")
+    posts = sorted(posts_named(f"{title} %"))
+    expect(scenario, "the posts under it", len(posts), CROWD)
+    theirs = posts[60::25]
+    took = {}
+
+    def one_of_them(which):
+        began = time.monotonic()
+        if which == 0:
+            answer = call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
+        elif which <= len(theirs):
+            name = one(f"select title from {TABLE} where id = {theirs[which - 1]}")
+            answer = call(eves, "PUT", f"/admin/posts/{theirs[which - 1]}/edit", fields(name, categories=str(chosen)))
+        else:
+            time.sleep(random.random())
+            answer = call(eves, "POST", "/admin/posts", fields(f"{RUN} beside a crowd {number} {which}"))
+        took[which] = time.monotonic() - began
+        return answer[0]
+
+    answers = at_once(len(theirs) + 13, one_of_them)
+    expect(scenario, "the answers", answers, [302] * len(answers))
+    expect(scenario, "the category is gone", doomed in parents(), False)
+    without = ("select count(*) from content_entries where type = 'post' and not exists (select 1 from taggables join tags "
+               "on tags.id = taggables.tag_id where taggable_type = 'content_entry' and taggable_id = content_entries.id "
+               "and tags.type = 'content_category')")
+    until = time.monotonic() + 60
+    while one(without) != "0" and time.monotonic() < until:
+        time.sleep(0.2)
+    expect(scenario, "posts without a category in the end", one(without), "0")
+    default = default_categories()[0]
+    for post in posts:
+        expect(scenario, "what a post is under", filed(post)[0], {chosen if post in theirs else default})
+    a_tree(scenario)
+    return max(took.values())
+
+
+def a_post_filed_while_the_default_waits_for_it_keeps_its_own(number):
+    """The rest of a deleted category's posts are being filed, and one of them is held by a save that puts it
+    under another category. The filing waits for the row, asks again who has none, and leaves that one."""
+    scenario = "a post filed while the default category waits for it"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    doomed = category(eves, f"{RUN} left {number}")
+    chosen = category(eves, f"{RUN} taken {number}")
+    title = f"{RUN} left {number}"
+    posts = planted(title, 60, PEOPLE["editor@example.test"])
+    sql(f"insert into taggables (tag_id, taggable_type, taggable_id) select {doomed}, 'content_entry', id "
+        f"from {TABLE} where title like '{title} %'")
+    holder = Holder().take(posts[5])
+    answer = call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
+    expect(scenario, "the deletion waits for no post", answer[0], 302)
+    once_one_waits()
+    holder.let_go(f"insert into taggables (tag_id, taggable_type, taggable_id) values ({chosen}, 'content_entry', {posts[5]})")
+    default = {default_categories()[0]}
+    until = time.monotonic() + 30
+    while any(not filed(post)[0] for post in posts) and time.monotonic() < until:
+        time.sleep(0.2)
+    expect(scenario, "what the posts are under", [post for post in posts if filed(post)[0] != default], [posts[5]])
+    expect(scenario, "what that one is under", filed(posts[5])[0], {chosen})
+
+
+def a_tag_deleted_while_a_post_is_added_with_it(number):
+    """On a site that has no default category yet, a post is added with one tag, and the tag is deleted while
+    the add waits for it. The add runs again, makes the tag anew and is kept."""
+    scenario = "a tag deleted while a site's first post is added with it"
+    eves = login("editor@example.test")
+    name = f"{RUN} fleeting {number}"
+    call(eves, "POST", "/admin/tags", {"values[name]": name})
+    slug = as_slug(name)
+    tag = int(one(f"select tag_id from content_terms where slug = '{slug}'"))
+    # As on a site that has never needed one.
+    sql("delete from tags where id in (select tag_id from content_terms where default_of = 'content_category')")
+    title = f"{RUN} with a tag {number}"
+    (status, location), waited = answered_after(
+        Holder().take(tag, "tags"),
+        lambda: call(eves, "POST", "/admin/posts", fields(title, tags=name)),
+        f"delete from tags where id = {tag}")
+    expect(scenario, "the add waited", waited, True)
+    expect(scenario, "its answer", (status, location.endswith("/admin/posts")), (302, True))
+    entry = posts_named(title)
+    expect(scenario, "the post is there", len(entry), 1)
+    made = [int(term) for term in sql(f"select tag_id from content_terms where slug = '{slug}'")]
+    expect(scenario, "what it is under", filed(entry[0]) if entry else None, (set(default_categories()), set(made)))
 
 
 def changes_of_the_tree_beside_each_other(number):
@@ -1626,6 +1726,9 @@ SCENARIOS = [
     categories_added_with_one_name_at_once,
     a_category_added_from_a_posts_form_eight_times_at_once,
     a_category_deleted_while_posts_are_put_under_it,
+    a_category_of_many_posts_deleted_while_others_save,
+    a_post_filed_while_the_default_waits_for_it_keeps_its_own,
+    a_tag_deleted_while_a_post_is_added_with_it,
     changes_of_the_tree_beside_each_other,
     the_right_to_categories_lost_while_a_change_waits,
     a_category_deleted_while_a_save_waits_for_it,
