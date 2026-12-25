@@ -140,8 +140,11 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
                     .await?;
             }
             if cut_after > 2 {
-                tx.query("create table content_state (id bigint primary key)")
-                    .statement()
+                tx.schema()
+                    .create("content_state", |table| {
+                        table.id();
+                        table.big_integer("unfiled_at").nullable();
+                    })
                     .await?;
             }
             if cut_after > 3 {
@@ -181,7 +184,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .expect_err("somebody's rows")
     .to_string();
     assert!(
-        refused.starts_with("`content_terms`, which categories and tags"),
+        refused.starts_with("The table `content_terms` is there already and has rows"),
         "{refused}"
     );
     migrated(async |_| Ok(())).await?;

@@ -8,27 +8,8 @@
 //! tag, by the tag's own key. It goes when the tag goes, whoever deletes it. `content_state` is one
 //! row for all of them.
 
-use laravel::db::{AssertSqlSafe, Transaction};
-
-/// Drops `table`, one of this package's own, when it is there, so that it is made again. MySQL and MariaDB keep each table
-/// as it is made, so a run that was cut short has left some, perhaps without their indexes. Nothing is
-/// written to one before a run is over, so one with more rows than the run writes itself (`written_here`) is
-/// something else's.
-async fn begin_again(tx: &mut Transaction<'_>, table: &'static str, written_here: i64) -> laravel::Result<()> {
-    if !tx.schema().has_table(table).await? {
-        return Ok(());
-    }
-    let counted = AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}"));
-    let there: Option<i64> = tx.query(counted).scalar().await?;
-    if there > Some(written_here) {
-        return Err(laravel::Error::msg(format!(
-            "`{table}`, which categories and tags are to be kept in, is there and has rows, though `migrate` has never \
-             made it to the end. Look at what it holds. Rename it, and run `migrate` again: it then makes the table."
-        )));
-    }
-
-    tx.schema().drop(table).await
-}
+use laravel::db::Transaction;
+use otwdesign_admin::begin_again;
 
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
@@ -68,7 +49,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         spatie_tags::migrate(tx).await?;
     }
 
-    begin_again(tx, "content_terms", 0).await?;
+    // On MySQL and MariaDB a run that was cut short has left it, and the one below.
+    begin_again(tx, &["content_terms"]).await?;
     tx.schema()
         .create("content_terms", |table| {
             // A table made on MySQL or MariaDB takes its database's character set unless it
@@ -103,17 +85,21 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
     // One row, which is there from the start. Every change to the tree of categories holds it, so that no two of
     // them are made at once and a post that is saved waits for none.
-    begin_again(tx, "content_state", 1).await?;
-    tx.schema()
-        .create("content_state", |table| {
-            table.id();
-            // From the deletion of a category that left posts without one until each has the default one: when
-            // somebody last worked on that, in microseconds since 1970. It is written and compared to the last
-            // digit, which a time isn't on every database.
-            table.big_integer("unfiled_at").nullable();
-        })
-        .await?;
-    tx.query("INSERT INTO content_state (id) VALUES (1)").insert().await?;
+    if !tx.schema().has_table("content_state").await? {
+        tx.schema()
+            .create("content_state", |table| {
+                table.id();
+                // From the deletion of a category that left posts without one until each has the default one: when
+                // somebody last worked on that, in microseconds since 1970. It is written and compared to the last
+                // digit, which a time isn't on every database.
+                table.big_integer("unfiled_at").nullable();
+            })
+            .await?;
+    }
+    let row: Option<i64> = tx.query("SELECT id FROM content_state WHERE id = 1").scalar().await?;
+    if row.is_none() {
+        tx.query("INSERT INTO content_state (id) VALUES (1)").insert().await?;
+    }
 
     Ok(())
 }
