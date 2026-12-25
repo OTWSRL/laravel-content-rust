@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use common::*;
 use laravel::db::{self, col, values};
 use laravel::event::Event;
-use laravel::model::Created;
+use laravel::model::{Created, Deleted};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, Status, TermKind, categories, find_term, tags};
+use otwdesign_content::{Entry, Kind, Status, TermKind, categories, find_term, tags};
 use serde_json::{Value, json};
 use spatie_tags::{HasTags, Tag, Taggable, Tags};
 
@@ -535,6 +535,75 @@ async fn a_form_opened_before_the_filing_is_saved_after_it(app: Application) -> 
         assert_eq!(now.title == "Changed", saves, "{given:?}: {said:?}");
         assert!(carried(post.id).await?.contains(&given.unwrap_or(default)));
     }
+
+    Ok(())
+}
+
+/// Never ends what it does about a post or a tag named so, as a call to a service without a limit of its own.
+fn with_one_that_waits_for_ever() -> Application {
+    bare()
+        .with_events(|events, _| {
+            events.listen_at_dispatch(|event: Event<Created<Entry>>| async move {
+                if event.model.title == FOR_EVER {
+                    std::future::pending::<()>().await;
+                }
+
+                Ok(())
+            });
+            events.listen_at_dispatch(|event: Event<Deleted<Tag>>| async move {
+                if event.model.name.0["en"] == FOR_EVER {
+                    std::future::pending::<()>().await;
+                }
+
+                Ok(())
+            });
+        })
+        .create()
+}
+
+const FOR_EVER: &str = "For ever";
+
+/// What the application does inside a change holds what the change holds: on SQLite the only writer there is, on
+/// a server the rows. It is given up after a while, nothing of the change is kept, and others go on.
+#[laravel::test(app = with_one_that_waits_for_ever)]
+async fn a_change_the_application_never_ends_is_given_up(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let too_long = "This took too long and was given up. Nothing was changed: send it again.";
+    let answered = laravel::task::timeout(
+        std::time::Duration::from_secs(30),
+        add(
+            &app,
+            &eves,
+            "posts",
+            &[("title", FOR_EVER), ("status", "draft"), ("tags", "Rust")],
+        ),
+    )
+    .await
+    .expect("an answer");
+    answered.assert_redirect_to("/admin/posts/new");
+    assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], too_long);
+    assert_eq!(Entry::query().filter(Entry::title.eq(FOR_EVER)).count().await?, 0);
+    add(
+        &app,
+        &eves,
+        "posts",
+        &[("title", "Another"), ("status", "draft"), ("tags", "Rust")],
+    )
+    .await
+    .assert_redirect_to("/admin/posts");
+    titled("Another").await?;
+
+    add(&app, &eves, "tags", &[("name", FOR_EVER)]).await.assert_redirect();
+    let tag = term(TAG, FOR_EVER).await?;
+    let answered = laravel::task::timeout(
+        std::time::Duration::from_secs(30),
+        bulk(&app, &eves, "tags", "delete", &[tag]),
+    )
+    .await
+    .expect("an answer");
+    assert_eq!(notice(&app, &answered, "/admin/tags").await["message"], too_long);
+    assert_eq!(row_of(tag).await?, kept(TAG, "for-ever"), "the tag is there still");
 
     Ok(())
 }

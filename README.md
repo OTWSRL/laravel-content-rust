@@ -661,8 +661,8 @@ without moving it, and running bulk actions over the section and four of the flo
 - **What releases it:** the end of the move's transaction. A move whose client is gone still runs to its end,
   as every change does: cut while it waited for a row another session held, it went on waiting, was made when
   that session let go, and then held nothing. So a move waits as long as whatever holds a row of its line: a
-  change of this package for milliseconds, and something else for as long as the server lets a statement wait
-  (see "A change the database ends", under "What a change holds").
+  change of this package for milliseconds, and something else for eight seconds at most
+  (see "A change has eight seconds", under "What a change holds").
 - **What it costs:** ten rows held at most, and eleven statements in all, as in 0.1.0.
 
 A save that moves nothing, a deletion, an added page and everything about posts ask for no line
@@ -1195,7 +1195,8 @@ holds nothing.
   | PostgreSQL | a deadlock (`40P01`), a serialization failure (`40001`) | three tries | "in the way" |
   | PostgreSQL | a lock it gave up waiting for (`55P03`, only where `lock_timeout` is set) | no | "in the way" |
   | PostgreSQL | a statement out of time or cancelled (`57014`: `statement_timeout`, an operator's cancel) | no | "in the way" |
-  | MySQL, MariaDB | a deadlock (1213), a lock wait given up (1205, `innodb_lock_wait_timeout`), a row changed under the read (1020) | three tries | "in the way" |
+  | MySQL, MariaDB | a deadlock (1213), a row changed under the read (1020) | three tries | "in the way" |
+  | MySQL, MariaDB | a lock wait given up (1205, `innodb_lock_wait_timeout`, where it is shorter than eight seconds) | no | "in the way" |
   | MySQL | a statement out of time (3024, `max_execution_time`) | no | "in the way" |
   | MariaDB | a statement out of time (1969, `max_statement_time`) | no | "in the way" |
   | SQLite | busy, locked | three tries | "in the way" |
@@ -1210,9 +1211,18 @@ holds nothing.
   deadlocks of the three servers are made for real by `tests/concurrency.py`
   (`a_change_the_database_ends_is_tried_again`, and the deletion above). A lock wait given up (1205) is in no
   test, since the limit is the server's or the session's own and the tests can't set it for the site's
-  connections. It was provoked by hand, on 23 December 2026: against a site whose connections wait two
-  seconds, a save of a row another session held was answered after three waits, 6.0 s, with the words above
-  and nothing changed, on MySQL and on MariaDB.
+  connections. It was provoked by hand, on 25 December 2026: against a site whose connections wait two
+  seconds, a bulk action that came to a post another session held was answered after 2.0 s, with the words
+  above and nothing changed, on MySQL and on MariaDB.
+- **A change has eight seconds**, the wait for what others hold included, whatever runs in it: a listener of the
+  application's on an entry or a tag (`Created<Entry>`, `Deleted<Tag>`) that listens at dispatch
+  (`listen_at_dispatch`) runs inside the change, and holds what the change holds. One that never ended held it until
+  the process was restarted, on SQLite the only writer there is, so that nobody could sign in. At the limit nothing of
+  the change is kept, it is ended at the database server too, and the person is told "This took too long and was given
+  up. Nothing was changed: send it again." (`a_change_the_application_never_ends_is_given_up`). The admin's
+  `transaction_within` does it, for one statement more in each change on the three servers, none on SQLite and none on
+  any page. What any other listener does, after the commit, can't take a change back: when it fails, or takes more
+  than five seconds, the change is answered as made.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):

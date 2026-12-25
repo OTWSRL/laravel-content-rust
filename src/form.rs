@@ -1325,7 +1325,7 @@ fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result
             SLUG,
             "Another published entry has that slug. Save again to be given the next one that is free, or type another.",
         ))),
-        Err(error) if actor::ended_by_the_database(&error) => Ok(Err(Invalid::form(actor::IN_THE_WAY))),
+        Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(Invalid::form(said)))),
         other => other,
     }
 }

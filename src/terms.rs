@@ -744,11 +744,10 @@ async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Ent
 }
 
 /// A change the database ended, or that met another on every try, as something to tell the person.
-fn told<T>(ended: laravel::Result<T>) -> laravel::Result<Result<T, Invalid>> {
+fn told<T>(ended: laravel::Result<T>) -> laravel::Result<Result<T, &'static str>> {
     match ended {
         Ok(done) => Ok(Ok(done)),
-        Err(error) if actor::ended_by_the_database(&error) => Ok(Err(Invalid::form(actor::IN_THE_WAY))),
-        Err(error) => Err(error),
+        Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
     }
 }
 
@@ -1049,7 +1048,9 @@ impl<U: AdminUser> Resource for Terms<U> {
                 done.told(kind);
             }
 
-            Ok(added.map(|done| done.made.last().map(|made| made.id.to_string()).unwrap_or_default()))
+            Ok(added
+                .map(|done| done.made.last().map(|made| made.id.to_string()).unwrap_or_default())
+                .map_err(Invalid::form))
         })
         .await
     }
@@ -1084,7 +1085,7 @@ impl<U: AdminUser> Resource for Terms<U> {
                     Some(Ok(()))
                 }
                 Ok(None) => None,
-                Err(invalid) => Some(Err(invalid)),
+                Err(said) => Some(Err(Invalid::form(said))),
             })
         })
         .await
@@ -1113,7 +1114,7 @@ impl<U: AdminUser> Resource for Terms<U> {
                     }
                     notice(kind, &done)
                 }
-                Err(_) => Notice::error(actor::IN_THE_WAY),
+                Err(said) => Notice::error(said),
             })
         })
         .await

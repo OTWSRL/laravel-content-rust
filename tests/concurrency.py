@@ -915,6 +915,36 @@ def a_change_the_database_ends_is_tried_again(number):
     wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
 
 
+def a_change_that_waits_too_long_is_given_up_at_the_server_too(number):
+    """A bulk action holds one post and waits for another, which a session keeps. It is given up after its eight
+    seconds, and so is its statement at the server: the first post is free again while the second is still kept, no
+    session waits for anything, and nothing of the action is made once the second is let go."""
+    scenario = "a change that waits longer than it may"
+    eves, cys = login("editor@example.test"), login("editor@example.test")
+    first, second = (add(eves, f"{RUN} long {number} {which}") for which in ("a", "b"))
+    holder = Holder().take(second)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        began = time.monotonic()
+        action = pool.submit(call, eves, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(first), str(second)]})
+        once_one_waits()
+        answer = action.result()
+        took = time.monotonic() - began
+    expect(scenario, "the action's answer", answer[0], 302)
+    expect(scenario, f"whether its eight seconds were kept ({took:.1f}s)", 7 <= took <= 12, True)
+    notice = inertia(eves, "/admin/posts")["admin"]["notice"] or {}
+    expect(scenario, "what the person is told", notice.get("message"),
+           "This took too long and was given up. Nothing was changed: send it again.")
+    began = time.monotonic()
+    saved = call(cys, "PUT", f"/admin/posts/{first}/edit", fields(f"{RUN} long {number} a saved"))
+    expect(scenario, "a save of the first post beside it", saved[0], 302)
+    expect(scenario, "whether that save waited", time.monotonic() - began >= 3, False)
+    expect(scenario, "the sessions that wait for a lock", waiting_for_a_lock(), 0)
+    holder.let_go()
+    time.sleep(1)
+    expect(scenario, "the first post", row(first)[:2], (f"{RUN} long {number} a saved", "draft"))
+    expect(scenario, "the second post", row(second)[:2], (f"{RUN} long {number} b", "draft"))
+
+
 def planted(title, count, author, kind="post"):
     """`count` drafts by `author`, titled `title` and a number, written straight into the table: two
     hundred adds through the admin would take the round's time. Returns their ids."""
@@ -1832,6 +1862,7 @@ SCENARIOS = [
     allowed_adds_beside_an_editors_moves,
     moves_beside_an_editors_bulk_actions,
     a_change_the_database_ends_is_tried_again,
+    a_change_that_waits_too_long_is_given_up_at_the_server_too,
     one_new_tag_typed_on_many_posts_at_once,
     categories_moved_under_each_other,
     categories_added_with_one_name_at_once,

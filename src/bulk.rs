@@ -589,13 +589,12 @@ pub(crate) async fn run<U: AdminUser>(
         // entries is read after it holds them, on every database.
         let theirs = theirs_to_hold(kind, &asking, &ids).await?;
         if theirs.is_empty() {
-            return Ok(Some(Done::default()));
+            return Ok(Ok(Done::default()));
         }
         let done = match actor::change(async |_| Box::pin(run_held::<U>(kind, act, &entered, &theirs)).await).await {
             Ok(done) => done,
-            // Ended by the database on every try, to let other changes through: undone whole.
-            Err(error) if actor::ended_by_the_database(&error) => return Ok(None),
-            Err(error) => return Err(error),
+            // Undone whole, and to be sent again.
+            Err(error) => return actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
         };
         // Said once the change is kept, and by the task that made it.
         for entry in &done.changed {
@@ -621,13 +620,13 @@ pub(crate) async fn run<U: AdminUser>(
             );
         }
 
-        Ok(Some(done))
+        Ok(Ok(done))
     })
     .await?;
 
     Ok(match done {
-        Some(done) => notice(act, noun, &done),
-        None => Notice::error(actor::IN_THE_WAY),
+        Ok(done) => notice(act, noun, &done),
+        Err(said) => Notice::error(said),
     })
 }
 
