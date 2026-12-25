@@ -1153,9 +1153,13 @@ Three costs do grow, each inside one query:
   | An entry with 2,000 versions of that size, deleted for good | 2.4 s | 0.1 s | 0.1 s | 0.4 s |
   | Twenty entries with 25 versions of 2 MB each, deleted for good | 1.9 s | | 0.1 s | |
 
-  Twenty-five versions of one entry are 50 MB at the very most, and stay that however long somebody goes on saving. On
-  PostgreSQL what is deleted takes its room until the server's own vacuum has been. The one row of the table to mind is
-  the deletion there: it is one change, which has eight seconds. With `all`, or a number in the thousands, an entry can
+  Twenty-five versions of one entry are 50 MB at the very most, and stay that however long somebody goes on saving. The
+  room they take on the disk is as small on SQLite (37 MB after a minute and 2,600 saves). On PostgreSQL what is deleted
+  takes its room until the server's own vacuum has been, which looks once a minute: after eight minutes and 6,900 saves
+  the database had grown to 3.4 GB, and grew more slowly by then; without a history it stood at 0.6 GB after 2,500. That
+  room is filled again by what is written later, and only `vacuum full` gives it back to the disk. Whoever may do this
+  may as well add 6,900 drafts of that size, which stay. The one row of the table to mind is the deletion there: it is
+  one change, which has eight seconds. With `all`, or a number in the thousands, an entry can
   come to have more than can be deleted in that time (some thousands of versions of the largest text); it is then told
   "This took too long", and `delete from content_revisions where entry_id = …`, once or in parts, makes way for it.
 
