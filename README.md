@@ -1045,22 +1045,23 @@ Three costs do grow, each inside one query:
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | A draft saved with 49 tags nobody has used | 0.06 s | 0.1 s | 0.07 s | 0.01 s |
-  | Twelve of those at once, the slowest | 0.2 s | 0.3 s | 0.2 s | 0.4 s |
-  | The Tags screen, and a search of it | 0.1 s, 0.3 s | 0.2 s, 0.5 s | 0.1 s, 0.6 s | 0.1 s, 0.2 s |
+  | A draft saved with 49 tags nobody has used | 0.1 s | 0.07 s | 0.2 s | 0.02 s |
+  | Twelve of those at once, the slowest | 0.3 s | 0.3 s | 0.9 s | 0.4 s |
+  | The Tags screen, and a search of it | 0.1 s, 0.2 s | 0.2 s, 0.4 s | 0.1 s, 0.5 s | 0.1 s, 0.1 s |
 
 - Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
   in a savepoint, which is two more words with the server: fifty at most in the deletion, during which every other
   change of a category waits for it and no post without one does, and the rest afterwards, fifty in a change.
-  Measured as above, with a category that
-  was the only one of 20,000 posts, while twelve people went on saving posts and somebody asked for the sign-in page:
+  Measured as above, while twelve people went on saving posts and somebody asked for the sign-in page: a category that
+  was the only one of 20,000 posts, and then one on 20,000 of another 40,000, each of which has another category:
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | The deletion | 0.03 s | 0.06 s | 0.08 s | 0.03 s |
-  | The slowest save meanwhile | 0.2 s | 0.1 s | 0.1 s | 0.2 s |
-  | The slowest sign-in page meanwhile | 0.2 s | 0.03 s | 0.1 s | 0.2 s |
-  | All of them under the default category | after 87 s | after three minutes | after 81 s | after 9 s |
+  | The deletion of the first | 0.02 s | 0.04 s | 0.07 s | 0.02 s |
+  | All of its posts under the default category | after 148 s | after 48 s | after 53 s | after 5 s |
+  | The deletion of the second | 0.03 s | 0.05 s | 0.05 s | 0.05 s |
+  | The slowest save meanwhile | 0.9 s | 0.07 s | 0.2 s | 0.2 s |
+  | The slowest sign-in page meanwhile | 0.3 s | 0.04 s | 0.1 s | 0.1 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
