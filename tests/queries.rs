@@ -33,18 +33,39 @@ impl Queries {
 
     /// The statements that read or write rows. Opening and closing a transaction is not
     /// counted: each database does it in its own words, and a test's own transaction turns the
-    /// application's into savepoints.
+    /// application's into savepoints. Neither is the one by which a change asks a server which
+    /// connection it has: [`changes`](Self::changes) has those.
     fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        self.all()
             .into_iter()
             .filter(|sql| {
                 let sql = sql.trim_start().to_lowercase();
-                ["select", "insert", "update", "delete"]
-                    .iter()
-                    .any(|verb| sql.starts_with(verb))
+                !asks_for_its_connection(&sql)
+                    && ["select", "insert", "update", "delete"]
+                        .iter()
+                        .any(|verb| sql.starts_with(verb))
             })
             .collect()
     }
+
+    /// How many of them were changes that asked a server which connection they have, so as to be
+    /// ended there after eight seconds.
+    fn changes(&self) -> usize {
+        let queries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+        queries
+            .iter()
+            .filter(|sql| asks_for_its_connection(&sql.to_lowercase()))
+            .count()
+    }
+
+    fn all(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn asks_for_its_connection(sql: &str) -> bool {
+    sql.contains("pg_backend_pid()") || sql.contains("connection_id()")
 }
 
 /// A category with one under it, and two tags, as the screens make them.
@@ -411,6 +432,11 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
         for (what, sent) in changes {
             queries.take();
             let answered = sent.with_cookies_from(&eves).await;
+            assert_eq!(
+                queries.changes(),
+                usize::from(driver() != "sqlite"),
+                "{what}: one change that a server can be told to end"
+            );
             let ran = queries.take();
             answered.assert_redirect();
             if round == 0 {
@@ -620,6 +646,11 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
         for (what, sent) in changes {
             queries.take();
             let answered = sent.with_cookies_from(&eves).await;
+            assert_eq!(
+                queries.changes(),
+                usize::from(driver() != "sqlite"),
+                "{what}: one change that a server can be told to end"
+            );
             let ran = queries.take();
             assert!(
                 [201, 302, 303].contains(&answered.status().as_u16()),
