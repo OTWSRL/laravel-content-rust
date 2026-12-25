@@ -758,8 +758,9 @@ of files in the admin: `otwdesign-laravel-media`, or any other package's or the 
 the library only through the admin (see "A file of the library, in a form of your own" in the admin's README), so
 neither has to be installed for the other. Without a library there is no box, no query and nothing of it in the page.
 
-- **Select** opens the library on its pictures, where one can be uploaded too. The box then shows the picture, with
-  **Replace** and **Remove**. It is saved with the entry.
+- **Set featured image** opens the library on its pictures, where one can be uploaded too, and is the button there that
+  takes the one chosen, as in WordPress. The box then shows the picture, with **Replace** and **Remove featured image**.
+  It is saved with the entry.
 - **Who has the box:** whoever may choose from the library, which for Media's is whoever holds `upload_files`: as in
   WordPress an administrator, an editor and an author, and not a contributor. Anyone else saves the entry with the
   image it has, and an image sent by hand is dropped.

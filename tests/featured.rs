@@ -116,6 +116,10 @@ async fn an_entrys_featured_image_is_chosen_replaced_and_removed() -> laravel::R
                 (&json!("attachment"), &json!(true))
             );
             assert_eq!(box_of.get("attachment"), None);
+            assert_eq!(
+                box_of["buttons"],
+                json!(["Set featured image", "Replace", "Remove featured image"])
+            );
             let sides: Vec<&Value> = props["fields"]
                 .as_array()
                 .unwrap()

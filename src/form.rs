@@ -814,8 +814,10 @@ fn form_fields(
     }
     if pictures {
         fields.push(
+            // The words of WordPress's own box, and of its block editor for a picture that is set.
             Field::attachment(FEATURED, FEATURED_LABEL)
                 .pictures()
+                .buttons("Set featured image", "Replace", "Remove featured image")
                 .side(FEATURED_LABEL),
         );
     }
