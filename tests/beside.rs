@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use common::*;
 use laravel::db::{self, col, values};
 use laravel::event::Event;
-use laravel::model::{Created, Model};
+use laravel::model::Created;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status, TermKind, categories, find_term, tags};
