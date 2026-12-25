@@ -68,7 +68,13 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
         .await?;
         assert_eq!(
             sets,
-            ["default_of ascii", "description utf8mb4", "kind ascii", "slug ascii"]
+            [
+                "default_of ascii",
+                "description utf8mb4",
+                "kind ascii",
+                "name_key ascii",
+                "slug ascii"
+            ]
         );
     }
 
