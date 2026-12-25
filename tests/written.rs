@@ -542,6 +542,8 @@ async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel:
         let updates: Vec<&String> = ran
             .iter()
             .filter(|sql| sql.to_lowercase().starts_with("update"))
+            // What a lowered setting notes in the background is no part of the save.
+            .filter(|sql| !sql.contains("revisions_kept"))
             .collect();
         assert_eq!(updates.len(), 1, "{name}: {ran:?}");
         assert!(
