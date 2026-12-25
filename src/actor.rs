@@ -6,7 +6,7 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, kept_as_stored, stored_as_written};
+use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, Library, kept_as_stored, stored_as_written};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
@@ -55,6 +55,11 @@ impl Actor {
             id: id_of(&access)?,
             access,
         })
+    }
+
+    /// The admin's library of files, when there is one and the person may choose from it.
+    pub(crate) async fn library(&self) -> laravel::Result<Option<Library>> {
+        Library::of(&self.access).await
     }
 
     /// What the person may do when writing entries of `kind`.

@@ -111,6 +111,9 @@ neither:
   changes nothing and stops, and says so: rename the table that is in the way and run `migrate` again
   (`the_tables_are_made_or_found_or_refused_in_words`).
 
+The fourth adds a column to `content_entries`, `featured_media`: see "Upgrading from 0.1" for what that takes on a
+table with entries in it.
+
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
@@ -249,6 +252,7 @@ the first point.
 
 - **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
 - **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts by itself.
+- **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
 - **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
@@ -747,6 +751,33 @@ Left as it is:
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
 
+## Featured images
+
+The form of a post and of a page has a "Featured image" box, the last at its side, where the application has a library
+of files in the admin: `otwdesign-laravel-media`, or any other package's or the application's own. This package knows
+the library only through the admin (see "A file of the library, in a form of your own" in the admin's README), so
+neither has to be installed for the other. Without a library there is no box, no query and nothing of it in the page.
+
+- **Select** opens the library on its pictures, where one can be uploaded too. The box then shows the picture, with
+  **Replace** and **Remove**. It is saved with the entry.
+- **Who has the box:** whoever may choose from the library, which for Media's is whoever holds `upload_files`: as in
+  WordPress an administrator, an editor and an author, and not a contributor. Anyone else saves the entry with the
+  image it has, and an image sent by hand is dropped.
+- **What is saved** is the library's id of the picture, in the column `featured_media`, WordPress's name for it in its
+  REST API. When it is another than the entry has, the admin asks the library again: an id that names nothing there, or
+  a file that is no picture, is refused at the box, "Choose a picture for Featured image from the library." An image
+  that is left as it is isn't asked about, so an author can save a post whose image an editor chose.
+- **A picture that is deleted from the library** leaves its id in the column. The entry has no featured image from then
+  on, for whoever reads it as below: the library answers with nothing for that id. The form opens with the box empty,
+  and saving it empties the column. WordPress empties every entry's at the deletion; here the library doesn't know who
+  keeps its ids. Media never gives the id to a later file, so an entry shows no other picture in its place.
+- **Two people with the entry open:** an image that was chosen, replaced or removed since a form with the box was
+  opened makes that form out of date, like any other field. The save says so and changes nothing.
+- **The library's ids have to be whole numbers.** Media's are. With a library that names its files by something else,
+  the box says that none of them can be an entry's featured image.
+
+The list of posts has no column for it, as WordPress's has none.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -793,6 +824,20 @@ let filed = filed(&posts).await?;
 let tree = categories().await?;
 let every_tag = tags().await?;
 let counts = post_counts(&every_tag.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
+```
+
+The featured images of a page of posts, here with Media's library, whose `attachments` reads all of them in two
+queries. `featured_media` is an id and no promise: a picture that was deleted isn't among the answer.
+
+```rust
+let posts = published(Kind::Post).limit(20).get().await?;
+let ids: Vec<i64> = posts.iter().filter_map(|post| post.featured_media).collect();
+let pictures = otwdesign_media::attachments(&ids).await?;
+for post in &posts {
+    if let Some(picture) = post.featured_media.and_then(|id| pictures.get(&id)) {
+        // picture.url, picture.alt, picture.width, picture.height, picture.sizes
+    }
+}
 ```
 
 A slug that no category or tag has finds nothing, and `in_category` and `tagged` then give no entries: ask
@@ -896,6 +941,12 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 7; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
 
+A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
+the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the
+image alone or takes it off ask nothing. What the answer costs is the library's own: Media's is two queries, so a
+post's form with a picture is 8 and a page's 7. (Media's reads its storages once more when a form is opened from
+another screen, with a picture or without, as it did before: see its README.)
+
 Apart from what the table says of deleting, the numbers don't grow with the number of entries, authors, pages,
 categories or tags, and `tests/queries.rs` holds each to its number. What filing a post costs grows with how many
 tags it is given in that save: one statement for each it is given, and three more for each it is the first to have,
@@ -968,7 +1019,8 @@ Nothing is cached or kept between requests.
 
 With a `before` callback on Spatie's registrar, or wildcard permissions, the admin asks Spatie about each
 capability by itself (see "What a request costs" in its README), once in a request. A list and a form then ask
-about the four capabilities for editing, and a bulk action about the three for deleting and one for editing. A
+about the four capabilities for editing, a form also about the library's own where there is a library, and a bulk
+action about the three for deleting and one for editing. A
 change asks again inside its transaction, of the account as it is then: the same ones, `access_admin`, for a
 bulk action the list's capability, and for an add or a save whose body came through on it, `unfiltered_html`.
 
@@ -1136,7 +1188,7 @@ key would be the author of the old user's entries: delete or reassign those entr
 ## Not in this version
 
 Categories and tags of pages; quick edit; the most used categories; choosing
-which category is the default; merging tags; names in more than one language; media and featured images; revisions
+which category is the default; merging tags; names in more than one language; a featured image for many entries at once; revisions
 and autosave; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
 a "Mine" view; previews and "View post" links (the package knows no address of the site's); sticky posts; page
 templates.

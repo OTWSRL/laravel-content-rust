@@ -5,6 +5,7 @@ mod common;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use common::pictures::{HILLS, with_pictures};
 use common::*;
 use laravel::db;
 use laravel::testing::TestResponse;
@@ -441,6 +442,113 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
     assert_eq!(Entry::query().filter(Entry::title.like("Alone %")).count().await?, 0);
 
     Ok(())
+}
+
+/// A featured image costs this package's screens no query: neither the lists, nor a form without
+/// one, nor a save. A form that has one asks the library for the file, once, and so does the save
+/// that brings another; a save that leaves it as it was, or takes it off, asks nothing. What the
+/// answer costs is the library's to say: Media's is two queries.
+#[laravel::test]
+async fn a_featured_image_costs_one_question_to_the_library() -> laravel::Result<()> {
+    let (app, pictures) = with_pictures();
+    let app = app.create();
+    app.scope(async || {
+        let people = people().await?;
+        let at = moment("2026-12-01T00:00:00Z");
+        let eves = enter(&app, "Eve").await;
+        let post = plant(Kind::Post, &people.editor, "A post", Status::Draft, at).await?;
+        let a_page = plant(Kind::Page, &people.editor, "A page", Status::Draft, at).await?;
+        let queries = Queries::listen();
+        // A post under no category is put under the default one by its first save.
+        let first = save(
+            &app,
+            &eves,
+            "posts",
+            post.id,
+            &[("title", "A post"), ("status", "draft")],
+        )
+        .await;
+        first.assert_redirect();
+        let read_back = usize::from(driver() == "mysql");
+        for (picture, asked) in [("", 0), (HILLS, 1)] {
+            let held: Option<i64> = picture.parse().ok();
+            db::table(otwdesign_content::TABLE)
+                .update(db::values! { featured_media: held })
+                .await?;
+            for (path, budget, asked) in [
+                ("/admin/posts".to_owned(), 7, 0),
+                ("/admin/pages".to_owned(), 5, 0),
+                ("/admin/posts/new".to_owned(), 3, 0),
+                ("/admin/pages/new".to_owned(), 3, 0),
+                (format!("/admin/posts/{}/edit", post.id), 6, asked),
+                (format!("/admin/pages/{}/edit", a_page.id), 5, asked),
+            ] {
+                queries.take();
+                pictures.asked();
+                visit(&app, &eves, &path).await.assert_ok();
+                let ran = queries.take();
+                assert_eq!(
+                    ran.len(),
+                    budget,
+                    "{path} with {picture:?} ran:\n  {}",
+                    ran.join("\n  ")
+                );
+                assert_eq!(pictures.asked().len(), asked, "{path} with {picture:?}");
+            }
+
+            // Brought, kept and taken off again; and with a new entry.
+            for (sent, asked) in [
+                (HILLS, usize::from(picture.is_empty())),
+                (HILLS, 0),
+                ("", 0),
+                (picture, asked),
+            ] {
+                queries.take();
+                pictures.asked();
+                for (screen, id, title, budget) in [("posts", post.id, "A post", 12), ("pages", a_page.id, "A page", 8)]
+                {
+                    save(
+                        &app,
+                        &eves,
+                        screen,
+                        id,
+                        &[("title", title), ("status", "draft"), ("featured_media", sent)],
+                    )
+                    .await
+                    .assert_redirect();
+                    let ran = queries.take();
+                    assert_eq!(
+                        ran.len(),
+                        budget,
+                        "a save on {screen} with {sent:?} ran:\n  {}",
+                        ran.join("\n  ")
+                    );
+                    assert_eq!(pictures.asked().len(), asked, "a save on {screen} with {sent:?}");
+                }
+            }
+            let title = format!("With {picture:?}");
+            queries.take();
+            add(
+                &app,
+                &eves,
+                "posts",
+                &[("title", &title), ("status", "draft"), ("featured_media", picture)],
+            )
+            .await
+            .assert_redirect();
+            let ran = queries.take();
+            assert_eq!(
+                ran.len(),
+                9 + read_back,
+                "an add with {picture:?} ran:\n  {}",
+                ran.join("\n  ")
+            );
+            assert_eq!(pictures.asked().len(), asked);
+        }
+
+        Ok(())
+    })
+    .await
 }
 
 /// What a change of the two screens runs, whatever there is beside what it changes. Every change of

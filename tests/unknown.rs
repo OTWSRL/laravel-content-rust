@@ -131,6 +131,8 @@ fn shapes() -> Vec<Shape> {
             kind_of_value("month", "'December'"),
             kind_of_value("month", "9223372036854775807"),
             kind_of_value("parent_id", "'top'"),
+            kind_of_value("featured_media", "'hills.png'"),
+            kind_of_value("featured_media", "1.5"),
             kind_of_value("public_slug", "x'00FF'"),
             kind_of_value("trashed_status", "x'00FF'"),
         ]);
@@ -158,6 +160,7 @@ async fn write(shape: &Shape, id: i64) -> laravel::Result<()> {
         "menu_order" => row.update(values! { menu_order: value }).await?,
         "month" => row.update(values! { month: value }).await?,
         "parent_id" => row.update(values! { parent_id: value }).await?,
+        "featured_media" => row.update(values! { featured_media: value }).await?,
         "trashed_status" => row.update(values! { trashed_status: value }).await?,
         other => panic!("no such column: {other}"),
     };

@@ -1,0 +1,16 @@
+//! An entry's featured image: the key of a picture's record in the admin's library, whichever
+//! package that library came with. There is no foreign key for that reason, and no index: nothing
+//! asks for the entries of a picture.
+//!
+//! The column takes nothing and says so of every entry there is. Adding it writes no row on any of
+//! the four databases, however many there are: see the README, "Upgrading from 0.1".
+
+use laravel::db::Transaction;
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .alter("content_entries", |table| {
+            table.big_integer("featured_media").nullable();
+        })
+        .await
+}

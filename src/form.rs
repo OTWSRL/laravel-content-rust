@@ -37,6 +37,9 @@ const DATE: &str = "published_at";
 pub(crate) const PARENT: &str = "parent";
 const ORDER: &str = "menu_order";
 const AUTHOR: &str = "author";
+/// WordPress's own name for it, in its REST API.
+const FEATURED: &str = "featured_media";
+const FEATURED_LABEL: &str = "Featured image";
 
 /// Where the Tags box asks for names: a path inside the admin (`crate::suggest`).
 pub(crate) const SUGGESTED: &str = "tags/names";
@@ -80,6 +83,7 @@ struct Stored {
     author_id: Loose<i64>,
     parent_id: Loose<Option<i64>>,
     menu_order: Loose<i32>,
+    featured_media: Loose<Option<i64>>,
     published_at: Loose<Option<Timestamp>>,
     created_at: Loose<Option<Timestamp>>,
     known: Loose<bool>,
@@ -94,6 +98,16 @@ impl Stored {
             self.published_at.0,
             self.known.0,
         )
+    }
+
+    /// The id of the entry's featured image, when the row holds what can be one.
+    fn picture(&self) -> Option<i64> {
+        self.featured_media.0.filter(|id| *id > 0)
+    }
+
+    /// The same as the form sends it: the id, or nothing.
+    fn featured(&self) -> String {
+        self.picture().map(|id| id.to_string()).unwrap_or_default()
     }
 
     /// The entry's date, when it has one an entry carries.
@@ -123,6 +137,7 @@ fn stored(kind: Kind, id: i64) -> Builder {
             "author_id",
             "parent_id",
             "menu_order",
+            "featured_media",
             "published_at",
             "created_at",
         ])
@@ -148,6 +163,7 @@ fn page_and_line(kind: Kind, id: i64, line: &[(i64, Option<i64>)]) -> Builder {
             "author_id",
             "parent_id",
             "menu_order",
+            "featured_media",
             "published_at",
             "created_at",
         ])
@@ -720,7 +736,8 @@ impl Leaning<'_> {
 /// (`None` on the add screen). The same fields are built again by the save, for what the form
 /// showed: so they depend on nothing but what is given here.
 ///
-/// `categories` are the choices of a post's Categories box.
+/// `categories` are the choices of a post's Categories box. `pictures` says that the person may
+/// choose from the admin's library: nobody else's form has the featured image.
 ///
 /// `address` is the slug a published entry is found under when that is not its slug, which only
 /// something else can have stored: the slug field then says so. It is help, and no part of
@@ -731,6 +748,7 @@ fn form_fields(
     current: Option<Status>,
     parents: Vec<(String, String)>,
     categories: Vec<(String, String, usize)>,
+    pictures: bool,
     address: Option<&str>,
 ) -> Vec<Field> {
     let config = laravel::config::config();
@@ -792,6 +810,13 @@ fn form_fields(
             Field::tags(TAG_NAMES, "Tags", SUGGESTED, MOST)
                 .max(MAX_NAME)
                 .side("Tags"),
+        );
+    }
+    if pictures {
+        fields.push(
+            Field::attachment(FEATURED, FEATURED_LABEL)
+                .pictures()
+                .side(FEATURED_LABEL),
         );
     }
     fields.push(Field::text(AUTHOR, "Author").disabled());
@@ -868,6 +893,7 @@ fn values_of(
             entry.date().map(|date| zone.typed(date)).unwrap_or_default(),
         ),
         (AUTHOR.to_owned(), author.unwrap_or(NO_AUTHOR).to_owned()),
+        (FEATURED.to_owned(), entry.featured()),
     ]);
     if kind == Kind::Page {
         let parent = parent.map(|id| id.to_string()).unwrap_or_default();
@@ -901,7 +927,8 @@ pub(crate) async fn fields<U: AdminUser>(
     request: &Request,
     id: Option<&str>,
 ) -> laravel::Result<Vec<Field>> {
-    let editing = Actor::of(request)?.editing(kind).await?;
+    let actor = Actor::of(request)?;
+    let editing = actor.editing(kind).await?;
     let entry = match id.and_then(entry_id) {
         Some(id) => loaded(kind, id, editing.sight()).await?,
         None => None,
@@ -930,24 +957,34 @@ pub(crate) async fn fields<U: AdminUser>(
     };
     let current = entry.as_ref().map(|entry| entry.standing().status);
     let address = entry.as_deref().and_then(other_address);
-    let mut fields = form_fields(kind, &editing, current, parents, categories, address);
+    let library = actor.library().await?;
+    let mut fields = form_fields(kind, &editing, current, parents, categories, library.is_some(), address);
+    // Only a form that is drawn shows the picture. An entry without one names nothing, and the
+    // library isn't asked for that.
+    if let (Some(library), Some(entry)) = (&library, &entry)
+        && asks_for_a_form(request)
+        && let Some(picture) = library.attachment(request, &entry.featured()).await?
+    {
+        fields = with_field(fields, FEATURED, |field| field.shows(picture));
+    }
     // The add screen says who the author will be: whoever is adding.
     if id.is_none() {
         let me: Option<U> = request.user().await?;
         let name = me.map(|me| me.admin_name()).unwrap_or_default();
-        fields = fields
-            .into_iter()
-            .map(|field| {
-                if field.key == AUTHOR {
-                    field.initial(name.clone())
-                } else {
-                    field
-                }
-            })
-            .collect();
+        fields = with_field(fields, AUTHOR, |field| field.initial(name));
     }
 
     Ok(fields)
+}
+
+/// `fields`, with the one whose key is `key` as `change` makes it.
+fn with_field(mut fields: Vec<Field>, key: &str, change: impl FnOnce(Field) -> Field) -> Vec<Field> {
+    if let Some(at) = fields.iter().position(|field| field.key == key) {
+        let field = change(fields.remove(at));
+        fields.insert(at, field);
+    }
+
+    fields
 }
 
 /// The values of the entry `id`, for its edit screen.
@@ -1052,6 +1089,40 @@ fn chosen_date(
             "Publish on takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it.",
         )),
     }
+}
+
+/// The featured image an entry is left with: the one the form asks for, or the `held` one where
+/// the form has no such box.
+///
+/// The admin holds a picture that is new to the entry against its library before it hands a form
+/// on. What is asked again here, of the person as they are now, is whether they may choose from
+/// that library at all.
+async fn featured(
+    actor: &Actor,
+    values: &Values,
+    held: Option<&Stored>,
+) -> laravel::Result<Result<Option<i64>, Invalid>> {
+    let stored = held.and_then(Stored::picture);
+    let Some(asked) = values.get(FEATURED) else {
+        return Ok(Ok(stored));
+    };
+    if *asked == held.map(Stored::featured).unwrap_or_default() {
+        return Ok(Ok(stored));
+    }
+    if actor.library().await?.is_none() {
+        laravel::abort!(403);
+    }
+    if asked.is_empty() {
+        return Ok(Ok(None));
+    }
+
+    // A library may name its records by anything, and the column holds a number.
+    Ok(entry_id(asked).map(Some).ok_or_else(|| {
+        Invalid::field(
+            FEATURED,
+            "This site's library doesn't name its pictures by a number, so none of them can be an entry's featured image.",
+        )
+    }))
 }
 
 /// A few characters no other save has: the time, to the microsecond, in letters and digits.
@@ -1275,6 +1346,10 @@ async fn add<U: AdminUser>(
         Ok(slugs) => slugs.slug,
         Err(invalid) => return Ok(Err(invalid)),
     };
+    let featured_media = match featured(&actor, values, None).await? {
+        Ok(picture) => picture,
+        Err(invalid) => return Ok(Err(invalid)),
+    };
     // The entry's public slug and its month are set as it is written: see `Hooks for Entry`.
     let asked_of = match Asked::of(values) {
         Ok(asked) => asked,
@@ -1291,6 +1366,7 @@ async fn add<U: AdminUser>(
         author_id: actor.id,
         parent_id: parent_id,
         menu_order: menu_order,
+        featured_media: featured_media,
         published_at: date,
         month: zone.month(date),
     })
@@ -1378,6 +1454,9 @@ struct Arrived<'a> {
     /// What the form says it showed, when it says.
     drawn: Option<&'a str>,
     showed: Showed,
+    /// The entry's featured image when the request arrived: the admin judged what the form asks
+    /// for only where it asks for another.
+    featured: &'a str,
 }
 
 /// What a save found once it held the entry and had read everything again.
@@ -1433,6 +1512,7 @@ async fn save<U: AdminUser>(
         values,
         drawn,
         showed,
+        featured: arrived,
     } = *request;
     let (entry, leaning) = match looked {
         None => {
@@ -1487,7 +1567,16 @@ async fn save<U: AdminUser>(
     // someone else has since changed.
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
-        let fields = form_fields(kind, &editing, Some(standing.status), Vec::new(), Vec::new(), None);
+        let pictures = actor.library().await?.is_some();
+        let fields = form_fields(
+            kind,
+            &editing,
+            Some(standing.status),
+            Vec::new(),
+            Vec::new(),
+            pictures,
+            None,
+        );
         let parent = showed.for_held(kind, &entry).await?;
         if drawn
             != fingerprint(&shown(
@@ -1506,6 +1595,15 @@ async fn save<U: AdminUser>(
     {
         return Ok(Saved::Refused(Invalid::stale()));
     }
+    // So is the picture, where it was let through as the one the entry has: sent back over one
+    // that was chosen meanwhile, it is a choice nobody judged.
+    if values.get(FEATURED).is_some_and(|sent| sent == arrived) && entry.featured() != arrived {
+        return Ok(Saved::Refused(Invalid::stale()));
+    }
+    let featured_media = match featured(&actor, values, Some(&entry)).await? {
+        Ok(picture) => picture,
+        Err(invalid) => return Ok(Saved::Refused(invalid)),
+    };
     let asked = asked_status(values)?;
     if !editing.may_set(Some(standing.status), asked) {
         laravel::abort!(403);
@@ -1562,6 +1660,7 @@ async fn save<U: AdminUser>(
         author_id: entry.author_id.0,
         parent_id: parent_id,
         menu_order: menu_order,
+        featured_media: featured_media,
         published_at: date,
         month: zone.month(date),
         created_at: dated(entry.created_at.0).unwrap_or(now),
@@ -1617,7 +1716,7 @@ pub(crate) async fn update<U: AdminUser>(
         named: entry.parent_id.0.filter(|_| kind == Kind::Page),
         shown: shown_parent(kind, request, editing.sight(), &entry).await?,
     };
-    let (values, drawn) = (values.clone(), seen(request).map(str::to_owned));
+    let (values, drawn, featured) = (values.clone(), seen(request).map(str::to_owned), entry.featured());
 
     let saved = actor::to_the_end(async move {
         let request = Arrived {
@@ -1625,6 +1724,7 @@ pub(crate) async fn update<U: AdminUser>(
             values: &values,
             drawn: drawn.as_deref(),
             showed,
+            featured: &featured,
         };
         // The parent the page's row was last seen to name: as the request read it, and then as
         // each try found it.

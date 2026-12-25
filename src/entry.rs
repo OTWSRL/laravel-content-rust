@@ -133,6 +133,11 @@ pub struct Entry {
     /// A page's place among its siblings: lower numbers first.
     #[default]
     pub menu_order: i32,
+    /// The entry's featured image: the id of a picture in the admin's library, or nothing. The
+    /// library says which file it is, and the package it came with reads the pictures of a whole
+    /// list in one go. A picture that was deleted there leaves its id here until the entry's form
+    /// is next saved: an id with no picture behind it is no featured image.
+    pub featured_media: Option<i64>,
     /// When the entry is, or will be, published. Until it is published, this is the time of
     /// its last save, or the later time chosen for it.
     pub published_at: Timestamp,
@@ -338,7 +343,7 @@ fn typed() -> Condition {
         "({texts} and {numbers} \
          and menu_order between -2147483648 and 2147483647 and month between -2147483648 and 2147483647 \
          and typeof(public_slug) in ('text', 'null') and typeof(trashed_status) in ('text', 'null') \
-         and typeof(parent_id) in ('integer', 'null'))"
+         and typeof(parent_id) in ('integer', 'null') and typeof(featured_media) in ('integer', 'null'))"
     ))))
 }
 

@@ -18,6 +18,8 @@ use otwdesign_content::{Entries, Entry, Kind, Status, Terms};
 use serde_json::Value;
 use spatie_permission::{HasRoles, PermissionRegistrar};
 
+pub mod pictures;
+
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
 pub const PASSWORD: &str = "correct-horse-battery";
@@ -106,6 +108,15 @@ pub async fn account_as(name: &str, role: &str) -> laravel::Result<Account> {
     }
 
     Ok(account)
+}
+
+/// The account named `name`.
+pub async fn named(name: &str) -> laravel::Result<Account> {
+    Ok(Account::query()
+        .filter(Account::name.eq(name))
+        .first()
+        .await?
+        .unwrap_or_else(|| panic!("no account named {name}")))
 }
 
 /// One account of each of WordPress's roles, named for its role, and their sessions.
