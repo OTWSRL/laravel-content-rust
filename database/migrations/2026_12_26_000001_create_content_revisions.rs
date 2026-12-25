@@ -19,13 +19,25 @@ const REVISIONS: [&str; 8] = [
     "written_at",
     "written_mark",
 ];
-const AUTOSAVES: [&str; 8] = [
-    "id", "entry_id", "user_id", "title", "body", "excerpt", "saved_at", "mark",
+const AUTOSAVES: [&str; 9] = [
+    "id",
+    "entry_id",
+    "user_id",
+    "title",
+    "body",
+    "excerpt",
+    "saved_at",
+    "written_mark",
+    "mark",
 ];
 
 /// Whether the table is still to be made. One that is there with these columns is this migration's own: on MySQL
 /// and MariaDB a run that was cut short keeps what it had made. Any other is the application's.
-async fn is_missing(tx: &mut Transaction<'_>, table: &str, columns: [&str; 8]) -> laravel::Result<bool> {
+async fn is_missing<const N: usize>(
+    tx: &mut Transaction<'_>,
+    table: &str,
+    columns: [&str; N],
+) -> laravel::Result<bool> {
     if !tx.schema().has_table(table).await? {
         return Ok(true);
     }

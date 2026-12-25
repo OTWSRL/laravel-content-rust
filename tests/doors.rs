@@ -173,6 +173,23 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
         answered.await?.assert_forbidden();
         assert_eq!(kept().await?, ["Typed in time"], "{taken}");
     }
+    // And what makes a draft of it.
+    let typed_anew = |form: char, title: &str| {
+        app.post("/admin/posts/autosave")
+            .header("accept", "application/json")
+            .json(serde_json::json!({ "form": String::from(form).repeat(32), "values": { "title": title } }))
+    };
+    let (early, late) = (typed_anew('a', "Begun in time"), typed_anew('b', "Begun late"));
+    narrowed(&session, early, late, "access_admin", "a new draft")
+        .await?
+        .assert_forbidden();
+    for (title, there) in [("Begun in time", 1), ("Begun late", 0)] {
+        assert_eq!(
+            Entry::query().filter(Entry::title.eq(title)).count().await?,
+            there,
+            "{title}"
+        );
+    }
 
     // The bulk actions sit on the list: they ask the door into the admin, the list's capability
     // and their own. Each one taken alone refuses the action, with the other two still held.

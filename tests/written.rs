@@ -275,6 +275,59 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
     Ok(())
 }
 
+/// The connection that changes what it is sent and says nothing, on the server the tests run on.
+fn changing() -> Application {
+    if driver() == "mariadb" {
+        in_utf8mb3()
+    } else {
+        in_latin1()
+    }
+}
+
+/// What somebody types is kept as they typed it, or it isn't kept, and they hear why: beside an entry, where what was
+/// kept before stays, and as the draft a new form becomes.
+#[laravel::test(app = changing)]
+async fn what_is_typed_is_kept_as_it_was_written_or_not_at_all(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let arts = enter(&app, "Art").await;
+    let own = with_a_body(&people.author, "Art's draft").await?;
+    let types = async |path: &str, title: &str, body: &str| {
+        app.post(path)
+            .json(serde_json::json!({
+                "form": "0123456789abcdef0123456789abcdef",
+                "values": { "title": title, "body": body, "excerpt": "" },
+            }))
+            .header("accept", "application/json")
+            .with_cookies_from(&arts)
+            .await
+    };
+    let beside = format!("/admin/posts/{own}/autosave");
+    let odd = if driver() == "mariadb" { EMOJI } else { ACCENTED };
+    types(&beside, "Typed", WRITTEN).await.assert_ok();
+
+    let answered = [
+        types(&beside, "Typed on", odd).await,
+        types("/admin/posts/autosave", "A new one", odd).await,
+    ];
+    let kept: Vec<String> = db::table("content_autosaves").pluck("title").await?;
+    if mysql_or_mariadb() {
+        for answer in &answered {
+            assert_eq!(answer.status().as_u16(), 422, "{}", answer.text());
+            assert_eq!(answer.json()["errors"]["body"][0], NOT_AS_WRITTEN);
+        }
+        assert_eq!(kept, ["Typed"]);
+        assert!(titled("A new one").await?.is_none());
+    } else {
+        for answer in &answered {
+            answer.assert_ok();
+        }
+        assert_eq!(kept, ["Typed on"]);
+        assert_eq!(titled("A new one").await?.expect("the draft").body, odd);
+    }
+
+    Ok(())
+}
+
 /// A connection in `utf8mb3`, outside strict mode, can't carry an emoji: MariaDB stores a `?`
 /// for each of its four bytes and says nothing, and MySQL refuses the statement. Neither keeps
 /// anything of such a body, whoever wrote it: on MariaDB the add is undone, and its row removed

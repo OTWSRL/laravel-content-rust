@@ -548,6 +548,25 @@ def standing_lost_while_an_autosave_waits(number):
         expect(scenario, f"the autosave of someone {what}, and that it waited", (status, waited), (403, True))
         expect(scenario, f"what is kept for someone {what}", autosaves(entry), [])
         cys = login("contributor@example.test")
+    # What the entry is by then is asked behind that wait, too.
+    before = f"status = 'draft', public_slug = null, trashed_status = null, author_id = {CY}"
+    for what, change, wanted in [
+        ("published", "status = 'publish', public_slug = slug", 403),
+        ("in the Trash", "status = 'trash', trashed_status = 'draft'", 404),
+        ("somebody else's", f"author_id = {PEOPLE['editor@example.test']}", 404),
+    ]:
+        (status, _), waited = answered_after(Holder().take(CY, "accounts"), keep,
+                                             f"update {TABLE} set {change} where id = {entry}")
+        expect(scenario, f"the autosave of an entry that is {what} by then", (status, waited), (wanted, True))
+        expect(scenario, f"what is kept of an entry that is {what} by then", autosaves(entry), [])
+        sql(f"update {TABLE} set {before} where id = {entry}")
+    # And so is the text it holds: one that an editor wrote, with a script, comes back from its author's page as it is
+    # stored. Cleaned meanwhile, it isn't kept for somebody who may write none.
+    script = "<p>Kept</p><script>run()</script>"
+    sql(f"update {TABLE} set body = '{script}' where id = {entry}")
+    (status, _), waited = answered_after(Holder().take(CY, "accounts"), lambda: typed(cys, entry, "Typed", script),
+                                         f"update {TABLE} set body = '<p>Kept</p>' where id = {entry}")
+    expect(scenario, "the autosave of a script that was taken out", (status, waited, autosaves(entry)), (409, True, []))
     (status, answer), waited = answered_after(Holder().take(CY, "accounts"), keep)
     expect(scenario, "the autosave with nothing in its way", (status, waited, "mark" in answer), (200, True, True))
 
