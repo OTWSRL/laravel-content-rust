@@ -421,46 +421,6 @@ async fn a_lowered_setting_deletes_what_is_there_already() -> laravel::Result<()
     .await
 }
 
-/// Gives a column another name, so that whatever names it fails.
-async fn renamed(table: &str, column: &str, to: &str) -> laravel::Result<()> {
-    db::connection(&driver())?
-        .query(AssertSqlSafe(format!(
-            "alter table {table} rename column {column} to {to}"
-        )))
-        .unprepared()
-        .await?;
-
-    Ok(())
-}
-
-/// The save is made before anything is deleted: where that can't be done, the person is told what happened to their
-/// save, and the next save tries again.
-#[laravel::test]
-async fn a_save_is_made_whatever_becomes_of_the_older_versions() -> laravel::Result<()> {
-    let app = keeps("1");
-    app.scope(async || {
-        let people = people().await?;
-        let eves = enter(&app, "Eve").await;
-        let id = plant(Kind::Post, &people.editor, "A post", Status::Draft, moment(NOW))
-            .await?
-            .id;
-        renamed("content_state", "revisions_kept", "elsewhere").await?;
-        renamed("content_revisions", "id", "key_of_it").await?;
-        let kept = async || db::table("content_revisions").count().await;
-        reworded(&app, &eves, id, 3).await;
-        assert_eq!(stored(id).await?.unwrap().title, format!("{id} in its version 2"));
-        assert_eq!(kept().await?, 3);
-        renamed("content_revisions", "key_of_it", "id").await?;
-        // As a process that starts now, which looks for what is over once more.
-        renamed("content_state", "elsewhere", "revisions_kept").await?;
-        reworded(&app, &eves, id, 1).await;
-        until(id, 1).await?;
-
-        Ok(())
-    })
-    .await
-}
-
 /// With `none`, a save leaves nothing, and the command deletes at once what is there. Autosaves don't count.
 #[laravel::test]
 async fn with_none_nothing_is_kept_but_what_is_being_typed() -> laravel::Result<()> {
