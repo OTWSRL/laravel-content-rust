@@ -553,7 +553,7 @@ pub async fn add_category(
     let said = errors(app, &added, "/admin/categories").await;
     assert_eq!(said, serde_json::json!({}), "{name} was added");
     let newest: Option<i64> = laravel::db::table("content_terms")
-        .filter(laravel::db::col("kind").eq("category"))
+        .filter(laravel::db::col("kind").eq("content_category"))
         .max("tag_id")
         .await?;
 

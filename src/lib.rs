@@ -28,6 +28,7 @@ mod slug;
 mod suggest;
 mod term;
 mod terms;
+mod unfiled;
 mod when;
 
 use std::marker::PhantomData;
@@ -96,9 +97,14 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.resource(Entries::<U>::pages()).icon("page").order(20);
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();
+        app.commands().add::<unfiled::FilePosts>();
+        app.instance(unfiled::Rounds::default());
         // An application that deletes an entry through the model takes its tags with it. The
         // admin's own deletion takes them itself.
         spatie_tags::listen::<Entry>(app.events());
+        app.events()
+            .listen_at_dispatch(filing::tag_made)
+            .listen_at_dispatch(filing::tag_renamed);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

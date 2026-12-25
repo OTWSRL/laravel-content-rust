@@ -1,14 +1,18 @@
 //! Categories and tags, as they are read: the tree, what a post carries, and what each is called.
 //!
-//! A category or a tag is one of Spatie's tags, of the type `category` or `post_tag`, in Spatie's
-//! `tags` table, and which entry carries which is in Spatie's `taggables`. Both are written
+//! A category or a tag is one of Spatie's tags, of the type `content_category` or `content_tag`, in
+//! Spatie's `tags` table, and which entry carries which is in Spatie's `taggables`. Both are written
 //! through Spatie's package and nowhere else. What that package has no place for (a parent, a
 //! description, a slug that is unique and stays when the name changes, which category is the
 //! default) is a row of this package's own table for each, [`TERMS`], by the tag's key.
 //!
-//! Something else in the application may have made a tag of one of the two types, with no row
-//! here. It is shown where it matters (on the entries that carry it, and on the screens that
-//! list categories and tags) and is given its row when it is first saved there.
+//! The two tables are the application's as well. The types are named for this package's own tables,
+//! and not `category` or `tag`, so that no tag it has there already is one of them: whoever manages
+//! categories would then rename and delete what its products carry. A tag of one of the two types that
+//! something else makes through Spatie's package is meant for here, and is given its row as it is
+//! made ([`filing::tag_made`](crate::filing::tag_made)). One that was written past that package has
+//! none: it is shown on the entries that carry it and on the screens, and is given its row when it is
+//! first saved there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -36,6 +40,12 @@ pub(crate) const MAX_NAME: usize = 200;
 /// The most categories and tags one post carries.
 pub(crate) const MOST: usize = 50;
 
+/// The most keys a statement is handed as a list. A page of the application's own may ask about any
+/// number of posts and tags, and a statement takes 32,766 values on SQLite and 65,535 on the servers:
+/// beyond this many, what is asked for is taken out of the whole answer here. (Asked in parts instead, a
+/// hundred thousand tags took PostgreSQL five seconds and SQLite more than thirty.)
+pub(crate) const MOST_ASKED: usize = 1_000;
+
 /// How many levels deep categories go: a top category, and nine under it.
 pub(crate) const MAX_DEPTH: usize = 10;
 
@@ -53,12 +63,12 @@ pub enum TermKind {
 }
 
 impl TermKind {
-    /// The kind's name: the type of the tag in Spatie's table. WordPress's own names.
+    /// The kind's name: the type of the tag in Spatie's table.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Category => "category",
-            Self::Tag => "post_tag",
+            Self::Category => "content_category",
+            Self::Tag => "content_tag",
         }
     }
 
@@ -343,9 +353,15 @@ pub(crate) fn pivot() -> Pivot {
 }
 
 impl Pivot {
-    /// The rows that say what entries carry. Read here; written by Spatie's package alone.
+    /// The rows that say what carries which tag, whatever it is. Read here; written by Spatie's
+    /// package alone.
+    pub(crate) fn of_anything(&self) -> Builder {
+        db::table(&*self.table)
+    }
+
+    /// Those that say what entries carry.
     pub(crate) fn of_entries(&self) -> Builder {
-        db::table(&*self.table).filter(col(self.carrier()).eq(CARRIER))
+        self.of_anything().filter(col(self.carrier()).eq(CARRIER))
     }
 
     /// The column that names the entry, with its table.
@@ -558,11 +574,14 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_is_named_as_wordpress_names_it() {
+    fn a_kind_is_named_as_no_application_names_a_tag_of_its_own() {
         for kind in [TermKind::Category, TermKind::Tag] {
             assert_eq!(TermKind::named(kind.name()), Some(kind));
         }
-        assert_eq!(TermKind::Tag.name(), "post_tag");
-        assert_eq!(TermKind::named("Category"), None);
+        assert_eq!(TermKind::Category.name(), "content_category");
+        assert_eq!(TermKind::Tag.name(), "content_tag");
+        for theirs in ["category", "post_tag", "tag", "Content_Tag"] {
+            assert_eq!(TermKind::named(theirs), None);
+        }
     }
 }

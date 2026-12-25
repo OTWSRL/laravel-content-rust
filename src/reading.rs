@@ -5,15 +5,15 @@
 //! stays when the name changes: that is its address. One that something else made through Spatie's
 //! package has none until it is saved on its screen, and is in none of these answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use laravel::db::{self, Builder, Json, col};
+use laravel::db::{self, Builder, Condition, Json, col};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::entry::{Entry, Loose, Published};
+use crate::entry::{Entry, Kind, Loose, Published, TABLE, of_kind, public_at};
 use crate::slug;
-use crate::term::{self, Category, MAX_DEPTH, TAGS, TERMS, TermKind, Tree, called, in_order};
+use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
 
 /// A category or a tag. Everything in it is text, to escape in a page: a name and a description
@@ -90,11 +90,17 @@ fn addressed(kind: TermKind) -> Builder {
         ])
 }
 
-async fn read(kind: TermKind) -> laravel::Result<Vec<Term>> {
-    let locale = term::locale();
-    let rows: Vec<Read> = addressed(kind).get().await?;
+/// Whether a published post has the tag.
+fn on_a_published_post() -> Condition {
+    let pivot = term::pivot();
 
-    Ok(rows.into_iter().map(|row| row.term(kind, &locale)).collect())
+    db::exists(
+        pivot
+            .of_entries()
+            .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
+            .filter(col(pivot.tag()).eq(col("tags.id")))
+            .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp())),
+    )
 }
 
 /// Every category, each after the one it is under, with how many are above it: 0 at the top. Those
@@ -110,10 +116,11 @@ async fn read(kind: TermKind) -> laravel::Result<Vec<Term>> {
 ///
 /// Returns the database's error when the query fails.
 pub async fn categories() -> laravel::Result<Vec<(Term, usize)>> {
-    let mut read: BTreeMap<i64, Term> = read(TermKind::Category)
-        .await?
+    let locale = term::locale();
+    let rows: Vec<Read> = addressed(TermKind::Category).get().await?;
+    let mut read: BTreeMap<i64, Term> = rows
         .into_iter()
-        .map(|term| (term.id, term))
+        .map(|row| (row.id, row.term(TermKind::Category, &locale)))
         .collect();
     let tree = Tree::of(
         read.values()
@@ -139,13 +146,17 @@ pub async fn categories() -> laravel::Result<Vec<(Term, usize)>> {
         .collect())
 }
 
-/// Every tag, by name.
+/// Every tag that a published post has, by name, as WordPress lists them. Whoever writes a post makes a
+/// tag by typing it, and one that stands on nothing published yet, a draft or a post waiting for review,
+/// is not the site's to show.
 ///
 /// # Errors
 ///
 /// Returns the database's error when the query fails.
 pub async fn tags() -> laravel::Result<Vec<Term>> {
-    let mut tags = read(TermKind::Tag).await?;
+    let locale = term::locale();
+    let rows: Vec<Read> = addressed(TermKind::Tag).filter(on_a_published_post()).get().await?;
+    let mut tags: Vec<Term> = rows.into_iter().map(|row| row.term(TermKind::Tag, &locale)).collect();
     tags.sort_by_cached_key(|tag| (in_order(&tag.name), tag.id));
 
     Ok(tags)
@@ -153,6 +164,9 @@ pub async fn tags() -> laravel::Result<Vec<Term>> {
 
 /// The category or tag of `kind` whose slug is `slug`, or `None`. What isn't spelled as a slug is
 /// (`News`, `n%C3%A9ws`) is nobody's, on every database.
+///
+/// A tag is found once a published post has it, and not before: see [`tags`]. A category, which only
+/// who manages them makes, is found from the start.
 ///
 /// ```ignore
 /// let Some(category) = otwdesign_content::find_term(TermKind::Category, &slug).await? else {
@@ -169,7 +183,11 @@ pub async fn find_term(kind: TermKind, slug: &str) -> laravel::Result<Option<Ter
         return Ok(None);
     }
     let locale = term::locale();
-    let found: Vec<Read> = addressed(kind).filter(col("content_terms.slug").eq(slug)).get().await?;
+    let found = addressed(kind).filter(col("content_terms.slug").eq(slug));
+    let found: Vec<Read> = match kind {
+        TermKind::Category => found.get().await?,
+        TermKind::Tag => found.filter(on_a_published_post()).get().await?,
+    };
 
     Ok(found.into_iter().next().map(|row| row.term(kind, &locale)))
 }
@@ -212,13 +230,18 @@ pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
     if entries.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let ids: Vec<i64> = entries.iter().map(|entry| entry.id).collect();
+    let ids: HashSet<i64> = entries.iter().map(|entry| entry.id).collect();
     let (pivot, locale) = (term::pivot(), term::locale());
-    let rows: Vec<Link> = pivot
+    let links = pivot
         .of_entries()
         .join(TERMS, col("content_terms.tag_id").eq(col(pivot.tag())))
-        .join(TAGS, col("tags.id").eq(col(pivot.tag())))
-        .filter(col(pivot.entry()).is_in(ids))
+        .join(TAGS, col("tags.id").eq(col(pivot.tag())));
+    let links = if ids.len() > MOST_ASKED {
+        links
+    } else {
+        links.filter(col(pivot.entry()).is_in(ids.iter().copied().collect::<Vec<_>>()))
+    };
+    let rows: Vec<Link> = links
         .select([
             col(pivot.entry()).alias("entry"),
             col("tags.id").alias("id"),
@@ -229,7 +252,7 @@ pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
         .get()
         .await?;
     let mut filed: BTreeMap<i64, Filed> = BTreeMap::new();
-    for row in rows {
+    for row in rows.into_iter().filter(|row| ids.contains(&row.entry)) {
         let Some(kind) = TermKind::named(&row.kind.0) else {
             continue;
         };

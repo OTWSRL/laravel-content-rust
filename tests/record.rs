@@ -157,12 +157,12 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     // The site's first post makes the category it is under, and that is said too, by itself.
     assert_eq!(said.len(), 2, "{said:?}");
     let made = said.remove(0);
-    let default = term("category", "Uncategorized").await?;
+    let default = term("content_category", "Uncategorized").await?;
     for part in [
         "a category or a tag was added".to_owned(),
         format!("actor={} ", eve.id),
         format!("term={default} "),
-        "kind=\"category\"".to_owned(),
+        "kind=\"content_category\"".to_owned(),
         "slug=uncategorized".to_owned(),
     ] {
         assert!(made.contains(&part), "{part} in {made}");
@@ -310,7 +310,10 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     let sent = [("title", "Tagged"), ("status", "draft"), ("tags", "Secret tag, <b>")];
     save(&app, &eves, "posts", tagged.id, &sent).await;
     let said = logged();
-    let tags = [term("post_tag", "<b>").await?, term("post_tag", "Secret tag").await?];
+    let tags = [
+        term("content_tag", "<b>").await?,
+        term("content_tag", "Secret tag").await?,
+    ];
     assert_eq!(said.len(), 3, "{said:?}");
     assert!(said[0].contains("slug=b "), "{}", said[0]);
     assert!(said[1].contains("slug=secret-tag "), "{}", said[1]);
@@ -343,19 +346,19 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     for (line, (what, term)) in said.iter().zip([
         (
             "a category or a tag was added",
-            format!("term={news} kind=\"category\" slug=news"),
+            format!("term={news} kind=\"content_category\" slug=news"),
         ),
         (
             "a category or a tag was added",
-            format!("term={local} kind=\"category\" slug=local"),
+            format!("term={local} kind=\"content_category\" slug=local"),
         ),
         (
             "a category or a tag was changed",
-            format!("term={news} kind=\"category\""),
+            format!("term={news} kind=\"content_category\""),
         ),
         (
             "a category or a tag was deleted",
-            format!("term={news} kind=\"category\""),
+            format!("term={news} kind=\"content_category\""),
         ),
         (
             "what was under deleted categories was given another",
@@ -363,7 +366,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         ),
         (
             "a category or a tag was deleted",
-            format!("term={} kind=\"post_tag\"", tags[1]),
+            format!("term={} kind=\"content_tag\"", tags[1]),
         ),
     ]) {
         assert!(line.contains(what) && line.contains(&term), "{what}, {term}: {line}");
@@ -435,7 +438,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
             .form(form(&[("name", &name)])))
     };
     let was_named = async |waits: usize| {
-        let there = terms_called("category", &format!("Category after {waits}"))
+        let there = terms_called("content_category", &format!("Category after {waits}"))
             .await?
             .len();
         let kept = laravel::db::table("content_terms")

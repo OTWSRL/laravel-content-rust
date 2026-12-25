@@ -12,7 +12,7 @@
 //! A post that is put under a category, or taken from one, holds it with others. So a category
 //! that is being deleted has every post it will ever have by the time the deletion asks which.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::marker::PhantomData;
 
 use laravel::db::{self, Builder, Driver, Json, col};
@@ -22,7 +22,7 @@ use otwdesign_admin::{
     fingerprint, seen, shown,
 };
 use serde_json::Value;
-use spatie_tags::{Tag, Taggable, Tags};
+use spatie_tags::{Tag, Taggable};
 
 use crate::actor::{self, Again, Door, Entered};
 use crate::bulk::heir;
@@ -31,7 +31,8 @@ use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
 use crate::filing::{self, Kept, Made, same_name};
 use crate::form::{entry_id, written};
 use crate::slug;
-use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, TAGS, TERMS, TermKind, Tree, called};
+use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called};
+use crate::unfiled::{self, AT_ONCE};
 
 pub(crate) const NAME: &str = "name";
 const SLUG: &str = "slug";
@@ -156,7 +157,8 @@ async fn read(kind: TermKind, id: i64) -> laravel::Result<Vec<Whole>> {
     columns_of(whole(kind).filter(col("tags.id").eq(id))).get().await
 }
 
-/// How many published posts each of `ids` has: one statement, by Spatie's own index on the tag.
+/// How many published posts each of `ids` has: one statement, by Spatie's own index on the tag, and for
+/// more than [`MOST_ASKED`] of them the count of every one there is.
 /// One that has none has no place in the answer. A draft is not counted, as in WordPress, and
 /// neither is a post whose date is still to come: a tag's number is shown to whoever writes.
 pub(crate) async fn counted(ids: &[i64]) -> laravel::Result<BTreeMap<i64, i64>> {
@@ -170,17 +172,27 @@ pub(crate) async fn counted(ids: &[i64]) -> laravel::Result<BTreeMap<i64, i64>> 
         return Ok(BTreeMap::new());
     }
     let pivot = term::pivot();
-    let counts: Vec<Count> = pivot
+    let published = pivot
         .of_entries()
         .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(col(pivot.tag()).is_in(ids.to_vec()))
-        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
+        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()));
+    let asked: HashSet<i64> = ids.iter().copied().collect();
+    let published = if asked.len() > MOST_ASKED {
+        published
+    } else {
+        published.filter(col(pivot.tag()).is_in(ids.to_vec()))
+    };
+    let counts: Vec<Count> = published
         .group_by([pivot.tag()])
         .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")))
         .get()
         .await?;
 
-    Ok(counts.into_iter().map(|count| (count.tag_id, count.posts)).collect())
+    Ok(counts
+        .into_iter()
+        .filter(|count| asked.contains(&count.tag_id))
+        .map(|count| (count.tag_id, count.posts))
+        .collect())
 }
 
 fn value<'a>(values: &'a Values, key: &str) -> &'a str {
@@ -367,18 +379,8 @@ async fn name_taken(
 /// The slug a category or a tag is kept under: the one that was typed, when no other has it, or
 /// the first free one of those its name makes.
 async fn slug_for(kind: TermKind, asked: &Asked, own: Option<i64>) -> laravel::Result<Result<String, Invalid>> {
-    let taken = async |slugs: Vec<String>| filing::slugs_taken(kind, slugs, own).await;
     if asked.slug.is_empty() {
-        let base = term::slug_of(kind, &asked.name).await?;
-        let candidates = slug::candidates(&base);
-        let there = taken(candidates.to_vec()).await?;
-        let taken = candidates.map(|candidate| there.contains(&candidate));
-
-        return Ok(Ok(slug::first_free(
-            &base,
-            &taken,
-            &crate::form::last_resort(laravel::now().timestamp()),
-        )));
+        return Ok(Ok(filing::free_slug(kind, &asked.name, own).await?));
     }
     let made = slug::made_from(&asked.slug, kind.noun().0, db::table(TERMS)).await?;
     if made.len() > slug::MAX {
@@ -387,7 +389,10 @@ async fn slug_for(kind: TermKind, asked: &Asked, own: Option<i64>) -> laravel::R
             format!("A slug can be at most {} characters. Type a shorter one.", slug::MAX),
         )));
     }
-    if taken(vec![made.clone()]).await?.contains(&made) {
+    if filing::slugs_taken(kind, vec![made.clone()], own)
+        .await?
+        .contains(&made)
+    {
         return Ok(Err(Invalid::field(
             SLUG,
             format!("Another {} has the slug “{made}”. Type another.", kind.noun().0),
@@ -476,9 +481,13 @@ struct Done {
     deleted: Vec<i64>,
     /// Whether the default category was among the ticked: it is left.
     kept: bool,
+    /// The names of those that were left because something else than an entry has them too.
+    shared: Vec<String>,
     /// Categories that were under a deleted one, and the posts that had no other.
     children: u64,
     posts: usize,
+    /// Whether there were more such posts than one change files: they have no category yet.
+    unfiled: bool,
 }
 
 impl Done {
@@ -535,7 +544,8 @@ async fn add<U: AdminUser>(
         description: &asked.description,
         default: false,
     };
-    done.made.push(filing::make(kind, &asked.name, kept).await?);
+    done.made
+        .push(filing::make(kind, &asked.name, filing::next_place().await?, kept).await?);
 
     Ok(done)
 }
@@ -579,35 +589,62 @@ async fn save<U: AdminUser>(
     };
 
     if renamed {
-        // Spatie's own call, which keeps the names in other languages.
         let Some(mut tag) = Tag::query().filter(Tag::id.eq(id)).first().await? else {
             return Ok(None);
         };
-        Tags::new(term::locale())?.rename(&mut tag, &asked.name).await?;
+        filing::rename(&mut tag, &asked.name).await?;
     }
+    // It says nothing of which category is the default one, which stays as it is.
+    let kept = Kept {
+        slug: &slug,
+        parent: asked.parent,
+        description: &asked.description,
+        default: false,
+    };
     if is.slug.0.is_none() {
         // Something else made it: it has a row of this package's from now on.
-        let kept = Kept {
-            slug: &slug,
-            parent: asked.parent,
-            description: &asked.description,
-            default: false,
-        };
-        filing::keep(id, kind, kept).await?;
-    } else if is.slug.0.as_deref() != Some(&*slug)
+        filing::keep(id, kind, &asked.name, kept).await?;
+    } else if renamed
+        || is.slug.0.as_deref() != Some(&*slug)
         || asked.parent != is.parent_id.0
         || is.description.0.as_deref() != Some(&*asked.description)
     {
-        filing::keep_again(id, &slug, asked.parent, &asked.description).await?;
+        filing::keep_again(id, &asked.name, kept).await?;
     }
     done.changed = Some(id);
 
     Ok(Some(done))
 }
 
-/// The posts that are under some of the categories `deleted` and under no other: what is asked is
-/// the row of each post, so an answer is no longer than their number.
-async fn posts_of_no_other(deleted: &[i64]) -> laravel::Result<Vec<i64>> {
+/// Which of `ids` something else than an entry carries, each with its name. Spatie's table is the
+/// application's too, and says nobody's name but the carrier's: what is on its own records it has put
+/// there, and a deletion here would take it off them with nobody the wiser.
+async fn on_other_records(ids: &[i64]) -> laravel::Result<BTreeMap<i64, String>> {
+    #[derive(db::FromRow)]
+    struct Shared {
+        id: i64,
+        name: Loose<Json<Value>>,
+    }
+
+    let (pivot, locale) = (term::pivot(), term::locale());
+    let carried = pivot
+        .of_anything()
+        .filter(col(pivot.tag()).eq(col("tags.id")) & col(pivot.carrier()).ne(CARRIER));
+    let shared: Vec<Shared> = db::table(TAGS)
+        .filter(col("tags.id").is_in(ids.to_vec()) & db::exists(carried))
+        .select(["tags.id", "tags.name"])
+        .get()
+        .await?;
+
+    Ok(shared
+        .into_iter()
+        .map(|tag| (tag.id, called(&tag.name.0.0, &locale)))
+        .collect())
+}
+
+/// The posts that are under some of the categories `deleted` and under no other, `most` of them at
+/// most: what is asked is the row of each post, so an answer is no longer than their number.
+async fn posts_of_no_other(deleted: &[i64], most: usize) -> laravel::Result<Vec<i64>> {
     #[derive(db::FromRow)]
     struct Post {
         entry: i64,
@@ -627,6 +664,7 @@ async fn posts_of_no_other(deleted: &[i64]) -> laravel::Result<Vec<i64>> {
         .filter(of_kind(Kind::Post))
         .filter(!db::exists(another))
         .distinct()
+        .limit(most as u64)
         .select([col(pivot.entry()).alias("entry")])
         .get()
         .await?;
@@ -657,8 +695,14 @@ async fn give_children(from: Vec<i64>, to: Option<i64>) -> laravel::Result<u64> 
 ///
 /// A category's children go to its own parent, or to that one's when it is deleted with it, and
 /// so on up. A post that was under no other category is put under the default one: Spatie has no
-/// call for more than one post, so it is a call for each. No post is deleted, and a deleted tag is
-/// only taken off its posts, which the database does with Spatie's own row.
+/// call for more than one post, so it is a call for each. This change does it for a few posts alone,
+/// since everyone who files a post without a category waits for it, each with a connection in hand;
+/// where there are more it leaves them with none, which is what a post from before there were
+/// categories has too, and they are filed when it has ended ([`unfiled::file_later`]). No post is
+/// deleted, and a deleted tag is only taken off its posts, which the database does with Spatie's own
+/// row.
+///
+/// One that something else in the application carries as well is left ([`on_other_records`]).
 async fn delete<U: AdminUser>(
     kind: TermKind,
     ids: &BTreeSet<i64>,
@@ -676,6 +720,12 @@ async fn delete<U: AdminUser>(
         .copied()
         .filter(|id| held.contains(id) && !is_default(id))
         .collect();
+    if done.deleted.is_empty() {
+        return Ok(done);
+    }
+    let shared = on_other_records(&done.deleted).await?;
+    done.deleted.retain(|id| !shared.contains_key(id));
+    done.shared = shared.into_values().collect();
     if done.deleted.is_empty() {
         return Ok(done);
     }
@@ -701,11 +751,14 @@ async fn delete<U: AdminUser>(
             .find(|category| category.default)
             .map(|category| category.id);
         if let Some(default) = default {
-            let posts = posts_of_no_other(&done.deleted).await?;
-            for post in &posts {
-                Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
+            let posts = posts_of_no_other(&done.deleted, AT_ONCE + 1).await?;
+            done.unfiled = posts.len() > AT_ONCE;
+            if !done.unfiled {
+                for post in &posts {
+                    Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
+                }
+                done.posts = posts.len();
             }
-            done.posts = posts.len();
         }
     }
     for tag in Tag::query().filter(Tag::id.is_in(done.deleted.clone())).get().await? {
@@ -727,15 +780,30 @@ fn told<T>(ended: laravel::Result<T>) -> laravel::Result<Result<T, Invalid>> {
 /// What the person is told a deletion did.
 fn notice(kind: TermKind, done: &Done) -> Notice {
     let (one, many) = kind.noun();
-    let kept = if done.kept {
-        " The default category can't be deleted and was left: a post with no other is put under it."
-    } else {
-        ""
-    };
+    let mut more = String::new();
+    if done.unfiled {
+        more.push_str(" Its posts that had no other are being put under the default one.");
+    }
+    if done.kept {
+        more.push_str(" The default category can't be deleted and was left: a post with no other is put under it.");
+    }
+    match &*done.shared {
+        [] => {}
+        [name] => more.push_str(&format!(
+            " “{name}” was left: this application has it on records of its own too, and would lose it there."
+        )),
+        names => more.push_str(&format!(
+            " {} were left: this application has them on records of its own too, and would lose them there.",
+            names.len()
+        )),
+    }
     match done.deleted.len() {
-        0 => Notice::error(format!("No {many} were deleted.{kept}")),
-        1 => Notice::success(format!("1 {one} deleted.{kept}")),
-        deleted => Notice::success(format!("{deleted} {many} deleted.{kept}")),
+        0 => Notice::error(format!("No {many} were deleted.{more}")),
+        1 => Notice::success(format!("1 {one} deleted.{more}")),
+        deleted => Notice::success(format!(
+            "{deleted} {many} deleted.{}",
+            more.replace(" Its posts that had", " Their posts that had")
+        )),
     }
 }
 
@@ -1079,6 +1147,9 @@ impl<U: AdminUser> Resource for Terms<U> {
             Ok(match told(deleted)? {
                 Ok(done) => {
                     done.told(kind);
+                    if done.unfiled {
+                        unfiled::file_later().await;
+                    }
                     notice(kind, &done)
                 }
                 Err(_) => Notice::error(actor::IN_THE_WAY),

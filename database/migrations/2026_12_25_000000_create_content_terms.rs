@@ -52,22 +52,27 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.charset("utf8mb4");
             table.foreign_id("tag_id").primary();
             table.foreign(["tag_id"]).references("tags", ["id"]).cascade_on_delete();
-            // `category` or `post_tag`: the tag's own type again, so that the index on the slug
-            // can begin with it. These three columns hold nothing but small letters, digits,
-            // `-` and `_`, and in ASCII their indexes fit every row format those servers have.
+            // `content_category` or `content_tag`: the tag's own type again, so that the indexes on
+            // the slug and on the name can begin with it. These four columns hold nothing but small
+            // letters, digits, `-` and `_`, and in ASCII their indexes fit every row format those
+            // servers have.
             table.string("kind").length(20).charset("ascii");
             table.string("slug").length(200).charset("ascii");
+            // The SHA-256 of the name in small letters, in hexadecimal: Spatie's table has no index
+            // to find a name by.
+            table.string("name_key").length(64).charset("ascii");
             // The category a category is under.
             table.foreign_id("parent_id").nullable();
             table.foreign(["parent_id"]).references("tags", ["id"]).null_on_delete();
             table.text("description");
-            // `category` on the category a post is given when none was chosen for it, and
+            // `content_category` on the category a post is given when none was chosen for it, and
             // nothing on every other row: the unique index then allows one.
             table.string("default_of").length(20).charset("ascii").nullable();
 
             // Two copies of the application that add one name in the same moment end with one.
             table.unique(["kind", "slug"]);
             table.unique(["default_of"]);
+            table.index(["kind", "name_key"]);
             table.index(["parent_id"]);
         })
         .await

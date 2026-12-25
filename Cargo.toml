@@ -25,6 +25,8 @@ laravel = { package = "laravel-rust", version = "0.5", default-features = false,
 otwdesign-laravel-admin = { version = "0.2.0", path = "../laravel-admin-rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The key a category's or a tag's name is found by.
+sha2 = "0.11"
 # Turns a title into a slug: its language maps and its rules, so a slug here reads as one made
 # anywhere else in the application. Which slugs are taken is asked here, in one query.
 spatie-laravel-sluggable = "0.1.2"

@@ -197,10 +197,10 @@ async fn the_home_page_links_each_entry_by_the_address_it_answers_at(app: Applic
 /// A category or a tag of the site's, as its screen writes one: Spatie's row, and the package's.
 async fn term(kind: &str, name: &str, slug: &str, parent: Option<i64>) -> laravel::Result<i64> {
     let tag = Tags::new("en")?.create(json!({ "en": name }), Some(kind)).await?;
+    // The package gave it its row as it was made.
     db::table("content_terms")
-        .insert(values! {
-            tag_id: tag.id,
-            kind: kind,
+        .filter(db::col("tag_id").eq(tag.id))
+        .update(values! {
             slug: slug,
             parent_id: parent,
             description: "All about <em>it</em> & more",
@@ -216,10 +216,10 @@ async fn term(kind: &str, name: &str, slug: &str, parent: Option<i64>) -> larave
 async fn a_category_and_a_tag_have_a_page_and_are_linked_as_text(app: Application) -> laravel::Result<()> {
     row("First post", "first-post", "<p>Body</p>").await?;
     row("Second post", "second-post", "<p>Body</p>").await?;
-    let news = term("category", "News <script>alert(1)</script>", "news", None).await?;
-    let local = term("category", "Local", "local", Some(news)).await?;
-    term("category", "Empty", "empty", None).await?;
-    let tag = term("post_tag", "\"R&B\"", "r-b", None).await?;
+    let news = term("content_category", "News <script>alert(1)</script>", "news", None).await?;
+    let local = term("content_category", "Local", "local", Some(news)).await?;
+    term("content_category", "Empty", "empty", None).await?;
+    let tag = term("content_tag", "\"R&B\"", "r-b", None).await?;
     let posts = published(Kind::Post).get().await?;
     let first = posts.iter().find(|post| post.title == "First post").expect("planted");
     first.taggable().attach(&[local, tag]).await?;

@@ -12,14 +12,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use laravel::db::{self, col};
+use laravel::db::{self, Condition, col};
+use laravel::event::Event;
+use laravel::model::{CreateBuilder, Created, Updated};
 use otwdesign_admin::{Invalid, Values};
 use serde_json::{Value, json};
-use spatie_tags::{Tag, Taggable, Tags};
+use spatie_tags::{Tag, TagModel, Taggable, Tags};
 
 use crate::actor::Again;
 use crate::entry::Loose;
 use crate::form::{entry_id, written};
+use crate::slug;
 use crate::term::{self, CARRIER, Filed, Label, MOST, TAGS, TERMS, TermKind, called};
 
 /// The form's fields.
@@ -202,26 +205,33 @@ fn taken_meanwhile<T>(written: laravel::Result<T>) -> laravel::Result<T> {
     })
 }
 
-/// Writes this package's row for the tag `id`, which has none.
-pub(crate) async fn keep(id: i64, kind: TermKind, kept: Kept<'_>) -> laravel::Result<()> {
-    let row = db::table(TERMS).insert(db::values! {
+/// This package's row for the category or tag `id`, which is called `name`.
+fn row_of(id: i64, kind: TermKind, name: &str, kept: &Kept<'_>) -> db::Values {
+    db::values! {
         tag_id: id,
         kind: kind.name(),
         slug: kept.slug,
+        name_key: name_key(name),
         parent_id: kept.parent,
         description: kept.description,
         default_of: kept.default.then(|| kind.name()),
-    });
+    }
+}
+
+/// Writes this package's row for the tag `id`, which is called `name` and has none.
+pub(crate) async fn keep(id: i64, kind: TermKind, name: &str, kept: Kept<'_>) -> laravel::Result<()> {
+    let row = db::table(TERMS).insert(row_of(id, kind, name, &kept));
 
     taken_meanwhile(row.await.map(|_| ()))
 }
 
-/// Writes this package's row for the category or tag `id` again.
-pub(crate) async fn keep_again(id: i64, slug: &str, parent: Option<i64>, description: &str) -> laravel::Result<()> {
+/// Writes this package's row for the category or tag `id`, which is called `name` now, again.
+pub(crate) async fn keep_again(id: i64, name: &str, kept: Kept<'_>) -> laravel::Result<()> {
     let row = db::table(TERMS).filter(col("tag_id").eq(id)).update(db::values! {
-        slug: slug,
-        parent_id: parent,
-        description: description,
+        slug: kept.slug,
+        name_key: name_key(name),
+        parent_id: kept.parent,
+        description: kept.description,
     });
 
     taken_meanwhile(row.await.map(|_| ()))
@@ -253,49 +263,123 @@ pub(crate) async fn slugs_taken(
         .collect())
 }
 
-/// The tags whose name, or whose slug in Spatie's own table, is that of one of `names`, each with
-/// what it is called. Spatie's lookup compares either as it stands, so it is asked for the slug
-/// its package would make of each name too: `RUST` is then found as `Rust`.
-async fn tags_like(names: &[&str], locale: &str) -> laravel::Result<Vec<(i64, String)>> {
-    let slugger = laravel::config()
-        .get::<spatie_tags::Config>()
-        .map_or(spatie_tags::Config::default().slugger, |config| config.slugger);
-    let slugs: Vec<String> = names
-        .iter()
-        .map(|name| slugger(name, locale))
-        .filter(|slug| !slug.is_empty())
-        .collect();
-    let either: Vec<&str> = names.iter().copied().chain(slugs.iter().map(String::as_str)).collect();
-    let found: Vec<Tag> = Tags::new(locale)?
-        .matching_many(&either, Some(TermKind::Tag.name()))
-        .get()
-        .await?;
+/// What `name` is found by in this package's index on names: SHA-256 of its letters, whatever the
+/// capitals and whatever stands around it. The names themselves are in Spatie's table, as JSON and
+/// with no index, and that table may hold any number of tags: whoever writes posts makes them.
+fn name_key(name: &str) -> String {
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(name.trim().to_lowercase().as_bytes());
 
-    Ok(found
-        .into_iter()
-        .map(|tag| (tag.id, called(&tag.name.0, locale)))
-        .collect())
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The tags that go by one of `names`, whatever the capitals, each with what it is called: one
+/// statement, by this package's own index.
+async fn tags_named(names: &[&str]) -> laravel::Result<Vec<Found>> {
+    let keys: Vec<String> = names.iter().map(|name| name_key(name)).collect();
+
+    found(TermKind::Tag, col("content_terms.name_key").is_in(keys)).await
 }
 
 /// Whether another tag than `own` goes by the name `name`, whatever the capitals.
 pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<bool> {
-    let like = tags_like(&[name], &term::locale()).await?;
+    let named = tags_named(&[name]).await?;
 
-    Ok(like
+    Ok(named
         .iter()
-        .any(|(id, called)| Some(*id) != own && same_name(called, name)))
+        .any(|tag| Some(tag.id) != own && same_name(tag.name.trim(), name)))
 }
 
-/// Makes a category or a tag: Spatie's row, with the name, and this package's, with the rest. Of
-/// two changes that make one with the same slug in the same moment the second is run again
-/// ([`Again`]), and Spatie's row goes with the transaction.
-pub(crate) async fn make(kind: TermKind, name: &str, kept: Kept<'_>) -> laravel::Result<Made> {
-    let locale = term::locale();
-    let slug = kept.slug.to_owned();
-    let tag = Tags::new(&locale)?
-        .create(json!({ &*locale: name }), Some(kind.name()))
+/// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a
+/// number behind it where another than `own` has it.
+pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
+    let base = term::slug_of(kind, name).await?;
+    let candidates = slug::candidates(&base);
+    let there = slugs_taken(kind, candidates.to_vec(), own).await?;
+    let taken = candidates.map(|candidate| there.contains(&candidate));
+
+    Ok(slug::first_free(
+        &base,
+        &taken,
+        &crate::form::last_resort(laravel::now().timestamp()),
+    ))
+}
+
+/// The place behind the last one in Spatie's order, for the tags one change makes.
+///
+/// Spatie's own call looks for it at each tag it makes, through the whole table, and is an error once
+/// a tag has the last place there is, which any of the application's may have been given. Tags in one
+/// place are in the order they were made.
+pub(crate) async fn next_place() -> laravel::Result<i32> {
+    let last: Option<i32> = db::table(TAGS).max("order_column").await?;
+
+    Ok(last.unwrap_or_default().saturating_add(1))
+}
+
+tokio::task_local! {
+    /// Set while this package makes or renames a tag itself, and writes its row.
+    static OURS: ();
+}
+
+/// Gives a category or a tag that something else in the application makes, through Spatie's package,
+/// its row of this package's, in the change that makes it. It is then found by its name and has an
+/// address, as one that was made here. Where another takes its slug in the same moment it is left
+/// without a row, and is given one when it is saved on its screen: what the application makes is never
+/// refused for it.
+pub(crate) async fn tag_made(event: Event<Created<Tag>>) -> laravel::Result<()> {
+    let Some(kind) = event.model.r#type.as_deref().and_then(TermKind::named) else {
+        return Ok(());
+    };
+    if is_ours_to_write() {
+        return Ok(());
+    }
+    let name = called(&event.model.name.0, &term::locale());
+    let slug = free_slug(kind, &name, None).await?;
+    db::table(TERMS)
+        .insert_or_ignore(row_of(event.model.id, kind, &name, &Kept::under(&slug)))
         .await?;
-    keep(tag.id, kind, kept).await?;
+
+    Ok(())
+}
+
+fn is_ours_to_write() -> bool {
+    OURS.try_with(|()| ()).is_ok()
+}
+
+/// Gives the category or tag `tag` the name `name` in the site's language, through Spatie's own call,
+/// which keeps those in other languages. Its row of this package's is the caller's to write again.
+pub(crate) async fn rename(tag: &mut Tag, name: &str) -> laravel::Result<()> {
+    OURS.scope((), Tags::new(term::locale())?.rename(tag, name)).await
+}
+
+/// Has a category or a tag that something else in the application renames, through Spatie's package,
+/// found by its new name.
+pub(crate) async fn tag_renamed(event: Event<Updated<Tag>>) -> laravel::Result<()> {
+    let is_a_term = event.model.r#type.as_deref().and_then(TermKind::named).is_some();
+    if !is_a_term || !event.changes.has(Tag::name) || is_ours_to_write() {
+        return Ok(());
+    }
+    let name = called(&event.model.name.0, &term::locale());
+    db::table(TERMS)
+        .filter(col("tag_id").eq(event.model.id))
+        .update(db::values! { name_key: name_key(&name) })
+        .await?;
+
+    Ok(())
+}
+
+/// Makes a category or a tag, at `place` in Spatie's order ([`next_place`]): Spatie's row, with the
+/// name, and this package's, with the rest. Of two changes that make one with the same slug in the
+/// same moment the second is run again ([`Again`]), and Spatie's row goes with the transaction.
+pub(crate) async fn make(kind: TermKind, name: &str, place: i32, kept: Kept<'_>) -> laravel::Result<Made> {
+    let slug = kept.slug.to_owned();
+    // As Spatie's own call makes one (`TagModel::create_tag`), which has no word for the place.
+    let made = CreateBuilder::<Tag>::new()
+        .set(Tag::NAME, db::Json(json!({ term::locale(): name })))
+        .set(Tag::SLUG, db::Json(json!({})))
+        .set(Tag::TYPE, Some(kind.name().to_owned()))
+        .set(Tag::ORDER, Some(place));
+    let tag = OURS.scope((), made.into_future()).await?;
+    keep(tag.id, kind, name, kept).await?;
 
     Ok(Made { id: tag.id, kind, slug })
 }
@@ -334,7 +418,7 @@ pub(crate) async fn make_default() -> laravel::Result<(i64, Option<Made>)> {
         default: true,
         ..Kept::under(&slug)
     };
-    let made = make(category, UNCATEGORIZED, kept).await?;
+    let made = make(category, UNCATEGORIZED, next_place().await?, kept).await?;
 
     Ok((made.id, Some(made)))
 }
@@ -355,10 +439,15 @@ struct FoundRow {
 
 /// Those of `kind` that have one of `slugs`: one statement, by the table's own index.
 async fn with_slugs(kind: TermKind, slugs: &[String]) -> laravel::Result<Vec<Found>> {
+    found(kind, col("content_terms.slug").is_in(slugs.to_vec())).await
+}
+
+/// Those of `kind` whose row of this package's is as `asked`.
+async fn found(kind: TermKind, asked: Condition) -> laravel::Result<Vec<Found>> {
     let locale = term::locale();
     let rows: Vec<FoundRow> = db::table(TERMS)
         .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-        .filter(col("content_terms.kind").eq(kind.name()) & col("content_terms.slug").is_in(slugs.to_vec()))
+        .filter(col("content_terms.kind").eq(kind.name()) & asked)
         .select(["content_terms.tag_id", "content_terms.slug", "tags.name"])
         .get()
         .await?;
@@ -383,9 +472,6 @@ pub(crate) fn same_name(one: &str, other: &str) -> bool {
 struct Resolved {
     /// Tags that are there.
     there: BTreeSet<i64>,
-    /// Those of them that something else made and that have no row of this package's: the slug
-    /// each is given one under. By slug, as [`new`](Self::new) is.
-    bare: BTreeMap<String, i64>,
     /// Names that stand for no tag yet, by slug: two changes that make the same tags make them
     /// in one order.
     new: BTreeMap<String, String>,
@@ -396,8 +482,7 @@ struct Resolved {
 /// A name stands for the tag with its slug, so `Rust`, `rust` and ` RUST ` are one tag on every
 /// database, and a tag that was renamed is still found by the name its slug was made of. Where
 /// no tag has the slug, or the one that has it goes by another name (`C`, for `C++`), the names
-/// themselves are asked for, once for all of them: Spatie's own lookup reads every tag, and a
-/// post whose tags are all found by their slugs doesn't run it.
+/// themselves are asked for, once for all of them ([`tags_named`]).
 async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     let mut asked: BTreeMap<String, &str> = BTreeMap::new();
     for name in names {
@@ -425,21 +510,16 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
         return Ok(resolved);
     }
 
-    let locale = term::locale();
-    let named = tags_like(&unsure.values().copied().collect::<Vec<_>>(), &locale).await?;
-    let rows = with_rows(named.iter().map(|(id, _)| *id).collect()).await?;
+    let named = tags_named(&unsure.values().copied().collect::<Vec<_>>()).await?;
     for (slug, name) in unsure {
         let own = named
             .iter()
-            .find(|(_, called)| called == name)
-            .or_else(|| named.iter().find(|(_, called)| same_name(called, name)))
-            .map(|(id, _)| *id);
-        match own.or_else(|| by_slug.get(&slug).map(|found| found.id)) {
-            Some(id) => {
-                resolved.there.insert(id);
-                if !rows.contains(&id) && !by_slug.contains_key(&slug) {
-                    resolved.bare.insert(slug, id);
-                }
+            .find(|tag| tag.name.trim() == name)
+            .or_else(|| named.iter().find(|tag| same_name(tag.name.trim(), name)))
+            .or_else(|| by_slug.get(&slug));
+        match own {
+            Some(tag) => {
+                resolved.there.insert(tag.id);
             }
             None => {
                 resolved.new.insert(slug, name.to_owned());
@@ -448,20 +528,6 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     }
 
     Ok(resolved)
-}
-
-/// Which of the tags `ids` have a row of this package's.
-async fn with_rows(ids: Vec<i64>) -> laravel::Result<BTreeSet<i64>> {
-    if ids.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let rows: Vec<Key> = db::table(TERMS)
-        .filter(col("tag_id").is_in(ids))
-        .select(["tag_id"])
-        .get()
-        .await?;
-
-    Ok(rows.into_iter().map(|row| row.tag_id).collect())
 }
 
 /// Files the post `entry` as `asked`: `was` is what it is filed under now, read behind its row,
@@ -507,11 +573,14 @@ pub(crate) async fn file(entry: i64, was: &Filed, asked: &Asked) -> laravel::Res
         wanted.categories.insert(default);
         changed.made.extend(made);
     }
-    for (slug, id) in &resolved.bare {
-        keep(*id, TermKind::Tag, Kept::under(slug)).await?;
-    }
+    let mut place = if resolved.new.is_empty() {
+        0
+    } else {
+        next_place().await?
+    };
     for (slug, name) in &resolved.new {
-        let made = make(TermKind::Tag, name, Kept::under(slug)).await?;
+        let made = make(TermKind::Tag, name, place, Kept::under(slug)).await?;
+        place = place.saturating_add(1);
         wanted.tags.insert(made.id);
         changed.made.push(made);
     }
@@ -553,14 +622,15 @@ impl Terms {
 /// ago: the change is run again, and makes it.
 ///
 /// A post that had no category and asked for none (`unfiled`), and is given the default one alone,
-/// holds nothing here: the database holds that one row itself as it writes the link to it.
+/// holds nothing here: the database holds that one row itself as it writes the link to it. (On a site
+/// with no default category yet a single row to hold is a tag's, and is held.)
 async fn stand(had: &Terms, wanted: &Terms, unfiled: bool) -> laravel::Result<Result<(), Invalid>> {
     let mut hold: BTreeSet<i64> = had.tags.symmetric_difference(&wanted.tags).copied().collect();
     let moved = had.categories != wanted.categories;
     if moved {
         hold.extend(had.categories.union(&wanted.categories));
     }
-    if hold.is_empty() || (unfiled && hold.len() == 1) {
+    if hold.is_empty() || (unfiled && hold == wanted.categories) {
         return Ok(Ok(()));
     }
     let held = term::held(term::rows_by_key(hold).shared_lock()).await?;

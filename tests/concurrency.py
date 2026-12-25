@@ -1207,7 +1207,7 @@ def category(session, name, parent=None):
     status, location = call(session, "POST", CATEGORIES, form)
     assert status in (302, 303) and location.endswith(CATEGORIES), (name, status, location)
     # The slug its name makes, which is the name in small letters with a hyphen for each space.
-    return int(one(f"select tag_id from content_terms where kind = 'category' and slug = '{as_slug(name)}'"))
+    return int(one(f"select tag_id from content_terms where kind = 'content_category' and slug = '{as_slug(name)}'"))
 
 
 def as_slug(name):
@@ -1222,7 +1222,7 @@ def a_move(session, term, name, parent):
 
 def parents():
     """What every category is under, as the table has it now."""
-    found = sql("select concat(tag_id, '|', coalesce(parent_id, 0)) from content_terms where kind = 'category'")
+    found = sql("select concat(tag_id, '|', coalesce(parent_id, 0)) from content_terms where kind = 'content_category'")
     return {int(term): int(parent) for term, parent in (line.split("|") for line in found)}
 
 
@@ -1240,7 +1240,7 @@ def a_tree(scenario):
 
 
 def default_categories():
-    return [int(term) for term in sql("select tag_id from content_terms where default_of = 'category'")]
+    return [int(term) for term in sql("select tag_id from content_terms where default_of = 'content_category'")]
 
 
 def filed(entry):
@@ -1248,8 +1248,8 @@ def filed(entry):
     found = sql("select concat(tags.id, '|', tags.type) from taggables join tags on tags.id = taggables.tag_id "
                 f"where taggable_type = 'content_entry' and taggable_id = {entry}")
     pairs = [line.split("|") for line in found]
-    return ({int(term) for term, kind in pairs if kind == "category"},
-            {int(term) for term, kind in pairs if kind == "post_tag"})
+    return ({int(term) for term, kind in pairs if kind == "content_category"},
+            {int(term) for term, kind in pairs if kind == "content_tag"})
 
 
 def posts_named(like):
@@ -1263,7 +1263,7 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     scenario = "one new tag typed on twelve posts at once"
     eves = login("editor@example.test")
     # As on a site that has never needed one.
-    sql("delete from tags where id in (select tag_id from content_terms where default_of = 'category')")
+    sql("delete from tags where id in (select tag_id from content_terms where default_of = 'content_category')")
     names = [f"{RUN} {word} {number}" for word in ("alpha", "beta", "gamma")]
     title = f"{RUN} tagged {number}"
     answers = at_once(12, lambda which: call(eves, "POST", "/admin/posts", fields(
@@ -1274,9 +1274,9 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     # The most tries a change has are three, and each time one of the twelve gets through.
     expect(scenario, f"most of them are added ({added})", added >= 6, True)
     slugs = "', '".join(as_slug(name) for name in names)
-    made = [int(term) for term in sql(f"select tag_id from content_terms where kind = 'post_tag' and slug in ('{slugs}')")]
+    made = [int(term) for term in sql(f"select tag_id from content_terms where kind = 'content_tag' and slug in ('{slugs}')")]
     expect(scenario, "the tags made", len(made), 3)
-    in_spatie = int(one(f"select count(*) from tags where type = 'post_tag' and lower(cast(name as char(300))) like "
+    in_spatie = int(one(f"select count(*) from tags where type = 'content_tag' and lower(cast(name as char(300))) like "
                         f"'%{RUN} %{number}%'"))
     expect(scenario, "and no other in Spatie's own table", in_spatie, 3)
     posts = posts_named(f"{title} %")
@@ -1337,7 +1337,7 @@ def categories_added_with_one_name_at_once(number):
     refused = [page for page in (inertia(eve, CATEGORIES) for eve in eves) if page["errors"]]
     expect(scenario, "what those who are refused are told of", [sorted(page["errors"]) for page in refused], [["name"]] * 7)
     expect(scenario, "the rows", int(one(
-        f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
+        f"select count(*) from content_terms where kind = 'content_category' and slug like '{as_slug(name)}%'")), 1)
 
 
 def a_category_added_from_a_posts_form_eight_times_at_once(number):
@@ -1358,7 +1358,7 @@ def a_category_added_from_a_posts_form_eight_times_at_once(number):
     expect(scenario, "what the other scripts were told", [status for status in scripts if status != 201],
            [422] * (8 - scripts.count(201)))
     expect(scenario, "the rows", int(one(
-        f"select count(*) from content_terms where kind = 'category' and slug like '{as_slug(name)}%'")), 1)
+        f"select count(*) from content_terms where kind = 'content_category' and slug like '{as_slug(name)}%'")), 1)
     a_tree(scenario)
 
 

@@ -66,7 +66,7 @@ async fn a_post_is_filed_from_its_form_and_shows_it_in_the_list(app: Application
     // None chosen: the default category, made for the first post that needs it, and once.
     let first = draft(&app, &arts, "First", &[]).await?;
     let second = draft(&app, &arts, "Second", &[]).await?;
-    let default = term("category", "Uncategorized").await?;
+    let default = term("content_category", "Uncategorized").await?;
     assert_eq!(
         (carried(first.id).await?, carried(second.id).await?),
         (vec![default], vec![default])
@@ -77,7 +77,10 @@ async fn a_post_is_filed_from_its_form_and_shows_it_in_the_list(app: Application
     let local = add_category(&app, &eves, "Local", Some(news)).await?;
     let filed = [("categories", &*keys(&[local, news])), ("tags", "Rust , web dev,Rust,")];
     let third = draft(&app, &arts, "Third", &filed).await?;
-    let (rust, web) = (term("post_tag", "Rust").await?, term("post_tag", "web dev").await?);
+    let (rust, web) = (
+        term("content_tag", "Rust").await?,
+        term("content_tag", "web dev").await?,
+    );
     let on_third: BTreeSet<i64> = [local, news, rust, web].into();
     assert_eq!(carried(third.id).await?, on_third.into_iter().collect::<Vec<_>>());
     let fourth = draft(&app, &arts, "Fourth", &[("tags", "RUST, Web Dev, web-dev")]).await?;
@@ -139,7 +142,7 @@ async fn a_post_is_filed_from_its_form_and_shows_it_in_the_list(app: Application
     // Emptied, it is under the default category again.
     assert_eq!(saved(&app, &arts, third.id, &[]).await, json!({}));
     assert_eq!(carried(third.id).await?, [default]);
-    term("post_tag", "Rust").await?;
+    term("content_tag", "Rust").await?;
 
     Ok(())
 }
@@ -163,7 +166,7 @@ async fn a_page_has_no_categories_and_no_tags(app: Application) -> laravel::Resu
         .with_cookies_from(&eves);
     assert_eq!(past.form(form(&sent)).await.text(), "saved");
     assert_eq!(carried(about.id).await?, Vec::<i64>::new());
-    assert_eq!(terms_called("post_tag", "Rust").await?, Vec::<i64>::new());
+    assert_eq!(terms_called("content_tag", "Rust").await?, Vec::<i64>::new());
     let listed = page(&app, &eves, "/admin/pages").await;
     assert_eq!(listed["resource"]["filters"].as_array().unwrap().len(), 1);
     assert_eq!(listed["rows"][0]["cells"].get("categories"), None);
@@ -225,7 +228,7 @@ async fn what_a_post_cannot_be_filed_under_is_said_at_its_box(app: Application) 
     let eves = enter(&app, "Eve").await;
     let news = add_category(&app, &eves, "News", None).await?;
     let post = draft(&app, &eves, "Post", &[("tags", "Rust")]).await?;
-    let rust = term("post_tag", "Rust").await?;
+    let rust = term("content_tag", "Rust").await?;
     let before = (carried(post.id).await?, db::table("tags").count().await?);
 
     let no_choice = json!({ "categories": "Choose from the options for Categories." });
@@ -292,7 +295,7 @@ async fn what_a_post_cannot_be_filed_under_is_said_at_its_box(app: Application) 
     // More, which something else gave it, may be saved as they are, and lose one.
     for number in 0..5 {
         let more = Tags::new("en")?
-            .create(json!({ "en": format!("More {number}") }), Some("post_tag"))
+            .create(json!({ "en": format!("More {number}") }), Some("content_tag"))
             .await?;
         Taggable::<Tag>::for_model("content_entry", post.id)
             .attach(&[more.id])
@@ -366,7 +369,10 @@ async fn a_refused_post_makes_no_tag(app: Application) -> laravel::Result<()> {
     )
     .await;
     add(&app, &cys, "posts", &[&[("title", "Cy's")], &taken[..]].concat()).await;
-    assert_eq!(terms_called("post_tag", "Made by accident").await?, Vec::<i64>::new());
+    assert_eq!(
+        terms_called("content_tag", "Made by accident").await?,
+        Vec::<i64>::new()
+    );
     assert_eq!(carried(eve_s.id).await?, Vec::<i64>::new());
     // Cy files what is Cy's.
     let own = draft(&app, &cys, "Cy's own", &[("tags", "Made on purpose")]).await?;
@@ -384,13 +390,13 @@ async fn a_typed_name_finds_its_tag(app: Application) -> laravel::Result<()> {
     let own = carried(post.id).await?;
     // "C" and "C++" make one slug: they were typed together and are one tag, the first of them.
     assert_eq!(own.len(), 4);
-    let (c, city) = (term("post_tag", "C").await?, term("post_tag", "Città").await?);
+    let (c, city) = (term("content_tag", "C").await?, term("content_tag", "Città").await?);
     add(&app, &eves, "tags", &[("name", "C++")]).await.assert_redirect();
-    let plus = term("post_tag", "C++").await?;
+    let plus = term("content_tag", "C++").await?;
 
     let on = async |title: &str, tags: &str| -> laravel::Result<Vec<i64>> {
         let filed = draft(&app, &eves, title, &[("tags", tags)]).await?;
-        let default = term("category", "Uncategorized").await?;
+        let default = term("content_category", "Uncategorized").await?;
         Ok(carried(filed.id)
             .await?
             .into_iter()
@@ -407,7 +413,7 @@ async fn a_typed_name_finds_its_tag(app: Application) -> laravel::Result<()> {
     assert_eq!(on("Five", "town").await?, [city]);
     // A tag that something else made is found by its name, and is given its row then.
     let sale = Tags::new("en")?
-        .create(json!({ "en": "Summer Sale" }), Some("post_tag"))
+        .create(json!({ "en": "Summer Sale" }), Some("content_tag"))
         .await?;
     assert_eq!(on("Six", "summer sale").await?, [sale.id]);
     assert_eq!(on("Seven", "Summer Sale").await?, [sale.id]);
@@ -423,7 +429,7 @@ async fn a_typed_name_finds_its_tag(app: Application) -> laravel::Result<()> {
     assert_eq!(made.len(), 2);
     assert_eq!(
         BTreeSet::from_iter(made),
-        [term("post_tag", "Red").await?, term("post_tag", "Green").await?].into()
+        [term("content_tag", "Red").await?, term("content_tag", "Green").await?].into()
     );
 
     Ok(())
@@ -439,12 +445,12 @@ async fn a_save_leaves_what_the_boxes_cannot_show(app: Application) -> laravel::
     let tags = Tags::new("en")?;
     let mut others = Vec::new();
     for (name, kind) in [
-        ("Food, Drink", Some("post_tag")),
-        ("Twin", Some("post_tag")),
-        ("Twin", Some("post_tag")),
+        ("Food, Drink", Some("content_tag")),
+        ("Twin", Some("content_tag")),
+        ("Twin", Some("content_tag")),
         ("Red", Some("colour")),
         ("Loose", None),
-        ("Shop", Some("category")),
+        ("Shop", Some("content_category")),
     ] {
         others.push(tags.create(json!({ "en": name }), kind).await?.id);
     }
@@ -462,7 +468,7 @@ async fn a_save_leaves_what_the_boxes_cannot_show(app: Application) -> laravel::
     let filed = |tags: &'static str| [("categories", categories.clone()), ("tags", tags.to_owned())];
     for (tags, gone) in [
         ("Rust, Twin, Twin", None),
-        ("Twin", Some(term("post_tag", "Rust").await?)),
+        ("Twin", Some(term("content_tag", "Rust").await?)),
     ] {
         let filed = filed(tags);
         let filed: Vec<(&str, &str)> = filed.iter().map(|(key, value)| (*key, value.as_str())).collect();
@@ -487,7 +493,7 @@ async fn a_post_that_is_deleted_for_good_takes_its_links_with_it(app: Applicatio
         );
     }
     // Another kind of record, with the key one of the posts has.
-    let rust = term("post_tag", "Rust").await?;
+    let rust = term("content_tag", "Rust").await?;
     Taggable::<Tag>::for_model("video", posts[0]).attach(&[rust]).await?;
     let links = async || db::table("taggables").count().await;
     assert_eq!(links().await?, 10);
@@ -499,7 +505,7 @@ async fn a_post_that_is_deleted_for_good_takes_its_links_with_it(app: Applicatio
     bulk(&app, &eves, "posts", "delete", &posts).await;
     assert_eq!(links().await?, 4, "the restored post's three, and the video's");
     assert_eq!(carried(posts[2]).await?.len(), 3);
-    term("post_tag", "Rust").await?;
+    term("content_tag", "Rust").await?;
 
     // Deleted by the application through the model, it takes them too.
     let entry = Entry::find(posts[2]).await?.expect("restored");
@@ -530,7 +536,7 @@ async fn the_list_is_narrowed_to_a_category_and_what_is_under_it(app: Applicatio
     draft(&app, &cys, "Cy's news", &[("categories", &keys(&[news]))]).await?;
 
     let listed = page(&app, &eves, "/admin/posts").await;
-    let default = term("category", "Uncategorized").await?;
+    let default = term("content_category", "Uncategorized").await?;
     let indented = format!("{}Local", "\u{a0}".repeat(3));
     assert_eq!(
         listed["resource"]["filters"][1],
@@ -567,7 +573,7 @@ async fn the_list_is_narrowed_to_a_category_and_what_is_under_it(app: Applicatio
         Vec::<String>::new()
     );
     // A category that isn't there, or a tag's key, is no filter, as an unknown month is none.
-    let rust = term("post_tag", "Rust").await?;
+    let rust = term("content_tag", "Rust").await?;
     assert_eq!(narrowed(&eves, under(999)).await.len(), 5);
     assert_eq!(narrowed(&eves, under(rust)).await.len(), 5);
     // A contributor is shown no more of a category than of the list.
@@ -633,7 +639,7 @@ async fn the_tags_box_suggests_names_to_who_writes_posts(app: Application) -> la
         add(&app, &eves, "tags", &[("name", &format!("Many {number}"))]).await;
     }
     Tags::new("en")?
-        .create(json!({ "en": "Food, drink" }), Some("post_tag"))
+        .create(json!({ "en": "Food, drink" }), Some("content_tag"))
         .await?;
     Tags::new("en")?.create(json!({ "en": "Foot" }), Some("colour")).await?;
     let many = names(&cys, "?lookup=tags&s=many").await;
@@ -703,13 +709,13 @@ async fn names_are_stored_and_found_under_the_sites_language(app: Application) -
     let eves = enter(&app, "Eve").await;
     let post = draft(&app, &eves, "Filed", &[("tags", "Caffè, ragù, Tè")]).await?;
     let italian = Tags::<Tag>::new("it")?;
-    let kept = italian.find("Caffè", Some("post_tag")).await?.expect("the tag");
+    let kept = italian.find("Caffè", Some("content_tag")).await?.expect("the tag");
     assert_eq!(json!(kept.name), json!({ "it": "Caffè" }));
     assert_eq!(boxes(&app, &eves, post.id).await.1, "Caffè, ragù, Tè");
 
     // A name from when the site had another language is shown, and is no part of a search until its
     // tag is saved again, whatever is changed there.
-    let old = italian.find("Tè", Some("post_tag")).await?.expect("the tag").id;
+    let old = italian.find("Tè", Some("content_tag")).await?.expect("the tag").id;
     let kept = db::table("tags").filter(col("id").eq(old));
     kept.update(values! { name: json!({ "en": "Tea" }) }).await?;
     let found = async || -> laravel::Result<usize> {
@@ -775,14 +781,14 @@ async fn a_category_added_from_a_full_posts_form_is_made_and_the_post_says_it_ho
         .await;
     assert_eq!(added.status(), 201, "{}", added.text());
     assert_eq!(carried(post.id).await?, before);
-    let both = format!("{news},{}", term("category", "One more").await?);
+    let both = format!("{news},{}", term("content_category", "One more").await?);
     assert_eq!(
         saved(&app, &eves, post.id, &[("categories", &both), ("tags", &tags)]).await,
         json!({ "categories": "A post takes 50 categories and tags at most, and this would be 51." })
     );
     assert_eq!(carried(post.id).await?, before);
     // With one taken off, the new one is in.
-    let only = term("category", "One more").await?.to_string();
+    let only = term("content_category", "One more").await?.to_string();
     assert_eq!(
         saved(&app, &eves, post.id, &[("categories", &only), ("tags", &tags)]).await,
         json!({})

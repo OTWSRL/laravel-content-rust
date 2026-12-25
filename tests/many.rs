@@ -1,0 +1,273 @@
+//! Categories and tags where there is a great deal of them, or of the posts under one.
+
+mod common;
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use common::*;
+use laravel::db::{self, col};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts};
+use serde_json::{Value, json};
+use spatie_tags::{HasTags, Tag, Taggable, Tags};
+
+const NOW: &str = "2026-12-22T10:00:00Z";
+
+/// The statements that ran, without the marks each database puts around a name.
+fn heard() -> impl Fn() -> Vec<String> {
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&ran);
+    db::listen(move |query| {
+        let sql = query.sql.to_lowercase().replace(['`', '"'], "");
+        seen.lock().unwrap_or_else(PoisonError::into_inner).push(sql);
+    });
+
+    move || std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// The box of tags takes forty-nine names nobody has used. Whatever else the site has, each is looked
+/// for by an index of this package's own: Spatie's table has none on the names, and a save that read it
+/// would keep its rows and its connection for as long as that takes.
+#[laravel::test(app = create)]
+async fn names_are_looked_for_by_an_index(app: Application) -> laravel::Result<()> {
+    account_as("Cy", "contributor").await?;
+    let cys = enter(&app, "Cy").await;
+    // The site's first post makes the default category too.
+    add(&app, &cys, "posts", &[("title", "First"), ("status", "draft")])
+        .await
+        .assert_redirect();
+    let ran = heard();
+    let names: Vec<String> = (1..=49).map(|number| format!("Tag {number}")).collect();
+    add(
+        &app,
+        &cys,
+        "posts",
+        &[("title", "Many"), ("status", "draft"), ("tags", &names.join(", "))],
+    )
+    .await
+    .assert_redirect();
+    assert_eq!(carried(titled("Many").await?.id).await?.len(), 50);
+    let ran = ran();
+
+    // What asks for a tag by its key, or finds the last place in Spatie's order, is all that reads the table.
+    let read: Vec<&String> = ran.iter().filter(|sql| sql.contains("from tags")).collect();
+    let by_name: Vec<&&String> = read
+        .iter()
+        .filter(|sql| sql.contains("json") || sql.contains("->"))
+        .collect();
+    assert_eq!(by_name, Vec::<&&String>::new());
+    let last_place = read.iter().filter(|sql| sql.contains("max(")).count();
+    assert_eq!(last_place, 1, "once for all of them: {read:#?}");
+
+    Ok(())
+}
+
+/// What the screens rename, and what the application renames or makes through Spatie's package, is found by
+/// the name it has now.
+#[laravel::test(app = create)]
+async fn a_name_that_something_else_gave_is_found(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let (tags, tag) = (Tags::new("en")?, Some(TermKind::Tag.name()));
+    let filed_as = async |title: &str, name: &str| -> laravel::Result<Vec<i64>> {
+        let pairs = [("title", title), ("status", "draft"), ("tags", name)];
+        add(&app, &eves, "posts", &pairs).await.assert_redirect();
+        let default = term(TermKind::Category.name(), "Uncategorized").await?;
+        let on_it = carried(titled(title).await?.id).await?;
+        Ok(on_it.into_iter().filter(|id| *id != default).collect())
+    };
+    let mut rust = tags.create(json!({ "en": "Rust" }), tag).await?;
+    assert_eq!(filed_as("One", "RUST").await?, [rust.id]);
+    tags.rename(&mut rust, "Ferris").await?;
+    assert_eq!(filed_as("Two", "ferris").await?, [rust.id]);
+    // The name its slug was made of leads to it too, as long as no other tag is called that.
+    assert_eq!(filed_as("Three", "Rust").await?, [rust.id]);
+    let edit = [("name", "Crab"), ("slug", "rust")];
+    save(&app, &eves, "tags", rust.id, &edit).await.assert_redirect();
+    assert_eq!(filed_as("Four", "crab").await?, [rust.id]);
+    assert_ne!(filed_as("Five", "Ferris").await?, [rust.id]);
+
+    // Made by something else, it is one of this package's from then on: with a slug of its own, on its
+    // screen, and to put another under, for a category.
+    let twin = tags.create(json!({ "en": "Crab" }), tag).await?;
+    let slugs: Vec<String> = db::table("content_terms")
+        .filter(col("tag_id").eq(twin.id))
+        .pluck("slug")
+        .await?;
+    assert_eq!(slugs, ["crab"]);
+    let shop = tags
+        .create(json!({ "en": "Shop" }), Some(TermKind::Category.name()))
+        .await?;
+    add_category(&app, &eves, "Shoes", Some(shop.id)).await?;
+    // Another type is none of this package's.
+    let red = tags.create(json!({ "en": "Red" }), Some("colour")).await?;
+    let loose = tags.create(json!({ "en": "Loose" }), None).await?;
+    let rows = db::table("content_terms").filter(col("tag_id").is_in([red.id, loose.id]));
+    assert_eq!(rows.count().await?, 0);
+
+    Ok(())
+}
+
+/// A page may ask about more posts and tags than a statement takes values: 32,766 on SQLite, and 65,535 on
+/// the servers.
+#[laravel::test(app = create)]
+async fn a_page_may_ask_about_any_number(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let news = add_category(&app, &eves, "News", None).await?;
+    let post = plant(
+        Kind::Post,
+        &eve,
+        "Filed",
+        Status::Publish,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    post.taggable().attach(&[news]).await?;
+    let default = term(TermKind::Category.name(), "Uncategorized").await?;
+    let unasked = plant(
+        Kind::Post,
+        &eve,
+        "Unasked",
+        Status::Publish,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    unasked.taggable().attach(&[default]).await?;
+
+    let ran = heard();
+    let ids: Vec<i64> = (1..=70_000).filter(|id| *id != default).collect();
+    let counts = post_counts(&ids).await?;
+    assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(news, 1)]);
+    assert_eq!(ran().len(), 1);
+    let listed: Vec<Entry> = (1..=70_000)
+        .filter(|id| *id != unasked.id)
+        .map(|id| Entry { id, ..post.clone() })
+        .collect();
+    let under = filed(&listed).await?;
+    assert_eq!(ran().len(), 1);
+    assert_eq!(under.keys().copied().collect::<Vec<_>>(), [post.id]);
+    assert_eq!(under[&post.id].categories[0].name, "News");
+
+    Ok(())
+}
+
+/// `count` posts under the category `under` and nothing else.
+async fn posts_under(author: &Account, count: i64, under: i64) -> laravel::Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    for number in 0..count {
+        let post = plant(
+            Kind::Post,
+            author,
+            &format!("Post {under} {number}"),
+            Status::Publish,
+            moment(NOW),
+        )
+        .await?;
+        post.taggable().attach(&[under]).await?;
+        ids.push(post.id);
+    }
+
+    Ok(ids)
+}
+
+async fn deletes(app: &Application, session: &TestResponse, category: i64) -> Value {
+    let deleted = bulk(app, session, "categories", "delete", &[category]).await;
+
+    notice(app, &deleted, "/admin/categories").await
+}
+
+/// How many posts have no category.
+async fn unfiled() -> laravel::Result<usize> {
+    let mut without = 0;
+    for id in db::table("content_entries")
+        .filter(col("type").eq("post"))
+        .pluck::<i64>("id")
+        .await?
+    {
+        without += usize::from(carried(id).await?.is_empty());
+    }
+
+    Ok(without)
+}
+
+/// A category may be the only one of any number of posts. A few are put under the default one in the
+/// deletion's own change; more are afterwards, a few at a time, while the category is gone already, so that
+/// nobody's save waits for all of them.
+#[laravel::test(app = create)]
+async fn posts_of_a_deleted_category_are_filed_a_few_at_a_time(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let few = add_category(&app, &eves, "Few", None).await?;
+    let default = term(TermKind::Category.name(), "Uncategorized").await?;
+    let posts = posts_under(&eve, 50, few).await?;
+    let gone = |message: &str| json!({ "kind": "success", "message": message });
+    assert_eq!(deletes(&app, &eves, few).await, gone("1 category deleted."));
+    for post in posts {
+        assert_eq!(carried(post).await?, [default]);
+    }
+
+    let many = add_category(&app, &eves, "Many", None).await?;
+    let other = add_category(&app, &eves, "Other", None).await?;
+    let posts = posts_under(&eve, 120, many).await?;
+    Taggable::<Tag>::for_model("content_entry", posts[3])
+        .attach(&[other])
+        .await?;
+    let page = plant(Kind::Page, &eve, "A page", Status::Publish, moment(NOW)).await?;
+    let ran = heard();
+    let deleted = bulk(&app, &eves, "categories", "delete", &[many]).await;
+    let sent = ran();
+    let ended = sent
+        .iter()
+        .position(|sql| sql.starts_with("delete from tags"))
+        .expect("it is deleted");
+    let attached = sent[..ended]
+        .iter()
+        .filter(|sql| sql.contains("into taggables"))
+        .count();
+    assert_eq!(attached, 0, "none in the change that holds the categories");
+    assert_eq!(
+        notice(&app, &deleted, "/admin/categories").await,
+        gone("1 category deleted. Its posts that had no other are being put under the default one.")
+    );
+    for _ in 0..200 {
+        if unfiled().await? == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    for (at, post) in posts.iter().enumerate() {
+        assert_eq!(
+            carried(*post).await?,
+            [if at == 3 { other } else { default }],
+            "post {at}"
+        );
+    }
+    assert_eq!(carried(page.id).await?, Vec::<i64>::new());
+
+    Ok(())
+}
+
+/// Where the application is stopped before they all are, the rest is filed by a command, or when each is
+/// saved.
+#[laravel::test(app = create)]
+async fn a_command_files_what_has_no_category(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    for number in 0..130 {
+        plant(Kind::Post, &eve, &format!("Old {number}"), Status::Draft, moment(NOW)).await?;
+    }
+    plant(Kind::Page, &eve, "A page", Status::Publish, moment(NOW)).await?;
+    let filed = app.command("content:file-posts").await;
+    filed.assert_exit_code(0);
+    filed.assert_error_output_contains("130 posts had no category");
+    assert_eq!(unfiled().await?, 0);
+    let default = term(TermKind::Category.name(), "Uncategorized").await?;
+    assert_eq!(carried(titled("Old 77").await?.id).await?, [default]);
+    let again = app.command("content:file-posts").await;
+    again.assert_exit_code(0);
+    again.assert_error_output_contains("Every post has a category.");
+
+    Ok(())
+}

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use common::*;
 use laravel::db::{self, col, values};
+use laravel::model::update;
 use laravel::testing::prelude::*;
 use otwdesign_content::{
     Entry, Filed, Kind, Status, Term, TermKind, TermLink, categories, filed, find_term, post_counts, published, tags,
@@ -39,7 +40,10 @@ async fn site(app: &Application) -> laravel::Result<Site> {
         let pairs = [("name", name), ("slug", slug), ("description", "About <it>.")];
         add(app, &eves, "tags", &pairs).await.assert_redirect();
     }
-    let (rust, web) = (term("post_tag", "Rust").await?, term("post_tag", "web dev").await?);
+    let (rust, web) = (
+        term("content_tag", "Rust").await?,
+        term("content_tag", "web dev").await?,
+    );
     for (day, title, status, under) in [
         (1, "In the news", Status::Publish, vec![news, rust]),
         (2, "Close by", Status::Publish, vec![local, rust, web]),
@@ -138,9 +142,9 @@ async fn posts_are_read_by_category_and_by_tag(app: Application) -> laravel::Res
 #[laravel::test(app = create)]
 async fn the_categories_come_as_a_tree_and_the_tags_by_name(app: Application) -> laravel::Result<()> {
     let site = site(&app).await?;
-    // Made through Spatie by something else: it has no address yet, and is in no answer.
+    // No published post has it: it is in no answer.
     let other = Tags::new("en")?
-        .create(json!({ "en": "No address" }), Some("post_tag"))
+        .create(json!({ "en": "No address" }), Some("content_tag"))
         .await?;
 
     let tree: Vec<(String, usize, Option<i64>)> = categories()
@@ -253,6 +257,64 @@ async fn what_a_list_of_posts_is_filed_under_is_one_statement(app: Application) 
     assert_eq!(filed(&[]).await?, BTreeMap::new());
     published(Kind::Post).get().await?;
     ran("the posts alone");
+
+    Ok(())
+}
+
+/// A tag is made as soon as somebody types it, before anyone has approved the post it is on. What is
+/// public of it is so when a post that has it is: until then it has no page and is in no list.
+#[laravel::test(app = create)]
+async fn a_tag_is_public_when_a_post_with_it_is(app: Application) -> laravel::Result<()> {
+    let site = site(&app).await?;
+    let typed = [
+        ("title", "For review"),
+        ("status", "pending"),
+        ("tags", "Buy pills, Rust"),
+    ];
+    account_as("Cy", "contributor").await?;
+    add(&app, &enter(&app, "Cy").await, "posts", &typed)
+        .await
+        .assert_redirect();
+    let public = async || -> laravel::Result<(Vec<String>, bool)> {
+        let named = tags().await?.into_iter().map(|tag| tag.name).collect();
+        Ok((named, find_term(TermKind::Tag, "buy-pills").await?.is_some()))
+    };
+    assert_eq!(public().await?, (vec!["Rust".into(), "web dev".into()], false));
+
+    let stands = async |status: &str, day: &str| -> laravel::Result<()> {
+        let at = moment(&format!("2026-12-{day}T08:00:00Z"));
+        let status = [Status::Publish, Status::Draft, Status::Trash]
+            .into_iter()
+            .find(|known| known.name() == status)
+            .expect("a status");
+        let mut post = titled("For review").await?;
+        update!(post {
+            status: status,
+            published_at: at
+        })
+        .await
+    };
+    for (status, day, shown) in [
+        ("publish", "28", false),
+        ("draft", "01", false),
+        ("trash", "01", false),
+        ("publish", "01", true),
+    ] {
+        stands(status, day).await?;
+        let (named, found) = public().await?;
+        assert_eq!(
+            (named.contains(&"Buy pills".to_owned()), found),
+            (shown, shown),
+            "{status} {day}"
+        );
+    }
+    // A category is made by who manages them, and has its page from then on.
+    add_category(&app, &enter(&app, "Eve").await, "Empty", None).await?;
+    assert!(find_term(TermKind::Category, "empty").await?.is_some());
+    assert_eq!(
+        find_term(TermKind::Tag, "rust").await?.map(|tag| tag.id),
+        Some(site.rust)
+    );
 
     Ok(())
 }
