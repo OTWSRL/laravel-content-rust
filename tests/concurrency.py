@@ -1564,28 +1564,43 @@ def a_default_that_goes_as_it_is_taken_for_one(number):
 
 
 def a_post_is_saved_while_a_category_is_deleted_slowly(number):
-    """A category that no post is under is deleted, and the deletion is kept waiting by a category under it. Posts that
-    need the default category are saved meanwhile: a deletion that gives it nothing holds it from nobody."""
-    scenario = "a post saved while a category is deleted slowly"
+    """A category is deleted, and the deletion is kept waiting: by a category under it, before it has put any post
+    under another, and by a post that has another category too, after it has put the one that had none under the
+    default one. Posts that need the default category are saved meanwhile: a deletion holds it only once it gives it
+    a post, and then with everybody else who does."""
     eves, cys = login("editor@example.test"), login("contributor@example.test")
     call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
-    doomed = category(eves, f"{RUN} slowly {number}")
-    child = category(eves, f"{RUN} under slowly {number}", doomed)
-    holder = Holder()
-    held = holder.run(f"select tag_id from content_terms where tag_id = {child} for update")
-    assert held == [str(child)], f"the session did not take the row of {child}: {held}"
-    with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        deletion = pool.submit(call, eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
-        once_one_waits()
-        began = time.monotonic()
-        answer = call(cys, "POST", "/admin/posts", fields(f"{RUN} beside a slow one {number}"))
-        took = time.monotonic() - began
-        expect(scenario, "whether the deletion still waits", deletion.done(), False)
-        holder.let_go()
-        expect(scenario, "the deletion", deletion.result()[0], 302)
-    expect(scenario, "the post's answer", answer[0], 302)
-    expect(scenario, "whether the post waited", took < 2, True)
-    a_tree(scenario)
+    for gives in (False, True):
+        scenario = f"a post saved while a category {'of a post ' if gives else ''}is deleted slowly"
+        name = f"{RUN} slowly {number} {gives}"
+        doomed = category(eves, name)
+        child = category(eves, f"{name} under", doomed)
+        holder = Holder()
+        if gives:
+            alone, both = (add(eves, f"{name} {which}") for which in ("alone", "both"))
+            sql(f"delete from taggables where taggable_type = 'content_entry' and taggable_id in ({alone}, {both})")
+            sql(f"insert into taggables (tag_id, taggable_type, taggable_id) values ({doomed}, 'content_entry', {alone}), "
+                f"({doomed}, 'content_entry', {both}), ({child}, 'content_entry', {both})")
+            held = holder.run(f"select tag_id from taggables where tag_id = {doomed} and taggable_id = {both} for update")
+            assert held == [str(doomed)], f"the session did not take the link of {both}: {held}"
+        else:
+            held = holder.run(f"select tag_id from content_terms where tag_id = {child} for update")
+            assert held == [str(child)], f"the session did not take the row of {child}: {held}"
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            deletion = pool.submit(call, eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
+            once_one_waits()
+            began = time.monotonic()
+            answer = call(cys, "POST", "/admin/posts", fields(f"{name} beside"))
+            took = time.monotonic() - began
+            expect(scenario, "whether the deletion still waits", deletion.done(), False)
+            holder.let_go()
+            expect(scenario, "the deletion", deletion.result()[0], 302)
+        expect(scenario, "the post's answer", answer[0], 302)
+        expect(scenario, "whether the post waited", took >= 2, False)
+        if gives:
+            expect(scenario, "what the post that had no other is under", filed(alone)[0], set(default_categories()))
+            expect(scenario, "what the other is under", filed(both)[0], {child})
+        a_tree(scenario)
 
 
 def a_tag_deleted_while_a_post_is_added_with_it(number):
