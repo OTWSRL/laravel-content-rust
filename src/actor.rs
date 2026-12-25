@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use laravel::db::{self, Transaction};
+use laravel::db::{self, AfterCommitError, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Access, Action, AdminUser, IntegerKey, Library, kept_as_stored, stored_as_written};
@@ -348,27 +349,42 @@ pub(crate) async fn change<T, F>(change: F) -> laravel::Result<T>
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
-    change_from(|| std::future::ready(Ok(())), |()| change.clone()).await
-}
-
-/// Runs a change as [`change`] does, and makes it from what `look` found before its transaction
-/// began: every new beginning looks again.
-///
-/// It is for a change that has to know which row to hold before it can hold it. MySQL and
-/// MariaDB answer every plain read of a transaction as of its first one, so a change that looked
-/// inside its transaction would read the rest as of a moment before it held anything.
-pub(crate) async fn change_from<S, L, T, F>(look: impl Fn() -> L, change: impl Fn(S) -> F) -> laravel::Result<T>
-where
-    L: Future<Output = laravel::Result<S>>,
-    F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
-{
     let mut tries = 1;
     loop {
-        let change = change(look().await?);
-        match db::transaction_with_attempts(ATTEMPTS, change).await {
+        // What the change came to, kept outside of it: see [`made`].
+        let done = Mutex::new(None);
+        let ended = db::transaction_with_attempts(ATTEMPTS, async |tx: &mut Transaction<'_>| {
+            let came_to = change.clone()(tx).await?;
+            *lock(&done) = Some(came_to);
+
+            Ok(())
+        })
+        .await;
+        match ended {
             Err(error) if tries < ATTEMPTS && error.downcast_ref::<Again>().is_some() => tries += 1,
-            ended => return ended,
+            ended => return made(ended, lock(&done).take()),
         }
+    }
+}
+
+fn lock<T>(done: &Mutex<T>) -> MutexGuard<'_, T> {
+    done.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a change that `ended` came to. One that is kept was made, whatever fails after it: a listener of the
+/// application's whose search index is away, or a job that can't be queued. Whoever asked is told what is
+/// so, since they would make it again, and what follows it here follows: its line in the log, and the posts that a
+/// deleted category left. The error is reported as any is that no answer shows.
+fn made<T>(ended: laravel::Result<()>, done: Option<T>) -> laravel::Result<T> {
+    match (ended, done) {
+        (Ok(()), Some(done)) => Ok(done),
+        (Err(error), Some(done)) if error.is::<AfterCommitError>() => {
+            laravel::report(error);
+
+            Ok(done)
+        }
+        (Err(error), _) => Err(error),
+        (Ok(()), None) => Err(laravel::Error::msg("a change was kept without having been made")),
     }
 }
 

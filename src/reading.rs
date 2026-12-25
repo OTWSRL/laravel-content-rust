@@ -15,9 +15,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::entry::{Entry, Kind, Loose, Published, TABLE, of_kind, public_at};
-use crate::slug;
 use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
+use crate::{slug, suggest};
 
 /// A category or a tag. Everything in it is text, to escape in a page: a name and a description
 /// are what somebody typed.
@@ -83,7 +83,7 @@ impl Read {
 fn addressed(kind: TermKind) -> Builder {
     db::table(TERMS)
         .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-        .filter(col("content_terms.kind").eq(kind.name()))
+        .filter(col("content_terms.kind").eq(kind.name()) & term::is_a(kind))
         .select([
             "tags.id",
             "tags.name",
@@ -149,16 +149,29 @@ pub async fn categories() -> laravel::Result<Vec<(Term, usize)>> {
         .collect())
 }
 
-/// Every tag that a published post has, by name, as WordPress lists them. Whoever writes a post makes a
-/// tag by typing it, and one that stands on nothing published yet, a draft or a post waiting for review,
-/// is not the site's to show.
+/// The `most` tags that the most published posts have, by name, as WordPress's cloud of tags shows 45 of them:
+/// with more there, the least used are left out. Whoever writes a post makes a tag by typing it, and one that
+/// stands on nothing published yet, a draft or a post waiting for review, is not the site's to show.
+///
+/// The database counts the posts of every tag for it, whatever `most` is: a page that many visitors open keeps the
+/// answer for a while.
+///
+/// ```ignore
+/// let cloud = otwdesign_content::tags(45).await?;
+/// ```
 ///
 /// # Errors
 ///
 /// Returns the database's error when the query fails.
-pub async fn tags() -> laravel::Result<Vec<Term>> {
+pub async fn tags(most: u64) -> laravel::Result<Vec<Term>> {
     let locale = term::locale();
-    let rows: Vec<Read> = addressed(TermKind::Tag).filter(on_a_published_post()).get().await?;
+    let rows: Vec<Read> = addressed(TermKind::Tag)
+        .join(
+            db::sub(suggest::used(most), "used"),
+            col("used.tag_id").eq(col("content_terms.tag_id")),
+        )
+        .get()
+        .await?;
     let mut tags: Vec<Term> = rows.into_iter().map(|row| row.term(TermKind::Tag, &locale)).collect();
     tags.sort_by_cached_key(|tag| (in_order(&tag.name), tag.id));
 
@@ -238,7 +251,8 @@ pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
     let links = pivot
         .of_entries()
         .join(TERMS, col("content_terms.tag_id").eq(col(pivot.tag())))
-        .join(TAGS, col("tags.id").eq(col(pivot.tag())));
+        .join(TAGS, col("tags.id").eq(col(pivot.tag())))
+        .filter(term::is_a(TermKind::Category) | term::is_a(TermKind::Tag));
     let links = if ids.len() > MOST_ASKED {
         links
     } else {

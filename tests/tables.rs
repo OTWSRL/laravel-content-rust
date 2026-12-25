@@ -25,7 +25,7 @@ async fn migrated(before: impl AsyncFn(&mut Transaction<'_>) -> laravel::Result<
     let answer = Arc::new(Mutex::new(None));
     let kept = Arc::clone(&answer);
     let _ = db::transaction(async move |tx| {
-        for table in ["content_terms", "taggables", "tags"] {
+        for table in ["content_state", "content_terms", "taggables", "tags"] {
             tx.schema().drop_if_exists(table).await?;
         }
         before(tx).await?;
@@ -53,7 +53,7 @@ async fn said(sql: &'static str) -> laravel::Result<Vec<String>> {
 async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> laravel::Result<()> {
     // The application has none of them: all three are made.
     migrated(async |_| Ok(())).await?;
-    for table in ["tags", "taggables", "content_terms"] {
+    for table in ["tags", "taggables", "content_terms", "content_state"] {
         assert!(has(table).await?, "{table}");
     }
     if ["mysql", "mariadb"].contains(&driver().as_str()) {

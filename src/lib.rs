@@ -104,7 +104,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         spatie_tags::listen::<Entry>(app.events());
         app.events()
             .listen_at_dispatch(filing::tag_made)
-            .listen_at_dispatch(filing::tag_renamed);
+            .listen_at_dispatch(filing::tag_changed);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

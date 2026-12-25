@@ -23,6 +23,7 @@ process, the run ends by telling it to stop while a change is on its way: it doe
 
 Every row it reads or changes is one it made in this run, found by the title or the id it gave it.
 """
+import concurrent.futures
 import http.cookiejar
 import json
 import os
@@ -1134,6 +1135,12 @@ def runs(process):
     return state.stdout.strip()[:1] not in ("", "Z")
 
 
+WITHOUT_A_CATEGORY = (
+    "select count(*) from content_entries where type = 'post' and not exists (select 1 from taggables join tags "
+    "on tags.id = taggables.tag_id where taggable_type = 'content_entry' and taggable_id = content_entries.id "
+    "and tags.type = 'content_category')")
+
+
 def a_copy_told_to_stop_ends_what_is_on_its_way():
     """Clients send two saves and leave, and the application is told to stop, as a deployment tells it, while both
     wait for their rows.
@@ -1148,6 +1155,14 @@ def a_copy_told_to_stop_ends_what_is_on_its_way():
     late = add(ada, f"{RUN} late")
     title = f"{RUN} saved at the stop"
     before, before_late = lines_for(page), lines_for(late)
+    # And posts of a deleted category are being filed: that goes on for as long as there are some, and nobody waits
+    # for the rest of them.
+    call(ada, "POST", "/admin/posts", fields(f"{RUN} for the default at the stop"))
+    doomed = category(ada, f"{RUN} at the stop")
+    planted(f"{RUN} left at the stop", 3000, PEOPLE["admin@example.test"])
+    sql(f"insert into taggables (tag_id, taggable_type, taggable_id) select {doomed}, 'content_entry', id "
+        f"from {TABLE} where title like '{RUN} left at the stop %'")
+    call(ada, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
     holder, holds_on = Holder().take(page), Holder().take(late)
     hang_up(ada, "PUT", f"/admin/pages/{page}/edit", fields(title), after=0.5)
     hang_up(ada, "PUT", f"/admin/posts/{late}/edit", fields(f"{RUN} too late"), after=0.5)
@@ -1160,6 +1175,8 @@ def a_copy_told_to_stop_ends_what_is_on_its_way():
     time.sleep(0.5)
     expect(scenario, "whether the process waits for the saves", runs(SITE), True)
     holder.let_go(f"update {TABLE} set parent_id = {above} where id = {page}")
+    time.sleep(1.5)
+    left = int(one(WITHOUT_A_CATEGORY))
     # Past the limit, and inside the second the framework gives itself to close: let go later, and the row would be
     # nobody's any more, whatever had become of the save.
     time.sleep(max(0, told_at + STOP_WAITS + 0.35 - time.monotonic()))
@@ -1169,6 +1186,10 @@ def a_copy_told_to_stop_ends_what_is_on_its_way():
     expect(scenario, "whether the process has ended", runs(SITE), False)
     expect(scenario, "the page's title", row(page)[0], title)
     expect(scenario, "the title of the entry whose row came too late", row(late)[0], f"{RUN} late")
+    expect(scenario, "whether posts were left to file", left > 0, True)
+    expect(scenario, "the posts left to file, some seconds later", int(one(WITHOUT_A_CATEGORY)), left)
+    expect(scenario, "whether it is written down that some are",
+           one("select count(*) from content_state where unfiled_at is not null"), "1")
     if before is not None:
         expect(scenario, "the lines the save left", lines_for(page) - before, 1)
         expect(scenario, "the lines the save that was not made left", lines_for(late) - before_late, 0)
@@ -1453,13 +1474,10 @@ def a_category_of_many_posts_deleted_while_others_save(number):
     answers = at_once(len(theirs) + 13, one_of_them)
     expect(scenario, "the answers", answers, [302] * len(answers))
     expect(scenario, "the category is gone", doomed in parents(), False)
-    without = ("select count(*) from content_entries where type = 'post' and not exists (select 1 from taggables join tags "
-               "on tags.id = taggables.tag_id where taggable_type = 'content_entry' and taggable_id = content_entries.id "
-               "and tags.type = 'content_category')")
     until = time.monotonic() + 60
-    while one(without) != "0" and time.monotonic() < until:
+    while one(WITHOUT_A_CATEGORY) != "0" and time.monotonic() < until:
         time.sleep(0.2)
-    expect(scenario, "posts without a category in the end", one(without), "0")
+    expect(scenario, "posts without a category in the end", one(WITHOUT_A_CATEGORY), "0")
     default = default_categories()[0]
     for post in posts:
         expect(scenario, "what a post is under", filed(post)[0], {chosen if post in theirs else default})
@@ -1490,6 +1508,81 @@ def a_post_filed_while_the_default_waits_for_it_keeps_its_own(number):
         time.sleep(0.2)
     expect(scenario, "what the posts are under", [post for post in posts if filed(post)[0] != default], [posts[5]])
     expect(scenario, "what that one is under", filed(posts[5])[0], {chosen})
+
+
+def a_filing_whose_default_goes_meanwhile_takes_another(number):
+    """The rest of a deleted category's posts wait for the default category, which something else holds and then makes a
+    tag of its own. Whoever files them asks again behind the row, and puts them under another."""
+    scenario = "a filing whose default category goes meanwhile"
+    eves = login("editor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    doomed = category(eves, f"{RUN} going {number}")
+    title = f"{RUN} going {number}"
+    posts = planted(title, 60, PEOPLE["editor@example.test"])
+    sql(f"insert into taggables (tag_id, taggable_type, taggable_id) select {doomed}, 'content_entry', id "
+        f"from {TABLE} where title like '{title} %'")
+    before = default_categories()[0]
+    holder = Holder().take(before, "tags")
+    answer = call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
+    expect(scenario, "the deletion waits for no default category", answer[0], 302)
+    once_one_waits()
+    holder.let_go(f"update tags set type = 'animal' where id = {before}")
+    until = time.monotonic() + 30
+    while any(not filed(post)[0] for post in posts) and time.monotonic() < until:
+        time.sleep(0.2)
+    now = default_categories()
+    expect(scenario, "the default categories", len(now), 1)
+    expect(scenario, "whether it is another", now[0] != before, True)
+    expect(scenario, "what the posts are under", {frozenset(filed(post)[0]) for post in posts}, {frozenset(now)})
+    expect(scenario, "posts under what is none any more",
+           one(f"select count(*) from taggables where tag_id = {before} and taggable_id in ({', '.join(map(str, posts))})"), "0")
+
+
+def a_default_that_goes_as_it_is_taken_for_one(number):
+    """No category is the default one, and one is there under its slug: the next post without a category makes it the
+    default one, while something else deletes it. The save asks again, and makes another."""
+    scenario = "a default category that goes as it is taken for one"
+    cys = login("contributor@example.test")
+    call(cys, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    before = default_categories()[0]
+    sql("update content_terms set default_of = null where default_of is not null")
+    sql("update content_terms set slug = concat('was-', tag_id) where kind = 'content_category' and slug = 'uncategorized'")
+    sql(f"update content_terms set slug = 'uncategorized' where tag_id = {before}")
+    holder = Holder().take(before, "tags")
+    title = f"{RUN} needs one {number}"
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        added = pool.submit(call, cys, "POST", "/admin/posts", fields(title))
+        once_one_waits()
+        holder.let_go(f"delete from tags where id = {before}")
+        expect(scenario, "the post's answer", added.result()[0], 302)
+    now = default_categories()
+    expect(scenario, "whether there is another", len(now) == 1 and now[0] != before, True)
+    expect(scenario, "what the post is under", filed(posts_named(title)[0])[0], set(now))
+
+
+def a_post_is_saved_while_a_category_is_deleted_slowly(number):
+    """A category that no post is under is deleted, and the deletion is kept waiting by a category under it. Posts that
+    need the default category are saved meanwhile: a deletion that gives it nothing holds it from nobody."""
+    scenario = "a post saved while a category is deleted slowly"
+    eves, cys = login("editor@example.test"), login("contributor@example.test")
+    call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
+    doomed = category(eves, f"{RUN} slowly {number}")
+    child = category(eves, f"{RUN} under slowly {number}", doomed)
+    holder = Holder()
+    held = holder.run(f"select tag_id from content_terms where tag_id = {child} for update")
+    assert held == [str(child)], f"the session did not take the row of {child}: {held}"
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        deletion = pool.submit(call, eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
+        once_one_waits()
+        began = time.monotonic()
+        answer = call(cys, "POST", "/admin/posts", fields(f"{RUN} beside a slow one {number}"))
+        took = time.monotonic() - began
+        expect(scenario, "whether the deletion still waits", deletion.done(), False)
+        holder.let_go()
+        expect(scenario, "the deletion", deletion.result()[0], 302)
+    expect(scenario, "the post's answer", answer[0], 302)
+    expect(scenario, "whether the post waited", took < 2, True)
+    a_tree(scenario)
 
 
 def a_tag_deleted_while_a_post_is_added_with_it(number):
@@ -1728,6 +1821,9 @@ SCENARIOS = [
     a_category_deleted_while_posts_are_put_under_it,
     a_category_of_many_posts_deleted_while_others_save,
     a_post_filed_while_the_default_waits_for_it_keeps_its_own,
+    a_filing_whose_default_goes_meanwhile_takes_another,
+    a_default_that_goes_as_it_is_taken_for_one,
+    a_post_is_saved_while_a_category_is_deleted_slowly,
     a_tag_deleted_while_a_post_is_added_with_it,
     changes_of_the_tree_beside_each_other,
     the_right_to_categories_lost_while_a_change_waits,

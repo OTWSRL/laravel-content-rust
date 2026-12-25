@@ -171,9 +171,12 @@ async fn the_categories_come_as_a_tree_and_the_tags_by_name(app: Application) ->
         description: "About <it>.".to_owned(),
         parent_id: None,
     };
-    let named: Vec<String> = tags().await?.into_iter().map(|tag| tag.name).collect();
+    let named: Vec<String> = tags(45).await?.into_iter().map(|tag| tag.name).collect();
     assert_eq!(named, ["Rust", "web dev"]);
-    assert_eq!(tags().await?[0], rust);
+    assert_eq!(tags(45).await?[0], rust);
+    // The most used come first where not all are asked for, and are by name all the same.
+    let used: Vec<String> = tags(1).await?.into_iter().map(|tag| tag.name).collect();
+    assert_eq!(used, ["web dev"]);
     assert_eq!(find_term(TermKind::Tag, "rust").await?, Some(rust));
     assert_eq!(find_term(TermKind::Category, "rust").await?, None);
     assert_eq!(
@@ -247,7 +250,7 @@ async fn what_a_list_of_posts_is_filed_under_is_one_statement(app: Application) 
     assert_eq!(filed_under.len(), 4);
     categories().await?;
     ran("the tree");
-    tags().await?;
+    tags(45).await?;
     ran("the tags");
     find_term(TermKind::Tag, "rust").await?;
     ran("one tag");
@@ -276,7 +279,7 @@ async fn a_tag_is_public_when_a_post_with_it_is(app: Application) -> laravel::Re
         .await
         .assert_redirect();
     let public = async || -> laravel::Result<(Vec<String>, bool)> {
-        let named = tags().await?.into_iter().map(|tag| tag.name).collect();
+        let named = tags(45).await?.into_iter().map(|tag| tag.name).collect();
         Ok((named, find_term(TermKind::Tag, "buy-pills").await?.is_some()))
     };
     assert_eq!(public().await?, (vec!["Rust".into(), "web dev".into()], false));

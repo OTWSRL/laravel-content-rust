@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::entry::{Kind, Loose, TABLE, of_kind, public_at};
 use crate::filing::TAG_NAMES;
-use crate::term::{self, TAGS, TermKind, called};
+use crate::term::{self, TAGS, TERMS, TermKind, called};
 
 /// How many characters are typed before names are looked for. WordPress's own number.
 const LEAST: usize = 2;
@@ -52,39 +52,40 @@ pub(crate) async fn names(request: Request) -> laravel::Result<Json<Vec<(String,
     ))
 }
 
-/// The tags whose name holds `typed`, by name.
+/// The tags whose name holds `typed`, by name. One without a row of this package's, which only a query of the
+/// application's own leaves, isn't found by its name when a post is saved, and is offered to nobody.
 fn holding(typed: &str) -> Builder {
     db::table(TAGS)
-        .filter(col("type").eq(TermKind::Tag.name()))
+        .join(TERMS, col("content_terms.tag_id").eq(col("tags.id")))
+        .filter(term::is_a(TermKind::Tag))
         .filter(term::name_holds(typed))
         .order_by(term::name_in_small_letters().asc())
-        .order_by(col("id").asc())
+        .order_by(col("tags.id").asc())
         .limit(SUGGESTED)
-        .select((col("name"), db::raw!("0").alias("posts")))
+        .select((col("tags.name"), db::raw!("0").alias("posts")))
 }
 
-/// The tags most published posts have, the most used first.
-fn most_used() -> Builder {
+/// The keys of the `most` tags that the most published posts have, as `tag_id`, and how many, as `posts`.
+pub(crate) fn used(most: u64) -> Builder {
     let pivot = term::pivot();
-    let used = pivot
+
+    pivot
         .of_entries()
         .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(
-            col(pivot.tag()).is_in(
-                db::table(TAGS)
-                    .filter(col("type").eq(TermKind::Tag.name()))
-                    .select(["id"]),
-            ),
-        )
+        .filter(col(pivot.tag()).is_in(db::table(TAGS).filter(term::is_a(TermKind::Tag)).select(["id"])))
         .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
         .group_by([pivot.tag()])
         .order_by(col("*").count().desc())
         .order_by(col(pivot.tag()).asc())
-        .limit(MOST_USED)
-        .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")));
+        .limit(most)
+        .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")))
+}
 
+/// The tags most published posts have, the most used first.
+fn most_used() -> Builder {
     db::table(TAGS)
-        .join(db::sub(used, "used"), col("used.tag_id").eq(col("tags.id")))
+        .join(TERMS, col("content_terms.tag_id").eq(col("tags.id")))
+        .join(db::sub(used(MOST_USED), "used"), col("used.tag_id").eq(col("tags.id")))
         .order_by(col("used.posts").desc())
         .order_by(col("tags.id").asc())
         .select(["tags.name", "used.posts"])

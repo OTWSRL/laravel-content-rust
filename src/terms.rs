@@ -107,6 +107,7 @@ struct Whole {
     parent_id: Loose<Option<i64>>,
     description: Loose<Option<String>>,
     default_of: Loose<Option<String>>,
+    name_key: Loose<Option<String>>,
 }
 
 impl Whole {
@@ -132,7 +133,7 @@ impl Whole {
 fn whole(kind: TermKind) -> Builder {
     db::table(TAGS)
         .left_join(TERMS, col("content_terms.tag_id").eq(col("tags.id")))
-        .filter(col("tags.type").eq(kind.name()))
+        .filter(term::is_a(kind))
 }
 
 fn columns_of(query: Builder) -> Builder {
@@ -144,6 +145,7 @@ fn columns_of(query: Builder) -> Builder {
         col("content_terms.parent_id").alias("parent_id"),
         col("content_terms.description").alias("description"),
         col("content_terms.default_of").alias("default_of"),
+        col("content_terms.name_key").alias("name_key"),
     ])
 }
 
@@ -402,73 +404,54 @@ async fn slug_for(kind: TermKind, asked: &Asked, own: Option<i64>) -> laravel::R
     Ok(Ok(made))
 }
 
-/// Holds, for this change alone, what a change of categories or tags rests on: the rows `ids`,
-/// and for categories the default one, which every change of their tree holds. Returns the default
-/// category and which of `ids` are there, each of `kind`.
+/// Holds, for this change alone, what a change of categories or tags rests on, and returns which of `ids`
+/// are there, each of `kind`: those rows, and for categories first the one row that every change of
+/// their tree holds. Nobody who files a post holds that one or waits for it.
 ///
-/// `default` is the default category as it was read before the transaction began. MySQL and
-/// MariaDB answer every plain read of a transaction as of its first, so the first statement has to
-/// be the hold: what is read after it is what the hold keeps. A site's first change of the tree
-/// finds no default category and makes it, and there the unique index stands in for the hold: any
-/// other change of the tree that ended meanwhile made one too, and this one begins again.
-async fn hold(
-    kind: TermKind,
-    ids: &BTreeSet<i64>,
-    default: Option<i64>,
-    made: &mut Vec<Made>,
-) -> laravel::Result<BTreeSet<i64>> {
-    if kind == TermKind::Tag && ids.is_empty() {
+/// MySQL and MariaDB answer every plain read of a transaction as of its first, so the first
+/// statements have to be the holds: what is read after them is what they keep.
+async fn hold(kind: TermKind, ids: &BTreeSet<i64>) -> laravel::Result<BTreeSet<i64>> {
+    if kind == TermKind::Category {
+        unfiled::hold_the_tree().await?;
+    }
+    if ids.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let mut rows = ids.clone();
-    if kind == TermKind::Category {
-        rows.insert(match default {
-            Some(default) => default,
-            None => {
-                let (default, new) = filing::make_default().await?;
-                made.extend(new);
-                default
-            }
-        });
-    }
-    let held = term::held(term::rows_by_key(rows.clone()).lock_for_update()).await?;
-    let of_kind: BTreeSet<i64> = held
+    let held = term::held(term::rows_by_key(ids.clone()).lock_for_update()).await?;
+
+    Ok(held
         .into_iter()
         .filter(|(_, is)| *is == kind)
         .map(|(id, _)| id)
-        .collect();
-    // The default category was deleted since, by something else, or is one no more.
-    if rows.difference(ids).any(|default| !of_kind.contains(default)) {
-        return Err(Again.into());
-    }
-
-    Ok(of_kind)
+        .collect())
 }
 
-/// The tree as it is behind the hold, and whether the default category is the one that is held:
-/// another made in its place in between is not.
-async fn tree_behind(kind: TermKind, held: &BTreeSet<i64>) -> laravel::Result<Tree> {
+/// The tree as it is behind the hold. A site's first change of it makes the default category, as it is `made`
+/// for the first post that needs it.
+async fn tree_behind(kind: TermKind, made: &mut Vec<Made>) -> laravel::Result<Tree> {
     if kind == TermKind::Tag {
         return Ok(Tree::default());
     }
     let tree = term::read_tree().await?;
-    if !tree
-        .0
-        .iter()
-        .any(|category| category.default && held.contains(&category.id))
-    {
-        return Err(Again.into());
+    if tree.default_one().is_some() {
+        return Ok(tree);
     }
+    made.extend(filing::make_default().await?.1);
 
-    Ok(tree)
+    term::read_tree().await
 }
 
-/// The default category as it is now, for a change of categories to hold.
-async fn default_now(kind: TermKind) -> laravel::Result<Option<i64>> {
-    match kind {
-        TermKind::Category => filing::default_category().await,
-        TermKind::Tag => Ok(None),
+/// Puts `posts` under the default category `default`, which is held with everyone else who files posts.
+async fn put_under(default: i64, posts: &BTreeSet<i64>) -> laravel::Result<()> {
+    let held = term::held(term::rows_by_key([default].into()).shared_lock()).await?;
+    if held.get(&default) != Some(&TermKind::Category) {
+        return Err(Again.into());
     }
+    for post in posts {
+        Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
+    }
+
+    Ok(())
 }
 
 /// What a change of categories or tags did, for the log and for the person.
@@ -525,16 +508,11 @@ impl Done {
 
 /// Adds a category or a tag, inside a transaction. A refusal is an error, here and in [`save`]: the
 /// default category may have been made by then, and goes with the transaction.
-async fn add<U: AdminUser>(
-    kind: TermKind,
-    entered: &Entered,
-    asked: &Asked,
-    default: Option<i64>,
-) -> laravel::Result<Done> {
+async fn add<U: AdminUser>(kind: TermKind, entered: &Entered, asked: &Asked) -> laravel::Result<Done> {
     let mut done = Done::default();
-    let held = hold(kind, &asked.parent.into_iter().collect(), default, &mut done.made).await?;
+    hold(kind, &asked.parent.into_iter().collect()).await?;
     done.actor = actor::now::<U>(entered, Kind::Post, Door::Terms).await?.id;
-    let tree = tree_behind(kind, &held).await?;
+    let tree = tree_behind(kind, &mut done.made).await?;
     placed(&tree, None, 1, asked.parent)?;
     name_taken(kind, &asked.name, &tree, asked.parent, None).await??;
     let slug = slug_for(kind, asked, None).await??;
@@ -557,13 +535,12 @@ async fn save<U: AdminUser>(
     entered: &Entered,
     asked: &Asked,
     drawn: Option<&str>,
-    default: Option<i64>,
 ) -> laravel::Result<Option<Done>> {
     let mut done = Done::default();
     let rows: BTreeSet<i64> = asked.parent.into_iter().chain([id]).collect();
-    let held = hold(kind, &rows, default, &mut done.made).await?;
+    hold(kind, &rows).await?;
     done.actor = actor::now::<U>(entered, Kind::Post, Door::Terms).await?.id;
-    let tree = tree_behind(kind, &held).await?;
+    let tree = tree_behind(kind, &mut done.made).await?;
     let Some(is) = read(kind, id).await?.into_iter().next() else {
         return Ok(None);
     };
@@ -605,6 +582,8 @@ async fn save<U: AdminUser>(
         // Something else made it: it has a row of this package's from now on.
         filing::keep(id, kind, &asked.name, kept).await?;
     } else if renamed
+        // It is kept as another's: a query renamed the tag, or the site's language was changed.
+        || is.name_key.0.as_deref() != Some(&*filing::name_key(&asked.name))
         || is.slug.0.as_deref() != Some(&*slug)
         || asked.parent != is.parent_id.0
         || is.description.0.as_deref() != Some(&*asked.description)
@@ -616,9 +595,9 @@ async fn save<U: AdminUser>(
     Ok(Some(done))
 }
 
-/// Which of `ids` something else than an entry carries, each with its name. Spatie's table is the
-/// application's too, and says nobody's name but the carrier's: what is on its own records it has put
-/// there, and a deletion here would take it off them with nobody the wiser.
+/// Which of `ids` something else than a post carries, each with its name. Spatie's table is the
+/// application's too, and says nobody's name but the carrier's: what is on its own records, or on a page, it has
+/// put there, and a deletion here would take it off them with nobody the wiser.
 async fn on_other_records(ids: &[i64]) -> laravel::Result<BTreeMap<i64, String>> {
     #[derive(db::FromRow)]
     struct Shared {
@@ -630,8 +609,12 @@ async fn on_other_records(ids: &[i64]) -> laravel::Result<BTreeMap<i64, String>>
     let carried = pivot
         .of_anything()
         .filter(col(pivot.tag()).eq(col("tags.id")) & col(pivot.carrier()).ne(CARRIER));
+    let on_a_page = pivot
+        .of_entries()
+        .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
+        .filter(col(pivot.tag()).eq(col("tags.id")) & of_kind(Kind::Page));
     let shared: Vec<Shared> = db::table(TAGS)
-        .filter(col("tags.id").is_in(ids.to_vec()) & db::exists(carried))
+        .filter(col("tags.id").is_in(ids.to_vec()) & (db::exists(carried) | db::exists(on_a_page)))
         .select(["tags.id", "tags.name"])
         .get()
         .await?;
@@ -642,34 +625,34 @@ async fn on_other_records(ids: &[i64]) -> laravel::Result<BTreeMap<i64, String>>
         .collect())
 }
 
-/// The posts that are under some of the categories `deleted` and under no other, `most` of them at
-/// most: what is asked is the row of each post, so an answer is no longer than their number.
-async fn posts_of_no_other(deleted: &[i64], most: usize) -> laravel::Result<Vec<i64>> {
+/// The posts that are under some of the categories `deleted` and under no other, or `None` where more
+/// than a few posts are under those at all: which of a great many have another category is asked when
+/// nothing is held.
+async fn few_of_no_other(deleted: &[i64]) -> laravel::Result<Option<BTreeSet<i64>>> {
     #[derive(db::FromRow)]
     struct Post {
         entry: i64,
     }
 
     let pivot = term::pivot();
-    let another = db::table(format!("{} as others", pivot.table))
-        .join(TAGS, col("tags.id").eq(col("others.tag_id")))
-        .filter(col(format!("others.{}", pivot.entry)).eq(col(pivot.entry())))
-        .filter(col(format!("others.{}", pivot.carrier)).eq(CARRIER))
-        .filter(col("tags.type").eq(TermKind::Category.name()))
-        .filter(col("others.tag_id").is_not_in(deleted.to_vec()));
-    let posts: Vec<Post> = pivot
+    let links: Vec<Post> = pivot
         .of_entries()
         .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
         .filter(col(pivot.tag()).is_in(deleted.to_vec()))
         .filter(of_kind(Kind::Post))
-        .filter(!db::exists(another))
-        .distinct()
-        .limit(most as u64)
+        .limit(AT_ONCE as u64 + 1)
         .select([col(pivot.entry()).alias("entry")])
         .get()
         .await?;
+    if links.len() > AT_ONCE {
+        return Ok(None);
+    }
+    let mut posts: BTreeSet<i64> = links.into_iter().map(|link| link.entry).collect();
+    for categorised in term::categorised(&posts, deleted).await? {
+        posts.remove(&categorised);
+    }
 
-    Ok(posts.into_iter().map(|post| post.entry).collect())
+    Ok(Some(posts))
 }
 
 /// Puts the categories that are under one of `from` under `to`, or at the top, and returns how
@@ -696,23 +679,18 @@ async fn give_children(from: Vec<i64>, to: Option<i64>) -> laravel::Result<u64> 
 /// A category's children go to its own parent, or to that one's when it is deleted with it, and
 /// so on up. A post that was under no other category is put under the default one: Spatie has no
 /// call for more than one post, so it is a call for each. This change does it for a few posts alone,
-/// since everyone who files a post without a category waits for it, each with a connection in hand;
-/// where there are more it leaves them with none, which is what a post from before there were
-/// categories has too, and they are filed when it has ended ([`unfiled::file_later`]). No post is
+/// since whoever saves one of them waits for it with a connection in hand; where there are more it
+/// leaves them with none, which is what a post from before there were categories has too, and they are
+/// filed when it has ended ([`unfiled::file_later`]). No post is
 /// deleted, and a deleted tag is only taken off its posts, which the database does with Spatie's own
 /// row.
 ///
 /// One that something else in the application carries as well is left ([`on_other_records`]).
-async fn delete<U: AdminUser>(
-    kind: TermKind,
-    ids: &BTreeSet<i64>,
-    entered: &Entered,
-    default: Option<i64>,
-) -> laravel::Result<Done> {
+async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Entered) -> laravel::Result<Done> {
     let mut done = Done::default();
-    let held = hold(kind, ids, default, &mut done.made).await?;
+    let held = hold(kind, ids).await?;
     done.actor = actor::now::<U>(entered, Kind::Post, Door::Terms).await?.id;
-    let tree = tree_behind(kind, &held).await?;
+    let tree = tree_behind(kind, &mut done.made).await?;
     let is_default = |id: &i64| tree.get(*id).is_some_and(|category| category.default);
     done.kept = ids.iter().any(is_default);
     done.deleted = ids
@@ -745,19 +723,16 @@ async fn delete<U: AdminUser>(
         for (to, from) in taken_by {
             done.children += give_children(from, to).await?;
         }
-        let default = tree
-            .0
-            .iter()
-            .find(|category| category.default)
-            .map(|category| category.id);
-        if let Some(default) = default {
-            let posts = posts_of_no_other(&done.deleted, AT_ONCE + 1).await?;
-            done.unfiled = posts.len() > AT_ONCE;
-            if !done.unfiled {
-                for post in &posts {
-                    Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
-                }
+        match few_of_no_other(&done.deleted).await? {
+            Some(posts) if posts.is_empty() => {}
+            Some(posts) => {
+                let default = tree.default_one().ok_or(Again)?;
+                put_under(default, &posts).await?;
                 done.posts = posts.len();
+            }
+            None => {
+                unfiled::are_left().await?;
+                done.unfiled = true;
             }
         }
     }
@@ -1069,13 +1044,7 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (entered, asked) = (&entered, &asked);
-            // Read again by every try, and before its transaction begins.
-            let added = actor::change_from(
-                || default_now(kind),
-                |default| async move |_| Box::pin(add::<U>(kind, entered, asked, default)).await,
-            )
-            .await;
-            let added = told(added)?;
+            let added = told(actor::change(async |_| Box::pin(add::<U>(kind, entered, asked)).await).await)?;
             if let Ok(done) = &added {
                 done.told(kind);
             }
@@ -1108,11 +1077,7 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (entered, asked, drawn) = (&entered, &asked, drawn.as_deref());
-            let saved = actor::change_from(
-                || default_now(kind),
-                |default| async move |_| Box::pin(save::<U>(kind, id, entered, asked, drawn, default)).await,
-            )
-            .await;
+            let saved = actor::change(async |_| Box::pin(save::<U>(kind, id, entered, asked, drawn)).await).await;
             Ok(match told(saved)? {
                 Ok(Some(done)) => {
                     done.told(kind);
@@ -1139,11 +1104,7 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (ids, entered) = (&ids, &entered);
-            let deleted = actor::change_from(
-                || default_now(kind),
-                |default| async move |_| Box::pin(delete::<U>(kind, ids, entered, default)).await,
-            )
-            .await;
+            let deleted = actor::change(async |_| Box::pin(delete::<U>(kind, ids, entered)).await).await;
             Ok(match told(deleted)? {
                 Ok(done) => {
                     done.told(kind);

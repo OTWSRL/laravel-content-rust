@@ -4,69 +4,16 @@
 mod common;
 
 use std::cell::Cell;
-use std::fmt::{Debug, Write as _};
 use std::future::{IntoFuture, poll_fn};
 use std::pin::pin;
-use std::sync::{Mutex, Once};
 use std::task::Poll;
 
+use common::log::{keep_the_log, logged};
 use common::*;
 use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status};
 use spatie_tags::{Tag, Taggable};
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
-
-/// Every line this package logged, as `field=value` pairs.
-static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Keeps the package's log lines, for the whole test binary: a change is recorded by a task of
-/// its own, on whichever thread runs it.
-struct Kept;
-
-struct Line<'a>(&'a mut String);
-
-impl Visit for Line<'_> {
-    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-        let _ = write!(self.0, "{}={value:?} ", field.name());
-    }
-}
-
-impl Subscriber for Kept {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.is_event() && metadata.target().starts_with("otwdesign_content")
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut line = String::new();
-        event.record(&mut Line(&mut line));
-        LINES.lock().unwrap().push(line);
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
-fn keep_the_log() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| tracing::subscriber::set_global_default(Kept).expect("no other log is installed"));
-}
-
-/// The lines logged since the last call.
-fn logged() -> Vec<String> {
-    std::mem::take(&mut *LINES.lock().unwrap())
-}
 
 /// Sends a request and leaves after it has been waited on `waits` times, as a client that hangs
 /// up does: the framework stops the handler where it stands. `None` when it was cut.

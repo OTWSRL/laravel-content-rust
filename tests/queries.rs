@@ -637,8 +637,8 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
                 ("add a category", 12 + read_back),
                 ("add a category from a post's form", 12 + read_back),
                 ("rename a category and move it to the top", 14),
-                // Twelve, and two of Spatie's for each post that had no other.
-                ("delete a category that three posts and a category are under", 18),
+                // Fourteen, and two of Spatie's for each post that had no other.
+                ("delete a category that three posts and a category are under", 20),
                 ("add a tag", 9 + read_back),
                 ("rename a tag", 12),
                 ("delete two tags", 9),

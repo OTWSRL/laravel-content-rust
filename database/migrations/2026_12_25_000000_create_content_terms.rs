@@ -5,7 +5,8 @@
 //! about them changes here; in any other they are made, by the package's own function.
 //!
 //! `content_terms` holds what those tables have no place for: a row for each category and each
-//! tag, by the tag's own key. It goes when the tag goes, whoever deletes it.
+//! tag, by the tag's own key. It goes when the tag goes, whoever deletes it. `content_state` is one
+//! row for all of them.
 
 use laravel::db::Transaction;
 
@@ -75,5 +76,20 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.index(["kind", "name_key"]);
             table.index(["parent_id"]);
         })
-        .await
+        .await?;
+
+    // One row, which is there from the start. Every change to the tree of categories holds it, so that no two of
+    // them are made at once and a post that is saved waits for none.
+    tx.schema()
+        .create("content_state", |table| {
+            table.id();
+            // From the deletion of a category that left posts without one until each has the default one: when
+            // somebody last worked on that, in microseconds since 1970. It is written and compared to the last
+            // digit, which a time isn't on every database.
+            table.big_integer("unfiled_at").nullable();
+        })
+        .await?;
+    tx.query("INSERT INTO content_state (id) VALUES (1)").insert().await?;
+
+    Ok(())
 }

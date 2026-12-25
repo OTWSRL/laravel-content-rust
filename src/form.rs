@@ -23,7 +23,7 @@ use crate::entry::{
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
-use crate::term::{self, Filed, MAX_NAME, MOST, TermKind, Tree};
+use crate::term::{self, Filed, Label, MAX_NAME, MOST, TermKind, Tree};
 use crate::terms;
 use crate::when::Zone;
 
@@ -909,12 +909,31 @@ fn values_of(
     values
 }
 
-/// What the entry `id` is filed under, for its form: nothing is asked of a page.
-async fn shown_filing(kind: Kind, id: i64) -> laravel::Result<Arc<Filed>> {
+/// What the entry `id` is filed under, as its form shows it: nothing is asked of a page.
+async fn shown_filing(kind: Kind, id: i64) -> laravel::Result<Filed> {
     match kind {
-        Kind::Post => term::filed_once(id).await,
-        Kind::Page => Ok(Arc::default()),
+        Kind::Post => {
+            let filed = term::filed_once(id).await?;
+
+            Ok(as_a_save_leaves_it(&filed, term::tree().await?.default_one()))
+        }
+        Kind::Page => Ok(Filed::default()),
     }
+}
+
+/// A post under no category is given the `default` one by a save that chooses none, and beside everything else by
+/// [`crate::unfiled`]. Its form shows it so from the start: one that was opened before the post was given it is
+/// still what is so, and can be saved.
+fn as_a_save_leaves_it(filed: &Filed, default: Option<i64>) -> Filed {
+    let mut filed = filed.clone();
+    if filed.categories.is_empty() {
+        filed.categories.extend(default.map(|id| Label {
+            id,
+            name: String::new(),
+        }));
+    }
+
+    filed
 }
 
 async fn author_of<U: AdminUser>(entry: &Stored) -> laravel::Result<Option<String>> {
@@ -950,7 +969,7 @@ pub(crate) async fn fields<U: AdminUser>(
     let categories = if kind == Kind::Post {
         let filed = match &entry {
             Some(entry) => shown_filing(kind, entry.id).await?,
-            None => Arc::default(),
+            None => Filed::default(),
         };
 
         category_options(&*term::tree().await?, &filed)
@@ -1580,6 +1599,11 @@ async fn save<U: AdminUser>(
             None,
         );
         let parent = showed.for_held(kind, &entry).await?;
+        let default = match kind {
+            Kind::Post if filed.categories.is_empty() => filing::default_category().await?,
+            _ => None,
+        };
+        let filed = as_a_save_leaves_it(&filed, default);
         if drawn
             != fingerprint(&shown(
                 &fields,

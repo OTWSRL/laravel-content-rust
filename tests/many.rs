@@ -198,6 +198,11 @@ async fn posts_under(author: &Account, count: i64, under: i64) -> laravel::Resul
     Ok(ids)
 }
 
+/// Whether a statement asks which of some posts are under a category.
+fn asks_which_have_one(sql: &str) -> bool {
+    sql.contains("from taggables") && sql.contains("tags.type =")
+}
+
 async fn deletes(app: &Application, session: &TestResponse, category: i64) -> Value {
     let deleted = bulk(app, session, "categories", "delete", &[category]).await;
 
@@ -253,6 +258,15 @@ async fn posts_of_a_deleted_category_are_filed_a_few_at_a_time(app: Application)
         .filter(|sql| sql.contains("into taggables"))
         .count();
     assert_eq!(attached, 0, "none in the change that holds the categories");
+    // That they are left is written down with it, for whoever has to go on with them.
+    let written = |sql: &&String| sql.starts_with("update content_state set unfiled_at");
+    assert_eq!(sent[..ended].iter().filter(written).count(), 1, "{sent:#?}");
+    // Which of them have another is not asked there either: a server may read every link for each post.
+    assert_eq!(
+        sent[..ended].iter().filter(|sql| asks_which_have_one(sql)).count(),
+        0,
+        "{sent:#?}"
+    );
     assert_eq!(
         notice(&app, &deleted, "/admin/categories").await,
         gone("1 category deleted. Its posts that had no other are being put under the default one.")
@@ -286,14 +300,15 @@ async fn a_command_files_what_has_no_category(app: Application) -> laravel::Resu
     plant(Kind::Page, &eve, "A page", Status::Publish, moment(NOW)).await?;
     let ran = heard();
     let filed = app.command("content:file-posts").await;
-    let rounds = ran()
-        .iter()
-        .filter(|sql| sql.contains("not exists") && sql.contains("limit"))
-        .count();
+    let ran = ran();
+    // Each round holds the posts it files, asks again which have a category, and files the others.
+    let looks = ran.iter().filter(|sql| asks_which_have_one(sql)).count();
     assert_eq!(
-        rounds, 4,
-        "fifty, fifty, thirty, and none left: whoever saves one of them waits for no more"
+        looks, 4,
+        "of all of them once, and in each round of fifty: whoever saves one of them waits for no more"
     );
+    let for_each = |sql: &&String| sql.contains("exists") && sql.contains("taggables");
+    assert_eq!(ran.iter().filter(for_each).count(), 0, "{ran:#?}");
     filed.assert_exit_code(0);
     filed.assert_error_output_contains("130 posts had no category");
     assert_eq!(unfiled().await?, 0);

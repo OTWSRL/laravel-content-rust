@@ -46,7 +46,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries and content_terms, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms and content_state, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -100,7 +100,8 @@ server refuses the conversion with its duplicate-entry error and leaves the tabl
 two, and run `migrate` again.
 
 The third is for categories and tags. It makes `content_terms`, a row for each category and tag with what Spatie's
-tables have no place for: a parent, a description, a slug that is unique, and which category is the default. And it
+tables have no place for: a parent, a description, a slug that is unique, and which category is the default. It makes
+`content_state`, of one row, which every change of the tree of categories holds. And it
 makes Spatie's own two tables, `tags` and `taggables`, by that package's own function, when the database has
 neither:
 
@@ -249,14 +250,14 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0. Everything else works as it did. One that runs 0.1.1 has done all of this but
-the first point.
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first four points are new to
+one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
 
 - **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
-- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts by itself.
+- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, or runs `content:file-posts`: either puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
-- **Run `migrate` again.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
+- **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
@@ -730,26 +731,35 @@ have neither.
   Deleting a tag takes it off its posts. Up to fifty such posts are filed in the deletion itself. Where there are more
   the deletion is answered at once and says that its posts are being put under the default one: that goes on beside
   everything else, fifty posts at a time, as work of the copy of the application that was asked, and rests as long as it
-  works. When that copy is stopped meanwhile, the rest of the posts are under no category, which is what posts from
-  before this version are too: each is given the default one when it is saved, and
-  `cargo run -- content:file-posts` files them all. It can be run at any time and any number of times.
+  works. It goes through every post that has no category, those from before this version too. When that copy is stopped
+  meanwhile, or the database refuses something, it is written down that some are left, and whoever opens the posts, a
+  post or the categories next, a minute later at the earliest, has it go on. Until its turn comes such a post is under
+  no category. Its form shows it under the default one already, which a save gives it as well, and
+  `cargo run -- content:file-posts` files them all at any time.
 - **What other records of the application carry is left.** An application may put one of these tags on records of its
-  own as well. Such a category or tag isn't deleted from here, since those would lose it, and the notice names it.
+  own as well, or on a page. Such a category or tag isn't deleted from here, since those would lose it, and the notice
+  names it (`a_tag_on_a_page_is_left`).
 - **The slug is the address.** It is made of the name when none is typed, is the only one of its kind (a category and
   a tag may share one), and stays when the name changes. Spatie's own table has a slug beside each name, which that
   package makes again with every new name: read this package's.
 - **A name names one tag.** `Rust`, `rust` and ` RUST ` typed on a post are the one tag; two categories of one name are
-  allowed under different parents, as "Local" under Sport and under Business. A tag's name has no comma in it,
-  since commas are what separates tags where they are typed. One that something else gave a comma is left as it is:
+  allowed under different parents, as "Local" under Sport and under Business. A name in ASCII that no tag has stands
+  for the tag in ASCII with the same slug, as in WordPress: `C++` for `C`, until somebody adds `C++` on the Tags screen,
+  and from then on each is its own. In any other script a name nobody has is a new tag: `北京` and `背景` make one
+  slug, and are two words, the second at `bei-jing-2` (`a_name_in_any_script_is_its_own_tag`). A tag's name has no
+  comma in it, since commas are what separates tags where they are typed. One that something else gave a comma is left as it is:
   a post's form doesn't show it, and a save leaves it on the post.
 - **Limits:** 50 categories and tags together on a post, 200 characters of a name and of a slug, 5,000 of a
   description, ten levels of categories. Each is refused in words at its field, with everything that was typed kept.
 - **What an application's own code files** follows Spatie's API on the entry (`post.taggable()`, `HasTags`). Give the
   type when the tags of a post are replaced: `sync_with_type(&ids, Some("content_tag"))`. The plain `sync` takes the
-  categories off as well. A tag of these two types that is made or renamed through Spatie's package, wherever, has its
-  row in `content_terms` from that moment, with an address made of its name. One that a query writes into Spatie's table
-  has none: the screens and the forms show it, and it has an address once it is saved on its screen. An entry deleted through its model
-  (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a query's `delete()`, leaves
+  categories off as well. A tag of these two types that is made, renamed or given another type through Spatie's package,
+  wherever, has the row in `content_terms` that is right for it once the application's change is kept, with an address
+  made of its name; one that is given a type of the application's own has none any more, and is in no page. What this
+  package writes for it is written after that change, never inside it, and can't make it fail. A tag that a query
+  writes into Spatie's table has no row: the Tags screen and a post that carries it show it, the box doesn't suggest
+  it, and its name typed on a post makes another. Saved on its screen it has its row and its address. An entry
+  deleted through its model (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a query's `delete()`, leaves
   Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
 
 Left as it is:
@@ -757,13 +767,13 @@ Left as it is:
 - **A tag renamed while a post's form is open** makes that form out of date: the save says so and changes nothing,
   since the name in the box is no longer the tag's.
 - **Two tags can come to share a name**, when both are renamed to it in the same moment, or one is while a post
-  that types it is saved. Their slugs differ, and either can be renamed or deleted. Two that are ADDED at once are
-  one: the index on the slug sees to that.
+  that types it is saved, or the application makes one of its own while somebody types it. Their slugs differ, and
+  either can be renamed or deleted. Two that are ADDED here at once are one: the index on the slug sees to that.
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
 - **A name is found by the language it was written for.** After `CONTENT_LOCALE` is changed on a site whose tags have
   names in both languages, one that is typed by its name in the new language is made again, until the old one is saved on
-  its screen.
+  its screen, changed or not.
 - **Whoever may write a post may make any number of tags**, fifty a post and save, as in WordPress. They cost the site
   the row and nobody a wait ("What a page costs").
 
@@ -838,11 +848,11 @@ let tagged = published(Kind::Post).tagged("rust").in_category("news").get().awai
 /// What each post of a list is filed under, by the post's key.
 let filed = filed(&posts).await?;
 
-/// Every category with how deep it is, each after the one it is under; every tag, by name; and how
-/// many published posts each has, by its key.
+/// Every category with how deep it is, each after the one it is under; the forty-five tags that the most published
+/// posts have, by name, as WordPress's cloud shows; and how many published posts each has, by its key.
 let tree = categories().await?;
-let every_tag = tags().await?;
-let counts = post_counts(&every_tag.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
+let cloud = tags(45).await?;
+let counts = post_counts(&cloud.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
 ```
 
 The featured images of a page of posts, here with Media's library, whose `attachments` reads all of them in two
@@ -1041,7 +1051,8 @@ Three costs do grow, each inside one query:
 
 - Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
   in a savepoint, which is two more words with the server: fifty at most in the deletion, during which every other
-  change of a category waits for it, and the rest afterwards, fifty in a change. Measured as above, with a category that
+  change of a category waits for it and no post without one does, and the rest afterwards, fifty in a change.
+  Measured as above, with a category that
   was the only one of 20,000 posts, while twelve people went on saving posts and somebody asked for the sign-in page:
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
@@ -1067,7 +1078,8 @@ Adding, saving, trashing, restoring and deleting an entry each leave a line thro
 actor's id, the entry's id, the kind and the status or action, and nothing that was typed. The line of a post that
 was filed anew also has the keys of the categories and tags it was given (`put`) and lost (`taken`). Adding, saving
 and deleting a category or a tag leave a line each, with its key and its kind, and its slug when it is new: also for
-a tag that somebody made by typing it on a post, and for the default category. When what was under a deleted category
+a tag that somebody made by typing it on a post, and for the default category, whose line says `actor=the
+application` where it was made for posts that nobody saved. When what was under a deleted category
 was given another, one more line says how many categories and posts that were. When deleted pages had
 child pages, one more line for each page that took some says which deleted pages they were under, which page they
 went to and how many they were. They are counted and not named, since a page may have any number of them: each is
@@ -1108,11 +1120,13 @@ holds nothing.
 - **Categories and tags are held after the entry, in Spatie's `tags` table, in the order of their keys.** A save that
   changes a post's categories holds those it had and those it gets, and one that changes its tags those it is given
   and loses, with others who file posts (`for share`): posts filed under one category don't wait for each other. A
-  save that leaves both alone holds none. Every change of the Categories screen holds the default category for itself,
-  and with it the rows it changes: so changes of the tree are made one after another, on every copy of the
+  save that leaves both alone holds none. Every change of the Categories screen holds the one row of `content_state` for
+  itself, and then the rows it changes: so changes of the tree are made one after another, on every copy of the
   application, and none makes a loop or an eleventh level that another couldn't see
   (`categories_moved_under_each_other`). "+ Add Category" on a post's form is one of them: two clicks at once make one
-  category (`a_category_added_from_a_posts_form_eight_times_at_once`). A change of a tag holds that tag. A category that is deleted while a post is
+  category (`a_category_added_from_a_posts_form_eight_times_at_once`). No post waits for that row, and a deletion
+  holds the default category only when it puts posts under it, and then with others who file posts
+  (`a_post_is_saved_while_a_category_is_deleted_slowly`). A change of a tag holds that tag. A category that is deleted while a post is
   put under it is deleted first, and the save is refused, or after, and its deletion files the post
   (`a_category_deleted_while_posts_are_put_under_it`).
 - **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and

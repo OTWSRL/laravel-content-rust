@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::entry::{Entry, Loose, driver};
-use crate::slug;
+use crate::{slug, unfiled};
 
 /// The package's own table, a row for each category and each tag.
 pub(crate) const TERMS: &str = "content_terms";
@@ -86,6 +86,17 @@ impl TermKind {
     }
 }
 
+/// Whether a row of Spatie's table is of `kind`, by its type, letter for letter. MySQL and MariaDB hold a type
+/// in other capitals for the same one, and `Content_Tag` is an application's own.
+pub(crate) fn is_a(kind: TermKind) -> Condition {
+    let is = col("tags.type").eq(kind.name());
+    if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
+        return is & db::expr(db::raw!("cast(tags.type as binary)")).eq(kind.name());
+    }
+
+    is
+}
+
 /// The language names are stored under. Checked when the application starts ([`speakable`]).
 pub(crate) fn locale() -> String {
     laravel::config().section::<crate::ContentConfig>().locale.clone()
@@ -129,7 +140,11 @@ pub(crate) fn in_order(name: &str) -> String {
 pub(crate) fn name_in_small_letters() -> Expr {
     let locale = locale();
     let name = match driver() {
-        Some(Driver::Postgres) => format!("tags.name->>'{locale}'"),
+        // Of a name that holds the character U+0000 it keeps the text as it was written and reads nothing: asked
+        // for a part of it, it ends the whole statement. That name is none here, and the tag can be deleted.
+        Some(Driver::Postgres) => {
+            format!("case when strpos(tags.name::text, '\\u0000') = 0 then tags.name->>'{locale}' end")
+        }
         Some(Driver::MySql | Driver::MariaDb) => format!("json_unquote(json_extract(tags.name, '$.\"{locale}\"'))"),
         _ => format!("json_extract(tags.name, '$.\"{locale}\"')"),
     };
@@ -185,6 +200,7 @@ struct Leaf {
     slug: Loose<String>,
     parent_id: Loose<Option<i64>>,
     default_of: Loose<Option<String>>,
+    unfiled_at: Option<i64>,
 }
 
 /// Every category, each after the one it is under, and those under one category by name.
@@ -249,6 +265,14 @@ impl Tree {
         &self.0[at..=at + below]
     }
 
+    /// The category a post is given when none was chosen for it.
+    pub(crate) fn default_one(&self) -> Option<i64> {
+        self.0
+            .iter()
+            .find(|category| category.default)
+            .map(|category| category.id)
+    }
+
     /// How many levels the category `id` takes with what is below it: one for a category alone.
     pub(crate) fn levels(&self, id: i64) -> usize {
         let branch = self.branch(id);
@@ -265,21 +289,28 @@ impl Tree {
 /// Reads every category, now: two statements would be two answers, so the rows and their names
 /// come in one, by the table's own index and Spatie's key.
 pub(crate) async fn read_tree() -> laravel::Result<Tree> {
+    Ok(read_whole().await?.0)
+}
+
+/// The same, and what is written down of posts that a deletion left without a category ([`unfiled`]).
+async fn read_whole() -> laravel::Result<(Tree, Option<i64>)> {
     let locale = locale();
     let rows: Vec<Leaf> = db::table(TERMS)
         .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-        .filter(col("content_terms.kind").eq(TermKind::Category.name()))
+        .left_join(unfiled::STATE, unfiled::the_row())
+        .filter(col("content_terms.kind").eq(TermKind::Category.name()) & is_a(TermKind::Category))
         .select([
             "content_terms.tag_id",
             "tags.name",
             "content_terms.slug",
             "content_terms.parent_id",
             "content_terms.default_of",
+            "content_state.unfiled_at",
         ])
         .get()
         .await?;
-
-    Ok(Tree::of(
+    let unfiled_at = rows.first().and_then(|row| row.unfiled_at);
+    let tree = Tree::of(
         rows.into_iter()
             .map(|row| Category {
                 id: row.tag_id,
@@ -290,13 +321,23 @@ pub(crate) async fn read_tree() -> laravel::Result<Tree> {
                 default: row.default_of.0.is_some(),
             })
             .collect(),
-    ))
+    );
+
+    Ok((tree, unfiled_at))
 }
 
 /// Every category, read once for a request however many parts of a page ask.
+///
+/// Whoever opens the posts, a post or a category finds out with it that a deletion's posts still wait and nobody
+/// works on them any more, and has that go on.
 #[laravel::once]
 pub(crate) async fn tree() -> laravel::Result<Arc<Tree>> {
-    Ok(Arc::new(read_tree().await?))
+    let (tree, unfiled_at) = read_whole().await?;
+    if unfiled_at.is_some_and(unfiled::is_left) {
+        unfiled::file_later().await;
+    }
+
+    Ok(Arc::new(tree))
 }
 
 /// A category or a tag on an entry: its key and what it is called.
@@ -386,6 +427,33 @@ pub(crate) fn filed_under(terms: Vec<i64>) -> Builder {
         .of_entries()
         .filter(col(pivot.tag()).is_in(terms))
         .select([pivot.entry()])
+}
+
+/// Which of `entries` are under a category that isn't one of `but`: a few hundred entries at most.
+///
+/// It is asked of these entries by their keys, and what is left is taken from what was asked. Asked for
+/// the ones that have none instead, a server may choose to read every link there is for each of them:
+/// PostgreSQL did, and took minutes on a site of 200,000 posts.
+pub(crate) async fn categorised(entries: &BTreeSet<i64>, but: &[i64]) -> laravel::Result<BTreeSet<i64>> {
+    if entries.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let pivot = pivot();
+    let mut links = pivot
+        .of_entries()
+        .join(TAGS, col("tags.id").eq(col(pivot.tag())))
+        .filter(col(pivot.entry()).is_in(entries.iter().copied().collect::<Vec<_>>()))
+        .filter(is_a(TermKind::Category));
+    if !but.is_empty() {
+        links = links.filter(col(pivot.tag()).is_not_in(but.to_vec()));
+    }
+
+    Ok(links
+        .use_write_connection()
+        .pluck::<i64>(pivot.entry())
+        .await?
+        .into_iter()
+        .collect())
 }
 
 /// What each of `entries` is filed under: one statement, however many there are and however much

@@ -18,6 +18,7 @@ use otwdesign_content::{Entries, Entry, Kind, Status, Terms};
 use serde_json::Value;
 use spatie_permission::{HasRoles, PermissionRegistrar};
 
+pub mod log;
 pub mod pictures;
 
 laravel::db::migrations!(fn migrations = "tests/migrations");

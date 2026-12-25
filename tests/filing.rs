@@ -407,9 +407,9 @@ async fn a_typed_name_finds_its_tag(app: Application) -> laravel::Result<()> {
     assert_eq!(on("One", "c++").await?, [plus]);
     assert_eq!(on("Two", "c").await?, [c]);
     assert_eq!(on("Three", "CITTÀ").await?, [city]);
-    // Renamed, a tag is still found by the name its slug was made of, and by its new one.
+    // Renamed, a tag is still found by the slug it has, and by its new name.
     save(&app, &eves, "tags", city, &[("name", "Town"), ("slug", "citta")]).await;
-    assert_eq!(on("Four", "Città").await?, [city]);
+    assert_eq!(on("Four", "Citta").await?, [city]);
     assert_eq!(on("Five", "town").await?, [city]);
     // A tag that something else made is found by its name, and is given its row then.
     let sale = Tags::new("en")?
