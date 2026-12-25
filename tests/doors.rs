@@ -177,7 +177,10 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
     let typed_anew = |form: char, title: &str| {
         app.post("/admin/posts/autosave")
             .header("accept", "application/json")
-            .json(serde_json::json!({ "form": String::from(form).repeat(32), "values": { "title": title } }))
+            .json(serde_json::json!({
+                "form": String::from(form).repeat(32),
+                "values": { "title": title, "body": "", "excerpt": "" },
+            }))
     };
     let (early, late) = (typed_anew('a', "Begun in time"), typed_anew('b', "Begun late"));
     narrowed(&session, early, late, "access_admin", "a new draft")

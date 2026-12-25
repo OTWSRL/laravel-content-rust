@@ -1138,6 +1138,26 @@ Three costs do grow, each inside one query:
   | The slowest save meanwhile | 0.9 s | 0.07 s | 0.2 s | 0.2 s |
   | The slowest sign-in page meanwhile | 0.3 s | 0.04 s | 0.1 s | 0.1 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
+- A save that changes the words of an entry writes the former ones into its history, so it writes twice what it did
+  before there was one. Measured on 26 December 2026 as above, with a text of 500,000 characters that no database can make
+  shorter, sixteen windows of one contributor at once for twelve seconds, each sending as fast as it is answered:
+
+  | | PostgreSQL | MySQL | MariaDB | SQLite |
+  | --- | --- | --- | --- | --- |
+  | Saves of one draft answered, before there was a history | 378 | 377 | 308 | 387 |
+  | The same, with 25 versions kept | 295 | 326 | 323 | 380 |
+  | A visitor's page meanwhile, at worst, before and now | 0.4 s, 0.6 s | 0.3 s, 0.3 s | 0.4 s, 0.3 s | 0.7 s, 0.5 s |
+  | What is typed kept beside one draft, as often | 343 | 284 | 334 | 378 |
+  | An editor's save of that draft meanwhile, at worst | 1.0 s | 0.8 s | 0.7 s | 0.8 s |
+  | The compare screen of an entry with 10,000 versions, alone | 12 ms | 8 ms | 11 ms | 4 ms |
+  | An entry with 2,000 versions of that size, deleted for good | 2.4 s | 0.1 s | 0.1 s | 0.4 s |
+  | Twenty entries with 25 versions of 2 MB each, deleted for good | 1.9 s | | 0.1 s | |
+
+  Twenty-five versions of one entry are 50 MB at the very most, and stay that however long somebody goes on saving. On
+  PostgreSQL what is deleted takes its room until the server's own vacuum has been. The one row of the table to mind is
+  the deletion there: it is one change, which has eight seconds. With `all`, or a number in the thousands, an entry can
+  come to have more than can be deleted in that time (some thousands of versions of the largest text); it is then told
+  "This took too long", and `delete from content_revisions where entry_id = …`, once or in parts, makes way for it.
 
 Nothing is cached or kept between requests.
 

@@ -240,14 +240,13 @@ pub(crate) async fn versions<U: AdminUser>(
     let me = Actor::of(request)?.id;
     let earlier = db::table(REVISIONS).filter(col("entry_id").eq(entry.id));
     let limit = u64::try_from(limit)?;
+    let most = Limit::of_application().most().unwrap_or(u64::MAX);
     let earlier: Vec<Listed> = match older_than.map(entry_id) {
-        // No version has such an id.
-        Some(None) => Vec::new(),
-        Some(Some(older)) => listed(earlier.filter(col("id").lt(older)), limit).await?,
-        None => match Limit::of_application().most() {
-            Some(0) => Vec::new(),
-            most => listed(earlier, most.unwrap_or(limit).min(limit)).await?,
-        },
+        None if most > 0 => listed(earlier, most.min(limit)).await?,
+        // There are older ones than the first screen's where the setting keeps as many as that.
+        Some(Some(older)) if most >= limit => listed(earlier.filter(col("id").lt(older)), limit).await?,
+        // An id no version has, or more than the setting keeps.
+        _ => Vec::new(),
     };
     let autosave: Option<Kept> = db::table(AUTOSAVES)
         .filter(own(entry.id, me))

@@ -385,6 +385,16 @@ async fn a_lowered_setting_deletes_what_is_there_already() -> laravel::Result<()
         let edit = format!("/admin/posts/{}/edit", posts[1]);
         assert_eq!(page(&app, &eves, &edit).await["history"]["revisions"], 4);
         assert_eq!(offered(&app, &eves, "posts", posts[1]).await.len(), 5);
+        let older = format!("/admin/posts/{}/revisions?before={}", posts[1], many[121]);
+        let older = page(&app, &eves, &older).await["options"]["versions"].clone();
+        assert!(
+            older
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|version| version["id"] == "current"),
+            "{older}"
+        );
 
         // A save that changes no word has nothing to do with it.
         save(
