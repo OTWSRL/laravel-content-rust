@@ -307,6 +307,11 @@ async fn a_command_files_what_has_no_category(app: Application) -> laravel::Resu
         looks, 4,
         "of all of them once, and in each round of fifty: whoever saves one of them waits for no more"
     );
+    let names_them = |sql: &&String| !asks_which_have_one(sql) || sql.contains("taggables.taggable_id in (");
+    assert!(
+        ran.iter().all(|sql| names_them(&sql)),
+        "of the posts it holds, by their keys: {ran:#?}"
+    );
     let for_each = |sql: &&String| sql.contains("exists") && sql.contains("taggables");
     assert_eq!(ran.iter().filter(for_each).count(), 0, "{ran:#?}");
     filed.assert_exit_code(0);

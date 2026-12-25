@@ -266,7 +266,7 @@ async fn a_tag_that_a_query_wrote_is_not_offered_and_then_made_again(app: Applic
         &app,
         &eves,
         "posts",
-        &[("title", "One"), ("status", "draft"), ("tags", "summer sale")],
+        &[("title", "One"), ("status", "draft"), ("tags", "Summer Sale")],
     )
     .await
     .assert_redirect();
@@ -290,7 +290,7 @@ async fn a_tag_that_a_query_wrote_is_not_offered_and_then_made_again(app: Applic
         &app,
         &eves,
         "posts",
-        &[("title", "Two"), ("status", "draft"), ("tags", "winter sale")],
+        &[("title", "Two"), ("status", "draft"), ("tags", "Winter Sale")],
     )
     .await
     .assert_redirect();
@@ -454,7 +454,8 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
             })
             .await
     };
-    left(1, CATEGORY, "uncategorized", Some(CATEGORY)).await?;
+    left(50, CATEGORY, "uncategorized", Some(CATEGORY)).await?;
+    left(1, CATEGORY, "first", None).await?;
     left(2, TAG, "rust", None).await?;
     add(
         &app,
@@ -473,8 +474,10 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
     assert!(carried(post).await?.contains(&default));
     // And the next one is made under the key of one of them.
     left(3, CATEGORY, "gone", None).await?;
-    let news = add_category(&app, &eves, "News", None).await?;
-    assert_eq!(news, 3);
+    add(&app, &eves, "categories", &[("name", "News")])
+        .await
+        .assert_redirect();
+    assert_eq!(term(CATEGORY, "News").await?, 3);
     let filed = app.command("content:file-posts").await;
     filed.assert_exit_code(0);
 
@@ -489,21 +492,30 @@ async fn a_form_opened_before_the_filing_is_saved_after_it(app: Application) -> 
     let eves = enter(&app, "Eve").await;
     let news = add_category(&app, &eves, "News", None).await?;
     let default = term(CATEGORY, "Uncategorized").await?;
-    for (given, saves) in [(default, true), (news, false)] {
-        let post = plant(Kind::Post, &eve, &format!("Under {given}"), Status::Draft, moment(NOW)).await?;
+    for (given, saves) in [(None, true), (Some(default), true), (Some(news), false)] {
+        let post = plant(
+            Kind::Post,
+            &eve,
+            &format!("Under {given:?}"),
+            Status::Draft,
+            moment(NOW),
+        )
+        .await?;
         let path = format!("/admin/posts/{}/edit", post.id);
         let opened = page(&app, &eves, &path).await;
         // Under the one it is given when it is saved, or by the filing.
         assert_eq!(opened["values"]["categories"], default.to_string());
-        post.taggable().attach(&[given]).await?;
+        if let Some(given) = given {
+            post.taggable().attach(&[given]).await?;
+        }
         let seen = opened["seen"].as_str().expect("what it showed").to_owned();
         let mut sent = form(&[("title", "Changed"), ("status", "draft"), ("tags", "Rust")]);
         sent.push(("seen".to_owned(), seen));
         let sent = app.put(&path).with_cookies_from(&eves).form(sent).await;
         let said = (notice(&app, &sent, &path).await, errors(&app, &sent, &path).await);
         let now = stored(post.id).await?.expect("the post");
-        assert_eq!(now.title == "Changed", saves, "{given}: {said:?}");
-        assert!(carried(post.id).await?.contains(&given));
+        assert_eq!(now.title == "Changed", saves, "{given:?}: {said:?}");
+        assert!(carried(post.id).await?.contains(&given.unwrap_or(default)));
     }
 
     Ok(())

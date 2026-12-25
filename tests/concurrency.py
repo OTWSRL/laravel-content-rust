@@ -1159,7 +1159,10 @@ def a_copy_told_to_stop_ends_what_is_on_its_way():
     # for the rest of them.
     call(ada, "POST", "/admin/posts", fields(f"{RUN} for the default at the stop"))
     doomed = category(ada, f"{RUN} at the stop")
-    planted(f"{RUN} left at the stop", 3000, PEOPLE["admin@example.test"])
+    planted(f"{RUN} left at the stop", 400, PEOPLE["admin@example.test"])
+    for _ in range(3):
+        kept = "type, title, slug, body, excerpt, status, author_id, menu_order, published_at, month, created_at, updated_at"
+        sql(f"insert into {TABLE} ({kept}) select {kept} from {TABLE} where title like '{RUN} left at the stop %'")
     sql(f"insert into taggables (tag_id, taggable_type, taggable_id) select {doomed}, 'content_entry', id "
         f"from {TABLE} where title like '{RUN} left at the stop %'")
     call(ada, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
