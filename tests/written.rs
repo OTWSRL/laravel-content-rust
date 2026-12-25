@@ -85,6 +85,12 @@ impl Statements {
     }
 }
 
+/// Whether a save ran this update. What the history notes in the background, how many versions are kept, is no part of
+/// one.
+fn is_an_update(sql: &str) -> bool {
+    sql.to_lowercase().starts_with("update") && !sql.contains("revisions_kept")
+}
+
 /// How many statements read one body back: one on every server, none on SQLite.
 fn reads_back() -> usize {
     usize::from(driver() != "sqlite")
@@ -237,10 +243,7 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
         assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN);
         assert_eq!((now.title.as_str(), now.body.as_str()), ("Art's draft", KEPT));
         // The body the row held is written back before the transaction is ended.
-        let updates = ran
-            .iter()
-            .filter(|sql| sql.to_lowercase().starts_with("update"))
-            .count();
+        let updates = ran.iter().filter(|sql| is_an_update(sql)).count();
         assert_eq!(updates, 2, "{ran:?}");
         // An editor's body is read back like anyone's, and refused the same way.
         let answered = add(&app, &eves, "Eve adds", ACCENTED).await;
@@ -278,7 +281,7 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
 /// The connection that changes what it is sent and says nothing, on the server the tests run on.
 fn changing() -> Application {
     if driver() == "mariadb" {
-        in_utf8mb3()
+        reads_utf8mb3()
     } else {
         in_latin1()
     }
@@ -464,10 +467,7 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
             assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
             // The body the row held is written back before the transaction is ended: a table
             // whose engine undoes nothing would keep the new one otherwise.
-            let updates = ran
-                .iter()
-                .filter(|sql| sql.to_lowercase().starts_with("update"))
-                .count();
+            let updates = ran.iter().filter(|sql| is_an_update(sql)).count();
             assert_eq!(updates, 2, "{title}: {ran:?}");
         } else {
             answered.assert_server_error();
@@ -539,12 +539,7 @@ async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel:
         let ran = statements.take();
         let now = stored(own).await?.unwrap();
         assert_eq!((now.title.as_str(), now.body.as_str()), (title, whole), "{name}");
-        let updates: Vec<&String> = ran
-            .iter()
-            .filter(|sql| sql.to_lowercase().starts_with("update"))
-            // What a lowered setting notes in the background is no part of the save.
-            .filter(|sql| !sql.contains("revisions_kept"))
-            .collect();
+        let updates: Vec<&String> = ran.iter().filter(|sql| is_an_update(sql)).collect();
         assert_eq!(updates.len(), 1, "{name}: {ran:?}");
         assert!(
             updates[0].contains("title") && !updates[0].contains("body"),
