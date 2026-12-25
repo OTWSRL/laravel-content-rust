@@ -171,8 +171,9 @@ fn failed(error: &laravel::Error) {
 
 /// Deletes the versions of the entry `id` beyond `limit`, the oldest first in the end, and returns how many.
 ///
-/// They are looked up with nothing held and then deleted by their keys: a save of any other entry waits for none of
-/// it, on any database.
+/// They are looked up with nothing held and then deleted by their keys, [`AT_ONCE`] in a statement that is a change of
+/// its own. A save of another entry waits for none of it; MySQL alone reads a table of a hundred rows or so whole for
+/// that many keys, and there it waits for the one statement.
 async fn beyond(id: i64, limit: Limit) -> laravel::Result<u64> {
     let Some(most) = limit.most() else {
         return Ok(0);
