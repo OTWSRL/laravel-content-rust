@@ -57,6 +57,31 @@ async fn names_are_looked_for_by_an_index(app: Application) -> laravel::Result<(
         .filter(|sql| sql.contains("json") || sql.contains("->"))
         .collect();
     assert_eq!(by_name, Vec::<&&String>::new());
+    // The categories are read whole, as a tree. Everything else asks for what it names.
+    let own: Vec<&String> = ran
+        .iter()
+        .filter(|sql| sql.contains("from content_terms") && !sql.contains("parent_id"))
+        .collect();
+    let asks = [
+        "name_key in (",
+        "slug in (",
+        "tag_id in (",
+        "tags.id in (",
+        "default_of = ",
+    ];
+    let all: Vec<&&String> = own
+        .iter()
+        .filter(|sql| !asks.iter().any(|one| sql.contains(one)))
+        .collect();
+    assert_eq!(all, Vec::<&&String>::new());
+    assert_eq!(own.iter().filter(|sql| sql.contains("name_key in (")).count(), 1);
+    let database = db::default_connection()?;
+    assert!(
+        database
+            .schema()
+            .has_index("content_terms", ["kind", "name_key"])
+            .await?
+    );
     let last_place = read.iter().filter(|sql| sql.contains("max(")).count();
     assert_eq!(last_place, 1, "once for all of them: {read:#?}");
 
@@ -259,7 +284,16 @@ async fn a_command_files_what_has_no_category(app: Application) -> laravel::Resu
         plant(Kind::Post, &eve, &format!("Old {number}"), Status::Draft, moment(NOW)).await?;
     }
     plant(Kind::Page, &eve, "A page", Status::Publish, moment(NOW)).await?;
+    let ran = heard();
     let filed = app.command("content:file-posts").await;
+    let rounds = ran()
+        .iter()
+        .filter(|sql| sql.contains("not exists") && sql.contains("limit"))
+        .count();
+    assert_eq!(
+        rounds, 4,
+        "fifty, fifty, thirty, and none left: whoever saves one of them waits for no more"
+    );
     filed.assert_exit_code(0);
     filed.assert_error_output_contains("130 posts had no category");
     assert_eq!(unfiled().await?, 0);
