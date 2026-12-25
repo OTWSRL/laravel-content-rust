@@ -272,14 +272,16 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// writer is the caller's to ask next, of the same reading, and so is whether what let the body
 /// through unfiltered still holds ([`Entered::body_stands`]), for a change that stores one.
 ///
-/// An autosave holds the person's own row from here on, with whoever else does: it is deleted with them, and one
-/// that is written while they are being deleted would stay.
+/// An autosave holds the person's own row from here on, and holds it alone: it is deleted with them, and one that is
+/// written while they are being deleted would stay. Held with others, by the sixteen windows of one person at once, it
+/// would never be free: on PostgreSQL whoever has to hold it alone, to change the account or to delete it, is passed by
+/// everyone who holds it with others.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     let user = match key::<U>(entered.actor.id) {
         Some(key) => {
             let user = U::admin_users().filter(U::META.key.eq(key));
             let user = if door == Door::Autosave {
-                user.shared_lock()
+                user.lock_for_update()
             } else {
                 user
             };

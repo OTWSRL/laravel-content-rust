@@ -795,6 +795,29 @@ async fn words_that_were_changed_on_their_way_are_shown_to_nobody(app: Applicati
     assert_eq!(pressed.status().as_u16(), 500);
     assert_eq!(stored(id).await?.unwrap().title, "Third");
 
+    // The same of what somebody typed: each of the three texts, not the formatted one alone.
+    typed(&app, &eves, "posts", id, ["Typed", &long, "In short"])
+        .await
+        .assert_ok();
+    let shown = words(&app, &eves, "posts", id, "autosave").await.json();
+    assert_eq!(shown["values"]["body"], *long);
+    for (column, cut) in [("body", &long[..40]), ("title", "Typ"), ("excerpt", "In")] {
+        typed(&app, &eves, "posts", id, ["Typed", &long, "In short"])
+            .await
+            .assert_ok();
+        let damaged = db::Values::new().set(column, cut);
+        db::table("content_autosaves").update(damaged).await?;
+        let shown = words(&app, &eves, "posts", id, "autosave").await;
+        assert_eq!(shown.status().as_u16(), 500, "{column}");
+        let pressed = app
+            .post(format!("/admin/posts/{id}/revisions/autosave/restore"))
+            .json(json!({ "seen": seen, "mark": mark }))
+            .with_cookies_from(&eves)
+            .await;
+        assert_eq!(pressed.status().as_u16(), 500, "{column}");
+    }
+    assert_eq!(stored(id).await?.unwrap().title, "Third");
+
     Ok(())
 }
 
@@ -930,6 +953,25 @@ async fn an_autosave_is_said_until_its_person_saves(app: Application) -> laravel
         assert_eq!(autosaves().await?.len(), left);
     }
     assert_eq!(autosaves().await?, [(id, people.editor.id)]);
+
+    // One that arrives beside the save of its own window is written after it, and says what the entry says by then.
+    typed(&app, &eves, "posts", id, ["The same", "", ""]).await.assert_ok();
+    assert!(said(&eves).await.is_string());
+    save(
+        &app,
+        &eves,
+        "posts",
+        id,
+        &[("title", "The same"), ("status", "pending")],
+    )
+    .await
+    .assert_redirect();
+    db::table("content_autosaves")
+        .update(db::values! { saved_at: moment("2199-01-01T00:00:00Z") })
+        .await?;
+    assert_eq!(said(&eves).await, Value::Null, "it is nobody's news");
+    let there = offered(&app, &eves, "posts", id).await;
+    assert!(there.iter().all(|(which, _)| which != "autosave"), "{there:?}");
 
     // Restored, it is the entry, and there is none any more.
     typed(&app, &arts, "posts", id, ["Typed last", "<p>Last</p>", ""])

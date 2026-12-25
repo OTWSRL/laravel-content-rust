@@ -150,6 +150,14 @@ struct Beside {
     revisions: i64,
     mark: Option<String>,
     saved_at: Loose<Option<Timestamp>>,
+    written_mark: Loose<Option<i64>>,
+}
+
+/// Whether an autosave of `saved_at`, with words of this mark, is news to somebody who opens the entry with the words
+/// `now`: it is newer than those, and doesn't say the same. One can come to say the same after it was kept, when it
+/// arrives beside the save of its own window.
+fn is_news(now: &Written, saved_at: Option<Timestamp>, mark: Option<i64>) -> bool {
+    saved_at.is_some_and(|saved| Some(saved) > now.at) && mark != Some(now.mark)
 }
 
 /// What there is beside the entry `id` for its form: one statement.
@@ -166,20 +174,15 @@ pub(crate) async fn kept(kind: Kind, request: &Request, id: &str) -> laravel::Re
          ) counted) beside \
          left join content_autosaves on content_autosaves.id = {own}"
     ))
-    .select(["revisions", "mark", "saved_at"])
+    .select(["revisions", "mark", "saved_at", "written_mark"])
     .first()
     .await?;
     let Some(beside) = beside else {
         return Ok(KeptBeside::default());
     };
-    let newer = beside.mark.filter(|_| {
-        beside
-            .saved_at
-            .0
-            .is_some_and(|saved| Some(saved) > Written::of(&entry).at)
-    });
+    let news = beside.mark.is_some() && is_news(&Written::of(&entry), beside.saved_at.0, beside.written_mark.0);
 
-    Ok(KeptBeside::revisions(u64::try_from(beside.revisions)?).with_autosave(newer))
+    Ok(KeptBeside::revisions(u64::try_from(beside.revisions)?).with_autosave(beside.mark.filter(|_| news)))
 }
 
 /// An earlier version as the list of them is read: without its words.
@@ -197,6 +200,7 @@ struct Kept {
     entry_id: i64,
     user_id: i64,
     saved_at: Loose<Option<Timestamp>>,
+    written_mark: Loose<Option<i64>>,
     mark: String,
 }
 
@@ -247,10 +251,11 @@ pub(crate) async fn versions<U: AdminUser>(
     };
     let autosave: Option<Kept> = db::table(AUTOSAVES)
         .filter(own(entry.id, me))
-        .select(["entry_id", "user_id", "saved_at", "mark"])
+        .select(["entry_id", "user_id", "saved_at", "written_mark", "mark"])
         .first()
         .await?;
     let now = Written::of(&entry);
+    let autosave = autosave.filter(|kept| kept.written_mark.0 != Some(now.mark));
     let mut people: BTreeSet<i64> = earlier.iter().filter_map(|version| version.written_by.0).collect();
     people.extend(now.by);
     people.extend(autosave.as_ref().map(|kept| kept.user_id));
@@ -295,18 +300,31 @@ struct Typed {
     entry_id: i64,
     user_id: i64,
     saved_at: Loose<Option<Timestamp>>,
+    written_mark: Loose<Option<i64>>,
     mark: String,
     title: Loose<String>,
     body: Loose<String>,
     excerpt: Loose<String>,
 }
 
-fn values_of(title: Loose<String>, body: Loose<String>, excerpt: Loose<String>) -> Values {
-    Values::from([
-        (TITLE.to_owned(), title.0),
-        (BODY.to_owned(), body.0),
-        (EXCERPT.to_owned(), excerpt.0),
-    ])
+/// The words of a row of `table` as they were kept there under `mark`, or nobody is shown them and nobody restores
+/// them. A table whose columns somebody changed can hold less than was written into it, and a text that is cut inside a
+/// tag leaves it open.
+fn as_kept(
+    (table, mark): (&str, Option<i64>),
+    (Loose(title), Loose(body), Loose(excerpt)): (Loose<String>, Loose<String>, Loose<String>),
+) -> laravel::Result<Values> {
+    if mark != Some(mark_of(&title, &body, &excerpt)) {
+        return Err(laravel::Error::msg(format!(
+            "the words of a row of {table} are not the ones that were kept there"
+        )));
+    }
+
+    Ok(Values::from([
+        (TITLE.to_owned(), title),
+        (BODY.to_owned(), body),
+        (EXCERPT.to_owned(), excerpt),
+    ]))
 }
 
 /// One version of the entry `id` with its words: one statement.
@@ -323,15 +341,28 @@ pub(crate) async fn version(
         Which::Autosave => {
             let typed: Option<Typed> = db::table(AUTOSAVES)
                 .filter(own(entry.id, Actor::of(request)?.id))
-                .select(["entry_id", "user_id", "saved_at", "mark", "title", "body", "excerpt"])
+                .select([
+                    "entry_id",
+                    "user_id",
+                    "saved_at",
+                    "written_mark",
+                    "mark",
+                    "title",
+                    "body",
+                    "excerpt",
+                ])
                 .first()
                 .await?;
+            let Some(typed) = typed else {
+                return Ok(None);
+            };
+            let version = Version::autosave(typed.entry_id, typed.user_id, typed.mark);
+            let words = as_kept(
+                (AUTOSAVES, typed.written_mark.0),
+                (typed.title, typed.body, typed.excerpt),
+            )?;
 
-            return Ok(typed.map(|typed| {
-                let version = Version::autosave(typed.entry_id, typed.user_id, typed.mark);
-
-                dated(version, typed.saved_at.0).values(values_of(typed.title, typed.body, typed.excerpt))
-            }));
+            return Ok(Some(dated(version, typed.saved_at.0).values(words)));
         }
         Which::Revision(asked) => entry_id(asked),
     };
@@ -355,16 +386,13 @@ pub(crate) async fn version(
     let Some(found) = found else {
         return Ok(None);
     };
-    // These are the words the entry had, or nobody is shown them and nobody restores them. A table whose columns
-    // somebody changed can hold less than was copied into it, and a text that is cut inside a tag leaves it open.
-    if found.written_mark.0 != Some(mark_of(&found.title.0, &found.body.0, &found.excerpt.0)) {
-        return Err(laravel::Error::msg(format!(
-            "the words of the row {revision} of {REVISIONS} are not the ones that were kept there"
-        )));
-    }
     let version = dated(Version::revision(found.id, found.entry_id), found.written_at.0);
+    let words = as_kept(
+        (REVISIONS, found.written_mark.0),
+        (found.title, found.body, found.excerpt),
+    )?;
 
-    Ok(Some(version.values(values_of(found.title, found.body, found.excerpt))))
+    Ok(Some(version.values(words)))
 }
 
 /// Keeps what somebody typed into the form of the entry `id` beside it, for them, or what they typed into the form
@@ -386,7 +414,15 @@ pub(crate) async fn autosave<U: AdminUser>(
     let entered = actor::entered::<U>(request, Some(BODY)).await?;
     let (id, values) = (entry.id, values.clone());
     let kept = actor::to_the_end(async move {
-        form::or_not_now(actor::change(async |tx| Box::pin(keep::<U>(tx, kind, id, &entered, &values)).await).await)
+        // Made here, where nothing is held.
+        let (title, body, excerpt) = words_of(&values);
+        let written = mark_of(title, body, excerpt);
+        let kept = actor::change(async |tx| Box::pin(keep::<U>(tx, kind, id, &entered, &values, written)).await).await;
+        match kept {
+            // The entry was deleted in the same moment: the database keeps nothing beside one that isn't there.
+            Err(error) if db::is_foreign_key_violation(&error) => Ok(Ok(None)),
+            kept => form::or_not_now(kept),
+        }
     })
     .await?;
 
@@ -396,28 +432,29 @@ pub(crate) async fn autosave<U: AdminUser>(
 /// Keeps `values` beside the entry `id`, inside a transaction. `None` when the entry is gone, or has no form for this
 /// person any more.
 ///
-/// It holds the entry's row with whoever else keeps something beside it, and so waits for a save of it and for
-/// nobody's autosave: what the entry says is asked behind that. Then it holds the person's own row, until the
-/// autosave is there: a person who is being deleted takes with them what is there by then ([`goes_with`]), and
-/// nothing is added after it. The entry's row is written by nothing here.
+/// It holds the person's own row until the autosave is there: a person who is being deleted takes with them what is
+/// there by then ([`goes_with`]), and nothing is added after it. Of the entry it holds nothing, and no save waits for
+/// what somebody types: nothing here writes the entry, and an autosave that meets a change of the entry is the same as
+/// one that came a moment before it. What it keeps is judged again when it is read, and when it is restored.
 async fn keep<U: AdminUser>(
     tx: &mut Transaction<'_>,
     kind: Kind,
     id: i64,
     entered: &Entered,
     values: &Values,
+    written: i64,
 ) -> laravel::Result<Result<Option<Autosaved>, Invalid>> {
-    let entry: Option<Stored> = form::stored(kind, id).shared_lock().first().await?;
+    let actor = actor::now::<U>(entered, kind, Door::Autosave).await?;
+    let editing = actor.editing(kind).await?;
+    let entry: Option<Stored> = form::stored(kind, id).first().await?;
     let Some(entry) = entry else {
         return Ok(Ok(None));
     };
-    let actor = actor::now::<U>(entered, kind, Door::Autosave).await?;
-    let editing = actor.editing(kind).await?;
     let now = laravel::now().timestamp();
     if !form::open_to(&editing, &entry.standing(), now)? {
         return Ok(Ok(None));
     }
-    let (title, body, excerpt) = (value(values, TITLE), value(values, BODY), value(values, EXCERPT));
+    let (title, body, excerpt) = words_of(values);
     if !entered.body_stands(&actor, body, Some(&entry.body.0)).await? {
         return Ok(Err(Invalid::stale()));
     }
@@ -436,10 +473,11 @@ async fn keep<U: AdminUser>(
                 body: body,
                 excerpt: excerpt,
                 saved_at: now,
+                written_mark: written,
                 mark: mark.as_str(),
             },
             ["id"],
-            ["title", "body", "excerpt", "saved_at", "mark"],
+            ["title", "body", "excerpt", "saved_at", "written_mark", "mark"],
         )
         .await?;
     // Read back where it was written, as a save's is: see `Entered::body_is_as_written`. The error ends the
@@ -450,6 +488,11 @@ async fn keep<U: AdminUser>(
     }
 
     Ok(Ok(Some(Autosaved::beside(mark))))
+}
+
+/// The three texts of a form that have a history.
+fn words_of(values: &Values) -> (&str, &str, &str) {
+    (value(values, TITLE), value(values, BODY), value(values, EXCERPT))
 }
 
 /// Lets go of the autosave this person has of the entry `id`, when it is the one with this `mark`.

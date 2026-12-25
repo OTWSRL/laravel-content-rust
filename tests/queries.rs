@@ -989,6 +989,25 @@ async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Applicatio
         count("restoring a version", 14);
     }
 
+    // A page asks for no categories and for nothing it is filed under, and for its parents where the screen shows them.
+    let id = plant(Kind::Page, &people.editor, "A page", Status::Draft, at).await?.id;
+    queries.take();
+    app.post(format!("/admin/pages/{id}/autosave"))
+        .json(sent(["Typed", "<p>x</p>", ""]))
+        .header("accept", "application/json")
+        .with_cookies_from(&eves)
+        .await
+        .assert_ok();
+    let kept = queries.take().len();
+    visit(&app, &eves, &format!("/admin/pages/{id}/revisions"))
+        .await
+        .assert_ok();
+    assert_eq!(
+        (kept, queries.take().len()),
+        (8 + read_back, 8),
+        "a page's autosave, and its compare screen"
+    );
+
     // A draft made of what is typed: as an add of a post under no category, which is given the default one.
     queries.take();
     app.post("/admin/posts/autosave")

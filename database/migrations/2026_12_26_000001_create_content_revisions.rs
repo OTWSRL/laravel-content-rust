@@ -85,6 +85,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 table.medium_text("body");
                 table.text("excerpt");
                 table.timestamp("saved_at");
+                // As a revision's: words that were changed on their way here are not shown, and the ones the entry has
+                // are nobody's news.
+                table.big_integer("written_mark");
                 // Another at each autosave: a save lets go of the one its own window made, and of no newer one.
                 table.string("mark").length(20).charset("ascii");
             })
