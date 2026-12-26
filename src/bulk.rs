@@ -98,9 +98,9 @@ impl Held {
     }
 }
 
-/// Whether the entries are on MySQL or MariaDB, which hold every row a statement passes on its
+/// Whether the tables are on MySQL or MariaDB, which hold every row a statement passes on its
 /// way to the rows it wants, in the order of the index it goes by.
-fn holds_what_it_passes() -> bool {
+pub(crate) fn holds_what_it_passes() -> bool {
     matches!(driver(), Some(Driver::MySql | Driver::MariaDb))
 }
 

@@ -928,8 +928,10 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
   the mark doesn't fit, and the version has a dash and the date of the entry's last change: not a wrong name.
 - **`CONTENT_REVISIONS` are kept of each entry**, twenty-five unless you say otherwise. What is beyond that is deleted a
   moment after the save, in the background, the oldest first; until then the admin shows and counts no more than the
-  setting says. With `none` a save keeps nothing. With `all` nothing is ever deleted: mind that the text of an entry
-  may be 500,000 characters long, and somebody who may edit it can save it as often as they like.
+  setting says. Where something else holds one of them for longer than eight seconds they are left, the log says so, and
+  the next save of a text of that entry has them deleted. With `none` a save keeps nothing. With `all` nothing is ever
+  deleted: mind that the text of an entry may be 500,000 characters long, and somebody who may edit it can save it as
+  often as they like.
 - **A lowered setting** is what the screens go by at once. The rows it leaves over are deleted the next time somebody
   saves a changed text, by background work that goes through all entries and rests between them, or right away by
   `content:prune-revisions`, which says how many it deleted and can run while the site does.
@@ -1412,7 +1414,8 @@ holds nothing.
 - **The history of an entry holds what its save holds.** The version is written by the save itself, under the entry's
   row. What is beyond `CONTENT_REVISIONS` is deleted afterwards by one piece of work for each running copy, which looks
   the rows up with nothing held and deletes them by their keys, fifty at a time: no save waits for it
-  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`).
+  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`). It waits eight seconds for whoever
+  holds one of them, and is there for the other entries then (`a_version_that_something_holds_keeps_no_others`).
 - **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
   each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,
   two points down.) PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold

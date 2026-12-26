@@ -858,3 +858,81 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
 
     Ok(())
 }
+
+/// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
+/// kept. The work that deletes them has one connection and goes through every entry's: it gives up what is held, is
+/// there for the next save of another entry, and has what was held deleted after the next save of that one.
+#[laravel::test]
+async fn a_version_that_something_holds_keeps_no_others() -> laravel::Result<()> {
+    with_a_database("content_held_version", str::to_owned, async |app| {
+        holds_one_of(app, "content_revisions", 31).await
+    })
+    .await?;
+
+    with_a_database("content_held_state", str::to_owned, async |app| {
+        holds_one_of(app, "content_state", 25).await
+    })
+    .await
+}
+
+async fn holds_one_of(app: &Application, table: &'static str, left: usize) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(app, "Eve").await;
+    let versions = async |of: i64| {
+        let versions = db::table("content_revisions").filter(col("entry_id").eq(of));
+
+        versions.count().await
+    };
+    let mut posts = Vec::new();
+    for title in ["Held", "Other"] {
+        let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?.id;
+        let old = vec![values! { entry_id: post, title: "Old", body: "", excerpt: "", written_mark: 0 }; 30];
+        db::table("content_revisions").insert(old).await?;
+        posts.push(post);
+    }
+    let (let_go, waits) = oneshot::channel::<()>();
+    let holds = laravel::task::spawn(async move {
+        db::transaction(async move |_| {
+            // The oldest version of the first of the two.
+            let row = db::table(table).filter(col("id").eq(1));
+            let held = row.lock_for_update().pluck::<i64>("id").await?;
+            let _ = waits.await;
+            Ok(held)
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let saves = async |post: i64, time: u32| {
+        let begun = Instant::now();
+        let title = format!("Saved {time}");
+        save(app, &eves, "posts", post, &[("title", &title), ("status", "draft")])
+            .await
+            .assert_redirect();
+        assert!(begun.elapsed() < Duration::from_secs(3), "the save waited for it");
+    };
+    let goes_down = async |post: i64| -> laravel::Result<bool> {
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if versions(post).await? == 25 {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    };
+    saves(posts[0], 0).await;
+    let mut time = 1;
+    saves(posts[1], time).await;
+    while !goes_down(posts[1]).await? && time < 20 {
+        time += 1;
+        saves(posts[1], time).await;
+    }
+    let (of_held, of_other) = (versions(posts[0]).await?, versions(posts[1]).await?);
+    let _ = let_go.send(());
+    assert_eq!(holds.await??, [1]);
+    assert_eq!((of_held, of_other), (left as u64, 25), "{table}, after {time} saves");
+    saves(posts[0], 1).await;
+    assert!(goes_down(posts[0]).await?, "{table}");
+
+    Ok(())
+}
