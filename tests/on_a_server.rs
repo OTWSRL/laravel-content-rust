@@ -123,20 +123,47 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
 async fn changed_words_wait_for_a_deletion_beside_them_and_for_no_other() -> laravel::Result<()> {
     // Without a version of its own the place begins behind the versions of the older post that has some.
     with_a_database("content_long_deletion", str::to_owned, async |app| {
-        deletes_beside(app, false, &["Older", "Beside", "Newer"], &["First", "Next", "Last"]).await
+        let versions = ["Older", "Next"];
+        deletes_beside(
+            app,
+            &versions,
+            &["Older", "Beside", "Newer"],
+            &["First", "Next", "Last"],
+        )
+        .await
     })
     .await?;
 
     // With one, behind that.
     with_a_database("content_long_deletion_2", str::to_owned, async |app| {
-        deletes_beside(app, true, &["Newer"], &["First", "Older", "Beside", "Next", "Last"]).await
+        let versions = ["Older", "Goes", "Next"];
+        deletes_beside(
+            app,
+            &versions,
+            &["Newer"],
+            &["First", "Older", "Beside", "Next", "Last"],
+        )
+        .await
     })
-    .await
+    .await?;
+
+    // Where no post has any, as right after the update, it is the whole table, from the oldest post to the newest.
+    for (database, wait) in [
+        ("content_long_deletion_3", ["First", "Older", "Beside"]),
+        ("content_long_deletion_4", ["Newer", "Next", "Last"]),
+    ] {
+        with_a_database(database, str::to_owned, async |app| {
+            deletes_beside(app, &[], &wait, &[]).await
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
-/// Deletes one of seven posts in a transaction that goes on, and changes the words of the others beside it: those of
-/// `wait` do where the server locks places, and those of `go` nowhere.
-async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], go: &[&str]) -> laravel::Result<()> {
+/// Deletes one of seven posts, of which those of `versions` have one, in a transaction that goes on, and changes the
+/// words of the others beside it: those of `wait` do where the server locks places, and those of `go` nowhere.
+async fn deletes_beside(app: &Application, versions: &[&str], wait: &[&str], go: &[&str]) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let mut sessions = vec![enter(app, "Eve").await];
     for name in ["Edith", "Emil", "Erin"] {
@@ -146,7 +173,7 @@ async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], g
     let mut posts = BTreeMap::new();
     for title in ["First", "Older", "Beside", "Goes", "Newer", "Next", "Last"] {
         let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
-        if ["Older", "Next"].contains(&title) || (title == "Goes" && has_a_version) {
+        if versions.contains(&title) {
             db::table("content_revisions")
                 .insert(values! { entry_id: post.id, title: "Old", body: "", excerpt: "", written_mark: 0 })
                 .await?;

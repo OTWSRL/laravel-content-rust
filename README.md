@@ -828,16 +828,19 @@ have neither.
 - **On MySQL and MariaDB such a transaction can keep changes of other entries' words waiting,** until it is through. The
   database takes an entry's earlier versions along with it, and these two lock the place where they look for them. The next
   version of the entries beside it, in the order of their numbers, goes into that place: of the nearest older one that has
-  versions, of those without versions between that one and the deleted one, and of the newer ones up to the next that has
-  versions (all newer ones, where none has). Where the deleted one has versions itself, only the newer ones wait.
+  versions, of those without versions between that one and the deleted one (all older ones, where none of them has), and of
+  the newer ones up to the next that has versions (all newer ones, where none has). So on a site where no entry has versions
+  yet, right after the update, that is every other entry. Where the deleted one has versions itself, only the newer ones wait.
   - Whoever changes the title, the text or the excerpt of one of these meanwhile is told after eight seconds that it took too
     long and that nothing was changed. What they typed stays in the form, and can be sent again once the transaction is
     through.
   - The place of what somebody types and hasn't saved is locked in the same way, between the entries somebody has such
-    words of. The form says that it can't be kept, and tries again a minute later.
+    words of: for every entry, where nobody has any. The form says that it can't be kept, and tries again a minute later.
   - Adding an entry, and a save that leaves the three texts as they were, wait for none of this, nor do entries outside
     that place (`changed_words_wait_for_a_deletion_beside_them_and_for_no_other`).
-  - To avoid it, delete entries in a short transaction that does nothing else. A deletion in the admin has eight seconds at
+  - To avoid it, an application deletes entries in a short transaction of their own, and does what takes long before or
+    after it. That goes for a deletion through the model as for one by a query, which besides leaves the links to the
+    entry's tags (`content:mend-tags --forget`). A deletion in the admin has eight seconds at
     most. PostgreSQL locks no such place. On SQLite, which has one writer, every save waits for any transaction that writes.
 - **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
