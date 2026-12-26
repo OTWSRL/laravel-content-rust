@@ -179,6 +179,51 @@ async fn a_name_of_nothing_is_none(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Names that make one address have it with a number behind it. Past the last number a name has one that only it can have, so
+/// two people who type it in the same moment are held apart by the index as before.
+#[laravel::test(app = create)]
+async fn a_name_past_the_numbers_has_an_address_of_its_own(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let of_one_address: Vec<String> = ["e", "é", "è", "ê", "ë"]
+        .iter()
+        .flat_map(|a| ["e", "é", "è", "ê", "ë"].map(|b| format!("Z{a}{b}d")))
+        .collect();
+    for name in &of_one_address[..21] {
+        Tags::new("en")?.create(json!({ "en": name }), Some(TAG)).await?;
+    }
+    let slug_of = async |name: &str| {
+        let row = db::table("content_terms").filter(col("tag_id").eq(term(TAG, name).await?));
+        row.value::<String>("slug").await.map(|slug| slug.expect("its row"))
+    };
+    let is_its_own = |slug: &str| slug.len() == "zeed-".len() + 13 && slug.starts_with("zeed-");
+    let last = &of_one_address[21];
+    let add_it = async || {
+        add(&app, &eves, "tags", &[("name", last)]).await.assert_redirect();
+    };
+    add_it().await;
+    let had = slug_of(last).await?;
+    assert!(is_its_own(&had), "{had}");
+    // It is the name's and not the moment's.
+    db::table("tags")
+        .filter(col("id").eq(term(TAG, last).await?))
+        .delete()
+        .await?;
+    app.command("content:mend-tags --forget").await.assert_exit_code(0);
+    add_it().await;
+    assert_eq!(slug_of(last).await?, had);
+    // One that was given it and is called something else now is in nobody's way.
+    let renamed = json!({ "en": "Another" }).to_string();
+    let row = db::table("tags").filter(col("id").eq(term(TAG, last).await?));
+    row.update(values! { name: renamed }).await?;
+    app.command("content:mend-tags").await.assert_exit_code(0);
+    add_it().await;
+    let now = slug_of(last).await?;
+    assert!(now.starts_with("zeed-") && now != had, "{now}");
+
+    Ok(())
+}
+
 /// An import deletes a category without looking after foreign keys and begins the numbers anew. The next one the application
 /// makes has that number, and nothing else of the one that is gone. This package makes none with such a number: a backup
 /// that is being put back looks the same.

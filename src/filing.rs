@@ -567,18 +567,23 @@ pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<b
 }
 
 /// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a
-/// number behind it where another than `own` has it.
+/// number behind it where another than `own` has it. Past the last number it has a piece of the name's own key behind it:
+/// two changes that make the same name at once ask for the same slug still, so the index lets one of them make it.
 pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
     let base = term::slug_of(kind, name).await?.text;
     let candidates = slug::candidates(&base);
-    let there = slugs_taken(kind, candidates.to_vec(), own).await?;
+    let mut last = name_key(name);
+    last.truncate(slug::BEHIND);
+    let its_own = format!("{base}-{last}");
+    let asked = candidates.iter().cloned().chain([its_own.clone()]).collect();
+    let there = slugs_taken(kind, asked, own).await?;
     let taken = candidates.map(|candidate| there.contains(&candidate));
+    if there.contains(&its_own) {
+        // It was given to one that is called something else now.
+        last = crate::form::last_resort(laravel::now().timestamp());
+    }
 
-    Ok(slug::first_free(
-        &base,
-        &taken,
-        &crate::form::last_resort(laravel::now().timestamp()),
-    ))
+    Ok(slug::first_free(&base, &taken, &last))
 }
 
 /// The place behind the last one in Spatie's order, for the tags one change makes.

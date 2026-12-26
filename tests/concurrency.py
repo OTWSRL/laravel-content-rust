@@ -24,7 +24,9 @@ process, the run ends by telling it to stop while a change is on its way: it doe
 Every row it reads or changes is one it made in this run, found by the title or the id it gave it.
 """
 import concurrent.futures
+import hashlib
 import http.cookiejar
+import itertools
 import json
 import os
 import queue
@@ -1347,6 +1349,34 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     return added
 
 
+def a_name_past_the_numbers_typed_at_once(number):
+    """Eight posts added at the same moment with one new tag, whose address and every number behind it other names have
+    already. It is made once all the same, and is on all that are added."""
+    scenario = "a name past the numbers of its address typed on eight posts at once"
+    eves = login("editor@example.test")
+    accents = itertools.product("\u00e0\u00e1\u00e2\u00e3\u00e4", "\u00f2\u00f3\u00f4\u00f5\u00f6")
+    for first, second in itertools.islice(accents, 21):
+        call(eves, "POST", "/admin/tags", {"values[name]": f"{RUN} m{first}ng{second} {number}"})
+    name = f"{RUN} mango {number}"
+    base = as_slug(name)
+    has = sql(f"select slug from content_terms where slug in ('{base}', '{base}-2', '{base}-21')")
+    expect(scenario, "its address and the last number are others'", len(has), 3)
+    title = f"{RUN} past the numbers {number}"
+    answers = at_once(8, lambda which: call(eves, "POST", "/admin/posts", fields(f"{title} {which}", tags=name)))
+    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    # The most tries a change has are three, and each time one of the eight gets through.
+    expect(scenario, f"some of them are added ({added})", added >= 3, True)
+    key = hashlib.sha256(name.encode()).hexdigest()
+    made = [int(term) for term in sql(f"select tag_id from content_terms where kind = 'content_tag' and name_key = '{key}'")]
+    expect(scenario, "the tags made", len(made), 1)
+    posts = posts_named(f"{title} %")
+    expect(scenario, "the posts are the adds that were answered", len(posts), added)
+    default = default_categories()
+    for entry in posts:
+        expect(scenario, "what a post is filed under", filed(entry), (set(default), set(made)))
+    return added
+
+
 def categories_moved_under_each_other(number):
     """Categories moved under each other at the same moment, in the shapes the pages are: a pair, a ring of
     three, and two lines of five of which each top goes under the other's bottom. Every change of the tree
@@ -1869,6 +1899,7 @@ SCENARIOS = [
     a_change_the_database_ends_is_tried_again,
     a_change_that_waits_too_long_is_given_up_at_the_server_too,
     one_new_tag_typed_on_many_posts_at_once,
+    a_name_past_the_numbers_typed_at_once,
     categories_moved_under_each_other,
     categories_added_with_one_name_at_once,
     a_category_added_from_a_posts_form_eight_times_at_once,

@@ -19,8 +19,10 @@ use crate::entry::Entry;
 /// The longest slug, in characters. The column holds as many.
 pub(crate) const MAX: usize = 200;
 
-/// The room kept at the end of a slug for what makes it unique: a hyphen and a number.
-const ROOM: usize = 14;
+/// The room kept at the end of a slug for what makes it unique: a hyphen and a number, or something longer where the numbers
+/// are used up.
+const ROOM: usize = 1 + BEHIND;
+pub(crate) const BEHIND: usize = 13;
 
 /// How many slugs are tried for one that is free: `hello`, then `hello-2` … `hello-21`.
 pub(crate) const TRIED: usize = 21;
