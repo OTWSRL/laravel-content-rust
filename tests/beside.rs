@@ -524,8 +524,8 @@ async fn left(id: i64, kind: &str, slug: &str, default: Option<&str>) -> laravel
     Ok(())
 }
 
-/// A program that doesn't look after foreign keys deletes a tag and leaves its row here, and SQLite gives
-/// the key to the next one that is made.
+/// A program that doesn't look after foreign keys deletes a tag and leaves its row here. What it was called is free, as
+/// long as its number isn't given again.
 #[laravel::test(app = create)]
 async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application) -> laravel::Result<()> {
     if driver() != "sqlite" {
@@ -535,8 +535,7 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
     let eves = enter(&app, "Eve").await;
     without_foreign_keys().await?;
     left(50, CATEGORY, "uncategorized", Some(CATEGORY)).await?;
-    left(1, CATEGORY, "first", None).await?;
-    left(2, TAG, "rust", None).await?;
+    left(51, TAG, "rust", None).await?;
     add(
         &app,
         &eves,
@@ -552,8 +551,14 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
         (2, vec!["Rust".to_owned()])
     );
     assert!(carried(post).await?.contains(&default));
-    // And the next one is made under the key of one of them.
+    // The next one would be made under the number of one of them, which a backup may be about to bring back.
     left(3, CATEGORY, "gone", None).await?;
+    let sent = add(&app, &eves, "categories", &[("name", "News")]).await;
+    assert_eq!(errors(&app, &sent, "/admin/categories").await["_form"], LEFT_BEHIND);
+    assert_eq!(terms_called(CATEGORY, "News").await?, [0_i64; 0]);
+    app.command("content:mend-tags --forget --most")
+        .await
+        .assert_exit_code(0);
     add(&app, &eves, "categories", &[("name", "News")])
         .await
         .assert_redirect();
