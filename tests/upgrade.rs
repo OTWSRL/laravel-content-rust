@@ -7,7 +7,7 @@ mod common;
 mod featured_media;
 
 use common::*;
-use laravel::db;
+use laravel::db::{self, AssertSqlSafe};
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status, published};
 
@@ -31,6 +31,18 @@ async fn identity() -> laravel::Result<String> {
     rows.first().expect("the table is there").try_get("said")
 }
 
+/// Whether the entries have the column. A row says it: what the framework asks PostgreSQL about a table's columns, 11 has
+/// no answer for. Each look has words of its own (`asked`), since the server refuses a statement it was asked before the
+/// column came.
+async fn has_the_column(asked: u8) -> laravel::Result<bool> {
+    let database = db::connection(&driver())?;
+    let sql = format!("select * from content_entries limit {asked}");
+    let rows = database.query(AssertSqlSafe(sql)).select().await?;
+    let read: laravel::Result<Option<i64>> = rows.first().expect("an entry").try_get("featured_media");
+
+    Ok(read.is_ok())
+}
+
 #[laravel::test(app = create)]
 async fn the_entries_of_before_have_no_featured_image_and_none_is_written(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -49,22 +61,11 @@ async fn the_entries_of_before_have_no_featured_image_and_none_is_written(app: A
             .await
     })
     .await;
-    let connection = db::connection(&driver())?;
-    assert!(
-        !connection
-            .schema()
-            .has_column("content_entries", "featured_media")
-            .await?
-    );
+    assert!(!has_the_column(1).await?);
     let before = identity().await?;
 
     let _ = db::transaction(async |tx| featured_media::migrate(tx).await).await;
-    assert!(
-        connection
-            .schema()
-            .has_column("content_entries", "featured_media")
-            .await?
-    );
+    assert!(has_the_column(2).await?);
     // The table was not written anew: what the migration takes doesn't grow with the entries.
     assert_eq!(identity().await?, before);
 

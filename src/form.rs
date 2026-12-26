@@ -12,7 +12,9 @@ use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
-use otwdesign_admin::{AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, searched, seen, shown};
+use otwdesign_admin::{
+    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, look_in_turn, searched, seen, shown,
+};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
@@ -312,6 +314,23 @@ async fn parents_on_offer(
     Ok(Arc::new(pages))
 }
 
+/// The pages that a form's picker offers for this request: those whose titles hold what was typed in its search, which no index
+/// answers and which is read in its turn, or the first ones.
+async fn parents_offered(
+    kind: Kind,
+    sight: Sight,
+    moved: Option<i64>,
+    under: Option<i64>,
+    request: &Request,
+) -> laravel::Result<Arc<Vec<Choice>>> {
+    let typed = searched(request, PARENT);
+    if typed.is_some() {
+        return look_in_turn(request, parents_on_offer(kind, sight, moved, under, typed)).await;
+    }
+
+    parents_on_offer(kind, sight, moved, under, None).await
+}
+
 /// The parent picker's choices: the parent the page has now (`under`) first, then the pages
 /// on offer, by title.
 ///
@@ -373,9 +392,7 @@ async fn shown_parent(kind: Kind, request: &Request, sight: Sight, entry: &Store
         return Ok(None);
     };
     let is_there = if asks_for_a_form(request) {
-        let typed = searched(request, PARENT);
-
-        parents_on_offer(kind, sight, Some(entry.id), Some(under), typed)
+        parents_offered(kind, sight, Some(entry.id), Some(under), request)
             .await?
             .iter()
             .any(|page| page.id == under)
@@ -959,7 +976,7 @@ pub(crate) async fn fields<U: AdminUser>(
     let parents = if kind == Kind::Page && asks_for_a_form(request) {
         let moved = entry.as_ref().map(|entry| entry.id);
         let under = entry.as_ref().and_then(|entry| entry.parent_id.0);
-        let pages = parents_on_offer(kind, editing.sight(), moved, under, searched(request, PARENT)).await?;
+        let pages = parents_offered(kind, editing.sight(), moved, under, request).await?;
 
         parent_options(&pages, &editing, laravel::now().timestamp(), moved, under)
     } else {
@@ -1422,22 +1439,29 @@ pub(crate) async fn create<U: AdminUser>(
     let values = values.clone();
 
     actor::to_the_end(async move {
-        let added = slug_taken(actor::change(async |tx| Box::pin(add::<U>(tx, kind, &entered, &values)).await).await)?;
-        // Said once the entry is kept, and by the task that added it.
-        if let Ok((entry, filed)) = &added {
-            filed.told(entry.author_id);
-            let [put, _] = filed.keys();
-            tracing::info!(
-                actor = %entry.author_id,
-                entry = %entry.id,
-                kind = kind.name(),
-                status = entry.status.name(),
-                put,
-                "Content: an entry was added"
-            );
-        }
+        let added = actor::change(Some(&entered), async |tx| {
+            Box::pin(add::<U>(tx, kind, &entered, &values)).await
+        })
+        .await;
+        // Said once the entry is kept, or may be, and by the task that added it.
+        let added = added.and_then(|made| {
+            made.said(|added, kept| {
+                let Ok((entry, filed)) = added else { return };
+                filed.told(entry.author_id, kept);
+                let [put, _] = filed.keys();
+                tracing::info!(
+                    actor = %entry.author_id,
+                    entry = %entry.id,
+                    kind = kind.name(),
+                    status = entry.status.name(),
+                    put,
+                    kept,
+                    "Content: an entry was added"
+                );
+            })
+        });
 
-        Ok(added.map(|(entry, _)| entry.id.to_string()))
+        Ok(slug_taken(added)?.map(|(entry, _)| entry.id.to_string()))
     })
     .await
 }
@@ -1494,6 +1518,33 @@ enum Saved {
     /// what this try knew and what it then held. Nothing was written. It carries the parent the
     /// page's row names now, for the next try to go by.
     Meanwhile(Option<i64>),
+}
+
+impl Saved {
+    /// Said once the change is kept, or may be, and by the task that made it.
+    fn told(&self, kind: Kind, kept: Option<&str>) {
+        let Self::Done {
+            actor,
+            entry,
+            status,
+            filed,
+        } = self
+        else {
+            return;
+        };
+        filed.told(*actor, kept);
+        let [put, taken] = filed.keys();
+        tracing::info!(
+            actor = %actor,
+            entry = %entry,
+            kind = kind.name(),
+            status = status.name(),
+            put,
+            taken,
+            kept,
+            "Content: an entry was changed"
+        );
+    }
 }
 
 /// Saves an entry, inside a transaction.
@@ -1771,7 +1822,7 @@ pub(crate) async fn update<U: AdminUser>(
                 }
                 _ => None,
             };
-            let saved = actor::change(async |tx| {
+            let saved = actor::change(Some(&entered), async |tx| {
                 Ok(
                     match Box::pin(save::<U>(tx, kind, id, &request, named, looked.as_ref())).await? {
                         Saved::Refused(invalid) => Err(invalid),
@@ -1779,7 +1830,8 @@ pub(crate) async fn update<U: AdminUser>(
                     },
                 )
             })
-            .await;
+            .await
+            .and_then(|made| made.said(|saved, kept| saved.iter().for_each(|saved| saved.told(kind, kept))));
             // A save that found the page, or the line above its new parent, moved between what
             // it knew and what it held wrote nothing and has let go of everything. It is run
             // again from its start, in a transaction of its own, by what the rows said; after
@@ -1790,29 +1842,8 @@ pub(crate) async fn update<U: AdminUser>(
                 saved => break saved,
             }
         };
-        let saved = slug_taken(saved)?;
-        // Said once the change is kept, and by the task that made it.
-        if let Ok(Saved::Done {
-            actor,
-            entry,
-            status,
-            filed,
-        }) = &saved
-        {
-            filed.told(*actor);
-            let [put, taken] = filed.keys();
-            tracing::info!(
-                actor = %actor,
-                entry = %entry,
-                kind = kind.name(),
-                status = status.name(),
-                put,
-                taken,
-                "Content: an entry was changed"
-            );
-        }
 
-        Ok(saved)
+        slug_taken(saved)
     })
     .await?;
 

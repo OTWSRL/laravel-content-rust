@@ -9,9 +9,13 @@ mod terms;
 
 use std::sync::{Arc, Mutex};
 
+use common::server::with_any_database;
 use common::*;
-use laravel::db::{self, AssertSqlSafe, Transaction};
+use laravel::db::schema::Blueprint;
+use laravel::db::{self, AssertSqlSafe, Transaction, col, values};
 use laravel::testing::prelude::*;
+// The migration calls it by this crate's name, as it does in the package.
+use otwdesign_admin::begin_again;
 use serde_json::json;
 use spatie_tags::Tags;
 
@@ -101,15 +105,17 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .await
     .expect_err("the application's own table is in the way")
     .to_string();
-    assert_eq!(
-        refused,
-        "categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
-         database has a table of one of those names that is not that package's, or only one of the two. Rename the \
-         table that is in the way and run `migrate` again: it then makes both. (Another name for `taggables` can be \
-         set with TAGS_TABLE. `tags` has no other name.)"
+    assert!(
+        refused.starts_with(
+            "Categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
+             database has a table of one of those names that is not that package's, or only one of the two. (Where the \
+             application uses that package with another name for `taggables`, set TAGS_TABLE to it. `tags` has no other \
+             name.) This migration makes tables that are there already (tags)"
+        ),
+        "{refused}"
     );
     assert!(!has("taggables").await? && !has("content_terms").await?);
-    // Followed as it says, it makes them.
+    // With a name of its own it is in nobody's way.
     migrated(async |tx| {
         tx.schema()
             .create("own_tags", |table| {
@@ -128,6 +134,62 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     })
     .await;
     assert!(refused.is_err());
+    // What a run of `migrate` that was cut short leaves on MySQL and MariaDB, which keep each table as it is made. One
+    // of this package's own can't be told from the application's: it is left, and it is said what to do, which does.
+    let refused = migrated(async |tx| {
+        spatie_tags::migrate(tx).await?;
+        tx.query("create table content_terms (tag_id bigint primary key)")
+            .statement()
+            .await
+            .map(drop)
+    })
+    .await
+    .expect_err("one of the package's own")
+    .to_string();
+    assert!(
+        refused.starts_with("This migration makes tables that are there already (content_terms)"),
+        "{refused}"
+    );
+    let says_what = refused.contains("run `DROP TABLE content_terms;` in the database, and then `migrate` again");
+    assert_eq!(
+        says_what,
+        ["mysql", "mariadb"].contains(&driver().as_str()),
+        "{refused}"
+    );
+    the_table_of_the_state_is_nobody_elses().await?;
+    what_spatie_didnt_come_to_is_made().await?;
+    // Between Spatie's two it can't be told from an application's own, and it is said what to do.
+    let refused = migrated(async |tx| {
+        spatie_tags::migrate(tx).await?;
+        tx.schema().drop("taggables").await
+    })
+    .await
+    .expect_err("one of the two")
+    .to_string();
+    assert_eq!(
+        refused.contains("run `DROP TABLE tags;` in the database, and then `migrate` again"),
+        ["mysql", "mariadb"].contains(&driver().as_str()),
+        "{refused}"
+    );
+    // One with rows was made by something else, and is left.
+    let refused = migrated(async |tx| {
+        tx.query("create table content_terms (tag_id bigint primary key)")
+            .statement()
+            .await?;
+        tx.query("insert into content_terms (tag_id) values (7)")
+            .insert()
+            .await
+            .map(drop)
+    })
+    .await
+    .expect_err("somebody's rows")
+    .to_string();
+    assert!(
+        refused.contains("If the application has a table of that name for itself, it needs another one"),
+        "{refused}"
+    );
+    migrated(async |_| Ok(())).await?;
+
     // Both names taken by tables that are not Spatie's.
     let refused = migrated(async |tx| {
         tx.schema()
@@ -148,6 +210,112 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     })
     .await;
     assert!(refused.is_err());
+
+    Ok(())
+}
+
+/// A table that has the name of the one with one row is another's, whatever is in it, and nothing is made beside it. Where a
+/// run could be cut short it may be what that left, with the one before it, and it is said what to do then.
+async fn the_table_of_the_state_is_nobody_elses() -> laravel::Result<()> {
+    for has_a_row in [false, true] {
+        let refused = migrated(async |tx| {
+            for table in ["content_terms", "content_state"] {
+                tx.query(AssertSqlSafe(format!(
+                    "create table {table} (id bigint primary key, unfiled_at varchar(20))"
+                )))
+                .statement()
+                .await?;
+            }
+            if has_a_row {
+                tx.query("insert into content_state (id, unfiled_at) values (1, 'theirs')")
+                    .insert()
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+        .expect_err("a table of that name")
+        .to_string();
+        assert!(refused.contains("(content_terms, content_state)"), "{refused}");
+        let may_drop = refused.contains("`DROP TABLE content_state; DROP TABLE content_terms;`");
+        let is_kept = ["mysql", "mariadb"].contains(&driver().as_str());
+        assert_eq!(may_drop, is_kept && !has_a_row, "{refused}");
+    }
+    migrated(async |_| Ok(())).await?;
+    let row = db::table("content_state").filter(col("unfiled_at").is_null());
+    assert_eq!(row.count().await?, 1);
+
+    Ok(())
+}
+
+/// Spatie's package makes its second table and then two indexes. A run that was cut short in between leaves the table
+/// without them, and so does one that was made by hand.
+async fn what_spatie_didnt_come_to_is_made() -> laravel::Result<()> {
+    let bare = async |tx: &mut Transaction<'_>| {
+        let key = match driver().as_str() {
+            "sqlite" => "id integer primary key autoincrement",
+            "postgres" => "id bigserial primary key",
+            _ => "id bigint unsigned primary key auto_increment",
+        };
+        let json = if driver() == "postgres" { "jsonb" } else { "json" };
+        let number = if ["mysql", "mariadb"].contains(&driver().as_str()) {
+            "bigint unsigned"
+        } else {
+            "bigint"
+        };
+        for sql in [
+            format!("create table tags ({key}, name {json}, slug {json}, type varchar(100), order_column integer)"),
+            format!("create table taggables (tag_id {number}, taggable_type varchar(100), taggable_id {number})"),
+        ] {
+            tx.query(AssertSqlSafe(sql)).statement().await?;
+        }
+        Ok::<_, laravel::Error>(())
+    };
+    let indexes = async || -> laravel::Result<Vec<(Vec<String>, bool)>> {
+        let indexes = db::connection(&driver())?.schema().indexes("taggables").await?;
+        let mut indexes: Vec<_> = indexes.into_iter().map(|index| (index.columns, index.unique)).collect();
+        indexes.sort();
+        Ok(indexes)
+    };
+    let both = || {
+        let named = |columns: &[&str]| columns.iter().map(|column| (*column).to_owned()).collect::<Vec<_>>();
+        vec![
+            (named(&["tag_id", "taggable_id", "taggable_type"]), true),
+            (named(&["taggable_type", "taggable_id"]), false),
+        ]
+    };
+    migrated(async |tx| bare(tx).await).await?;
+    assert_eq!(indexes().await?, both());
+    // As Spatie's package makes them, nothing is added, and neither to the application's own in another order.
+    migrated(async |tx| spatie_tags::migrate(tx).await).await?;
+    assert_eq!(indexes().await?, both());
+    migrated(async |tx| {
+        bare(tx).await?;
+        for sql in [
+            "create unique index theirs on taggables (taggable_id, taggable_type, tag_id)",
+            "create index also_theirs on taggables (taggable_type, taggable_id, tag_id)",
+        ] {
+            tx.query(sql).statement().await?;
+        }
+        Ok(())
+    })
+    .await?;
+    assert_eq!(indexes().await?.len(), 2);
+    // A tag that is on one record twice can't be told from a mistake: it is said, and nothing is deleted.
+    let refused = migrated(async |tx| {
+        bare(tx).await?;
+        tx.query("insert into taggables (tag_id, taggable_type, taggable_id) values (1, 'photo', 1), (1, 'photo', 1)")
+            .insert()
+            .await
+            .map(drop)
+    })
+    .await
+    .expect_err("the unique index can't be made")
+    .to_string();
+    assert!(
+        refused.contains("Delete the rows that are there twice and run `migrate` again"),
+        "{refused}"
+    );
 
     Ok(())
 }
@@ -176,4 +344,76 @@ async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<(
     made?;
 
     Ok(())
+}
+
+/// Tables of the application's own that have the names of the ones that are made, some with the very indexes the new
+/// ones get: whoever does what `migrate` says, as it is printed, has both, and every row of theirs.
+#[laravel::test]
+async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Result<()> {
+    type Makes = fn(&mut Blueprint);
+    let tags: Makes = |table| {
+        table.id();
+        table.string("ours").unique();
+    };
+    let taggables: Makes = |table| {
+        table.id();
+        table.string("ours");
+        table.morphs("taggable");
+    };
+    let cases: [&[(&str, Makes)]; 5] = [
+        &[("tags", tags)],
+        &[("taggables", taggables)],
+        &[("tags", tags), ("taggables", taggables)],
+        &[("content_state", tags)],
+        &[("content_terms", tags)],
+    ];
+    with_any_database("content_own_tables", async |app| {
+        let database = db::default_connection()?;
+        for own in cases {
+            let apart = own.iter().map(|(table, _)| format!("{table}_own"));
+            let made = ["content_state", "content_terms", "taggables", "tags"].map(str::to_owned);
+            for table in made.into_iter().chain(apart) {
+                database.schema().drop_if_exists(table).await?;
+            }
+            let noted = db::table("migrations").filter(col("migration").eq("2026_12_25_000000_create_content_terms"));
+            noted.delete().await?;
+            for (table, make) in own {
+                database.schema().create(*table, make).await?;
+                let row = db::table(*table);
+                if *table == "taggables" {
+                    row.insert(values! { ours: "ours", taggable_type: "photo", taggable_id: 1 })
+                        .await?;
+                } else {
+                    row.insert(values! { ours: "ours" }).await?;
+                }
+            }
+            for (table, _) in own {
+                let ran = app.command("migrate --force").await;
+                ran.assert_exit_code(1);
+                let says = ran.error_output();
+                assert!(says.contains(table), "{says}");
+                let told = says
+                    .split("for itself")
+                    .nth(1)
+                    .expect(says)
+                    .split('`')
+                    .skip(1)
+                    .step_by(2);
+                let told: Vec<&str> = told.filter(|told| *told != "migrate").collect();
+                for statement in told.concat().split_inclusive(';') {
+                    let statement = AssertSqlSafe(statement.trim().to_owned());
+                    database.query(statement).unprepared().await?;
+                }
+            }
+            let ran = app.command("migrate --force").await;
+            assert_eq!(ran.exit_code(), 0, "{}", ran.error_output());
+            for (table, _) in own {
+                let ours = db::table(format!("{table}_own")).filter(col("ours").eq("ours"));
+                assert_eq!(ours.count().await?, 1, "{table}");
+            }
+        }
+
+        Ok(())
+    })
+    .await
 }

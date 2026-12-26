@@ -364,6 +364,36 @@ struct Done {
     children: Vec<Moved>,
 }
 
+impl Done {
+    /// Said once the change is kept, or may be, and by the task that made it.
+    fn told(&self, kind: Kind, act: Act, kept: Option<&str>) {
+        for entry in &self.changed {
+            tracing::info!(
+                actor = %self.actor,
+                entry = %entry,
+                kind = kind.name(),
+                action = ?act,
+                kept,
+                "Content: an entry was moved to the Trash, restored or deleted"
+            );
+        }
+        // Where deleted pages had child pages, a line for each page that took some: which
+        // deleted pages they were under, where they went and how many they were. The children
+        // are counted and not named: there is no bound on how many a page has.
+        for moved in &self.children {
+            tracing::info!(
+                actor = %self.actor,
+                kind = kind.name(),
+                from = %named(&moved.from),
+                parent = %moved.to.map_or_else(|| "none".to_owned(), |parent| parent.to_string()),
+                children = %moved.pages,
+                kept,
+                "Content: the child pages of deleted pages were given those pages' parent"
+            );
+        }
+    }
+}
+
 /// A deleted page that has a child page.
 #[derive(db::FromRow)]
 struct Under {
@@ -591,36 +621,16 @@ pub(crate) async fn run<U: AdminUser>(
         if theirs.is_empty() {
             return Ok(Ok(Done::default()));
         }
-        let done = match actor::change(async |_| Box::pin(run_held::<U>(kind, act, &entered, &theirs)).await).await {
-            Ok(done) => done,
-            // Undone whole, and to be sent again.
-            Err(error) => return actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
-        };
-        // Said once the change is kept, and by the task that made it.
-        for entry in &done.changed {
-            tracing::info!(
-                actor = %done.actor,
-                entry = %entry,
-                kind = kind.name(),
-                action = ?act,
-                "Content: an entry was moved to the Trash, restored or deleted"
-            );
-        }
-        // Where deleted pages had child pages, a line for each page that took some: which
-        // deleted pages they were under, where they went and how many they were. The children
-        // are counted and not named: there is no bound on how many a page has.
-        for moved in &done.children {
-            tracing::info!(
-                actor = %done.actor,
-                kind = kind.name(),
-                from = %named(&moved.from),
-                parent = %moved.to.map_or_else(|| "none".to_owned(), |parent| parent.to_string()),
-                children = %moved.pages,
-                "Content: the child pages of deleted pages were given those pages' parent"
-            );
-        }
+        let done = actor::change(Some(&entered), async |_| {
+            Box::pin(run_held::<U>(kind, act, &entered, &theirs)).await
+        })
+        .await;
 
-        Ok(Ok(done))
+        match done.and_then(|made| made.said(|done, kept| done.told(kind, act, kept))) {
+            Ok(done) => Ok(Ok(done)),
+            // Undone whole, and to be sent again; or nobody knows, and is to be looked at first.
+            Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
+        }
     })
     .await?;
 

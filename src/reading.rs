@@ -3,18 +3,18 @@
 //!
 //! A category or a tag is found by the slug this package keeps, which is unique among its kind and
 //! stays when the name changes: that is its address. One that a query wrote into Spatie's table, past
-//! that package, has none until it is saved on its screen, and is in none of these answers.
+//! that package, has none until somebody opens the screen it is on, and is in none of these answers.
 //!
 //! What nobody has approved is not in them either: whoever may write a post can name a tag, so a tag is
 //! read here once a published post has it.
 
 use std::collections::{BTreeMap, HashSet};
 
-use laravel::db::{self, Builder, Condition, Json, col};
+use laravel::db::{self, Builder, Condition, Driver, Json, col};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::entry::{Entry, Kind, Loose, Published, TABLE, of_kind, public_at};
+use crate::entry::{Entry, Kind, Loose, Published, TABLE, driver, of_kind, public_at};
 use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
 use crate::{slug, suggest};
@@ -306,18 +306,35 @@ impl Published {
         // can have left, ends there too.
         let last = MAX_DEPTH as i64;
         let category = TermKind::Category.name();
-        let branch = db::table(db::raw!(
-            "(with recursive branch (tag_id, step) as (\
-                 select tag_id, 1 from content_terms where kind = {category} and slug = {slug} \
-                 union all \
-                 select below.tag_id, branch.step + 1 \
-                 from content_terms below join branch on below.parent_id = branch.tag_id \
-                 where branch.step < {last}\
-             ) select tag_id from branch) branch"
-        ))
-        .select(["branch.tag_id"]);
+        // A tag that a query gave another type is no category any more, whatever this package's row still says. A type
+        // in other capitals is another one, and MySQL and MariaDB have to be told so (`term::is_a`).
+        let branch = if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
+            db::raw!(
+                "(with recursive branch (tag_id, step) as (\
+                     select top.tag_id, 1 from content_terms top join tags on tags.id = top.tag_id \
+                     where top.kind = {category} and top.slug = {slug} and cast(tags.type as binary) = {category} \
+                     union all \
+                     select below.tag_id, branch.step + 1 \
+                     from content_terms below join branch on below.parent_id = branch.tag_id \
+                     join tags on tags.id = below.tag_id \
+                     where branch.step < {last} and cast(tags.type as binary) = {category}\
+                 ) select tag_id from branch) branch"
+            )
+        } else {
+            db::raw!(
+                "(with recursive branch (tag_id, step) as (\
+                     select top.tag_id, 1 from content_terms top join tags on tags.id = top.tag_id \
+                     where top.kind = {category} and top.slug = {slug} and tags.type = {category} \
+                     union all \
+                     select below.tag_id, branch.step + 1 \
+                     from content_terms below join branch on below.parent_id = branch.tag_id \
+                     join tags on tags.id = below.tag_id \
+                     where branch.step < {last} and tags.type = {category}\
+                 ) select tag_id from branch) branch"
+            )
+        };
 
-        self.under(branch)
+        self.under(db::table(branch).select(["branch.tag_id"]))
     }
 
     /// Only the entries with the tag whose slug is `slug`. A slug that no tag has gives none.
@@ -326,8 +343,10 @@ impl Published {
         if !slug::is_plain(slug) {
             return self.with_none();
         }
+        let (kind, its_row) = (TermKind::Tag, col("tags.id").eq(col("content_terms.tag_id")));
         let tag = db::table(TERMS)
-            .filter(col("content_terms.kind").eq(TermKind::Tag.name()) & col("content_terms.slug").eq(slug))
+            .join(TAGS, its_row)
+            .filter(col("content_terms.kind").eq(kind.name()) & col("content_terms.slug").eq(slug) & term::is_a(kind))
             .select(["content_terms.tag_id"]);
 
         self.under(tag)
@@ -336,10 +355,17 @@ impl Published {
     /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
     fn under(self, terms: Builder) -> Self {
         let pivot = term::pivot();
-        let carriers = pivot
-            .of_entries()
-            .filter(col(pivot.tag()).is_in(terms))
-            .select([pivot.entry()]);
+        let links = if driver() == Some(Driver::Sqlite) {
+            // Without statistics it would begin with the index that names the type, and read what every entry carries.
+            pivot.of_anything().filter(pivot.is_an_entrys_link())
+        } else {
+            pivot.of_entries()
+        };
+        let carriers = links.filter(col(pivot.tag()).is_in(terms)).select([pivot.entry()]);
+        if driver() == Some(Driver::Sqlite) {
+            // With statistics it would read all of them and put them in order, for the ten that are the newest.
+            return self.filter(db::expr(db::raw!("+\"content_entries\".\"id\"")).is_in(carriers));
+        }
 
         self.filter(Entry::id.is_in(carriers))
     }

@@ -1,6 +1,6 @@
 # Everything here is what ./test-all.sh runs on a developer's machine: format, lint, the Rust
 # tests on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at once on the
-# three servers. The script starts no server: the step before it starts the three of
+# three servers. The script starts no server: the step before it starts those of
 # tests/databases.yml with Docker, which the runner has.
 #
 # This repository is private, so the jobs don't run on GitHub unless switched on:
@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: laravel-content-rust
-      # The script asks for the three databases running and healthy, and starts none itself.
+      # The script asks for the databases running and healthy, and starts none itself.
       - run: docker compose -p content-tests -f tests/databases.yml up -d --wait
         working-directory: laravel-content-rust
       - run: ./test-all.sh

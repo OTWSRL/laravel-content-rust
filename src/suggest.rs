@@ -7,7 +7,7 @@
 
 use laravel::db::{self, Builder, col};
 use laravel::prelude::{Json, Request};
-use otwdesign_admin::{authorize, searched};
+use otwdesign_admin::{authorize, look_in_turn, searched};
 use serde_json::Value;
 
 use crate::entry::{Kind, Loose, TABLE, of_kind, public_at};
@@ -38,8 +38,8 @@ pub(crate) async fn names(request: Request) -> laravel::Result<Json<Vec<(String,
     authorize(&request, Kind::Post.capabilities().edit).await?;
     let named: Vec<Named> = match searched(&request, TAG_NAMES) {
         Some(typed) if typed.chars().count() < LEAST => Vec::new(),
-        Some(typed) => holding(&typed).get().await?,
-        None => most_used().get().await?,
+        Some(typed) => look_in_turn(&request, holding(&typed).get()).await?,
+        None => look_in_turn(&request, most_used().get()).await?,
     };
     let locale = term::locale();
 
@@ -66,19 +66,26 @@ fn holding(typed: &str) -> Builder {
 }
 
 /// The keys of the `most` tags that the most published posts have, as `tag_id`, and how many, as `posts`.
+///
+/// Every link of an entry's is counted first, and only then is asked which of them are of tags: asked both at once,
+/// SQLite looked for each post's links among those of every tag there is, posts times tags.
 pub(crate) fn used(most: u64) -> Builder {
     let pivot = term::pivot();
-
-    pivot
+    let counted = pivot
         .of_entries()
         .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(col(pivot.tag()).is_in(db::table(TAGS).filter(term::is_a(TermKind::Tag)).select(["id"])))
         .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
         .group_by([pivot.tag()])
-        .order_by(col("*").count().desc())
-        .order_by(col(pivot.tag()).asc())
-        .limit(most)
-        .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")))
+        .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")));
+
+    db::table(db::sub(counted, "counted"))
+        .join(TAGS, col("tags.id").eq(col("counted.tag_id")))
+        .filter(term::is_a(TermKind::Tag))
+        .order_by(col("counted.posts").desc())
+        .order_by(col("counted.tag_id").asc())
+        // The databases count to that, and PostgreSQL and SQLite refuse a number above it.
+        .limit(most.min(i64::MAX.unsigned_abs()))
+        .select(["counted.tag_id", "counted.posts"])
 }
 
 /// The tags most published posts have, the most used first.

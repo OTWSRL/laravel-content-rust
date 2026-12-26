@@ -20,8 +20,10 @@ use spatie_permission::{HasRoles, PermissionRegistrar};
 
 pub mod log;
 pub mod pictures;
+pub mod proxy;
+pub mod server;
 
-laravel::db::migrations!(fn migrations = "tests/migrations");
+laravel::db::migrations!(pub fn migrations = "tests/migrations");
 
 pub const PASSWORD: &str = "correct-horse-battery";
 
@@ -527,6 +529,21 @@ pub async fn terms_called(kind: &str, name: &str) -> laravel::Result<Vec<i64>> {
         .collect())
 }
 
+/// The names of the tags the entry `id` carries, in their order.
+pub async fn names_on(id: i64) -> laravel::Result<Vec<String>> {
+    let mut names: Vec<String> = spatie_tags::Taggable::<spatie_tags::Tag>::for_model("content_entry", id)
+        .tags()
+        .get()
+        .await?
+        .into_iter()
+        .filter(|tag| tag.r#type.as_deref() == Some("content_tag"))
+        .filter_map(|tag| Some(tag.name.0["en"].as_str()?.to_owned()))
+        .collect();
+    names.sort();
+
+    Ok(names)
+}
+
 /// The keys of what the entry `id` carries in Spatie's table, in the order of the keys.
 pub async fn carried(id: i64) -> laravel::Result<Vec<i64>> {
     let mut tags: Vec<i64> = spatie_tags::Taggable::<spatie_tags::Tag>::for_model("content_entry", id)
@@ -559,4 +576,84 @@ pub async fn add_category(
         .await?;
 
     Ok(newest.expect("a category is there"))
+}
+
+/// What is said where the number a new category or tag would get is that of one that is gone, whose row is there still.
+pub const LEFT_BEHIND: &str = "What is left of a category or a tag that is gone is in the way of a new one, and nothing was \
+     changed. If a backup is being put back, wait until that is through. Otherwise whoever runs the site takes it away \
+     with `content:mend-tags --forget`.";
+
+/// Neither a post, nor the Tags screen, makes a tag that would have the number of `gone`, whose row is as it was.
+pub async fn refuses_the_number(app: &Application, session: &TestResponse, gone: i64) -> laravel::Result<()> {
+    let row = || laravel::db::table("content_terms").filter(laravel::db::col("tag_id").eq(gone));
+    let was = (
+        row().value::<String>("slug").await?,
+        row().value::<String>("description").await?,
+    );
+    // On a server each try takes a number, whatever becomes of it.
+    let again = async || {
+        let sql = match driver().as_str() {
+            "postgres" => format!("select setval('tags_id_seq', {gone}, false)"),
+            "sqlite" => return Ok(()),
+            _ => format!("alter table tags auto_increment = {gone}"),
+        };
+        let run = laravel::db::default_connection()?.query(laravel::db::AssertSqlSafe(sql));
+
+        run.unprepared().await.map(drop)
+    };
+    for (screen, fields) in [
+        ("tags", vec![("name", "Paint")]),
+        (
+            "posts",
+            vec![("title", "Never"), ("status", "draft"), ("tags", "Paint")],
+        ),
+    ] {
+        again().await?;
+        let sent = add(app, session, screen, &fields).await;
+        let at = if screen == "tags" {
+            "/admin/tags"
+        } else {
+            "/admin/posts/new"
+        };
+        assert_eq!(errors(app, &sent, at).await["_form"], LEFT_BEHIND, "{screen}");
+        assert_eq!(terms_called("content_tag", "Paint").await?, [0_i64; 0]);
+    }
+    let is = (
+        row().value::<String>("slug").await?,
+        row().value::<String>("description").await?,
+    );
+    assert_eq!(is, was);
+
+    again().await
+}
+
+/// Deletes the rows `ids` of `table` as a program does that doesn't look after foreign keys: what refers to them stays.
+/// On MySQL and PostgreSQL that is a session's own to say, so it is done in one transaction.
+pub async fn delete_past_the_keys(table: &str, ids: &[i64]) -> laravel::Result<()> {
+    use laravel::db::{self, col};
+
+    let (off, on) = match driver().as_str() {
+        "sqlite" => ("pragma foreign_keys = off", "pragma foreign_keys = on"),
+        "postgres" => (
+            "set local session_replication_role = replica",
+            "set local session_replication_role = origin",
+        ),
+        _ => ("set foreign_key_checks = 0", "set foreign_key_checks = 1"),
+    };
+    let rows = db::table(table.to_owned())
+        .filter(col(if table == "content_terms" { "tag_id" } else { "id" }).is_in(ids.to_vec()));
+    let say = async |words: &'static str| db::default_connection()?.query(words).unprepared().await.map(drop);
+    if driver() == "sqlite" {
+        // Not inside a transaction, where it is ignored.
+        say(off).await?;
+        rows.delete().await?;
+        return say(on).await;
+    }
+
+    db::transaction(async |_| {
+        say(off).await?;
+        rows.delete().await?;
+        say(on).await
+    })
+    .await
 }

@@ -19,7 +19,7 @@ use laravel::db::{self, Builder, Driver, Json, col};
 use laravel::prelude::Request;
 use otwdesign_admin::{
     Action, AdminUser, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
-    fingerprint, seen, shown,
+    fingerprint, look_in_turn, seen, shown,
 };
 use serde_json::Value;
 use spatie_tags::{Tag, Taggable};
@@ -28,8 +28,9 @@ use crate::actor::{self, Again, Door, Entered};
 use crate::bulk::heir;
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
-use crate::filing::{self, Kept, Made, same_name};
-use crate::form::{entry_id, written};
+use crate::filing::{self, Kept, Made, Renamed, same_name};
+use crate::form::entry_id;
+use crate::mending;
 use crate::slug;
 use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called};
 use crate::unfiled::{self, AT_ONCE};
@@ -107,7 +108,10 @@ struct Whole {
     parent_id: Loose<Option<i64>>,
     description: Loose<Option<String>>,
     default_of: Loose<Option<String>>,
+    kind: Loose<Option<String>>,
     name_key: Loose<Option<String>>,
+    /// Beside each category, what is written down of posts that a deletion left without one ([`unfiled`]).
+    unfiled_at: Loose<Option<i64>>,
 }
 
 impl Whole {
@@ -115,6 +119,18 @@ impl Whole {
         called(&self.name.0.0, locale)
     }
 
+    /// Whether this package's row is there and says what the tag is, which is of `kind` and called `name`. One that isn't
+    /// so was made or changed by something this package didn't hear of.
+    fn is_kept(&self, kind: TermKind, name: &str) -> bool {
+        self.kind.0.as_deref() == Some(kind.name()) && self.name_key.0.as_deref() == Some(&*filing::name_key(name))
+    }
+
+    /// Whether it has an address: this package's row, as one of `kind`.
+    fn is_addressed(&self, kind: TermKind) -> bool {
+        self.slug.0.is_some() && self.kind.0.as_deref() == Some(kind.name())
+    }
+
+    /// The slug it has, or the one Spatie's package made for it, which its form offers where it has none.
     fn slug(&self, locale: &str) -> String {
         self.slug
             .0
@@ -136,8 +152,17 @@ fn whole(kind: TermKind) -> Builder {
         .filter(term::is_a(kind))
 }
 
-fn columns_of(query: Builder) -> Builder {
+fn columns_of(kind: TermKind, query: Builder) -> Builder {
+    let (query, unfiled_at) = match kind {
+        TermKind::Category => (
+            query.left_join(unfiled::STATE, unfiled::the_row()),
+            col("content_state.unfiled_at"),
+        ),
+        TermKind::Tag => (query, db::expr(db::raw!("null"))),
+    };
+
     query.select([
+        unfiled_at.alias("unfiled_at"),
         col("tags.id").alias("id"),
         col("tags.name").alias("name"),
         col("tags.slug").alias("made"),
@@ -145,6 +170,7 @@ fn columns_of(query: Builder) -> Builder {
         col("content_terms.parent_id").alias("parent_id"),
         col("content_terms.description").alias("description"),
         col("content_terms.default_of").alias("default_of"),
+        col("content_terms.kind").alias("kind"),
         col("content_terms.name_key").alias("name_key"),
     ])
 }
@@ -156,7 +182,7 @@ async fn loaded(kind: TermKind, id: i64) -> laravel::Result<std::sync::Arc<Vec<W
 }
 
 async fn read(kind: TermKind, id: i64) -> laravel::Result<Vec<Whole>> {
-    columns_of(whole(kind).filter(col("tags.id").eq(id))).get().await
+    columns_of(kind, whole(kind).filter(col("tags.id").eq(id))).get().await
 }
 
 /// How many published posts each of `ids` has: one statement, by Spatie's own index on the tag, and for
@@ -174,17 +200,8 @@ pub(crate) async fn counted(ids: &[i64]) -> laravel::Result<BTreeMap<i64, i64>> 
         return Ok(BTreeMap::new());
     }
     let pivot = term::pivot();
-    let published = pivot
-        .of_entries()
-        .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()));
     let asked: HashSet<i64> = ids.iter().copied().collect();
-    let published = if asked.len() > MOST_ASKED {
-        published
-    } else {
-        published.filter(col(pivot.tag()).is_in(ids.to_vec()))
-    };
-    let counts: Vec<Count> = published
+    let counts: Vec<Count> = links_of_published(&pivot, &asked)
         .group_by([pivot.tag()])
         .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")))
         .get()
@@ -195,6 +212,45 @@ pub(crate) async fn counted(ids: &[i64]) -> laravel::Result<BTreeMap<i64, i64>> 
         .filter(|count| asked.contains(&count.tag_id))
         .map(|count| (count.tag_id, count.posts))
         .collect())
+}
+
+/// The links of published posts to the categories and tags `asked`, or to every one where that is more than
+/// [`MOST_ASKED`] of them.
+///
+/// SQLite and PostgreSQL are told by the statement's form to go from the tags to their links, and from each of
+/// those to its entry by the entry's key. Left to choose, they went through every published post for each tag:
+/// SQLite as soon as a site had a few hundred categories, and PostgreSQL from the sixth time a connection ran
+/// the statement, when it plans once for any values and takes a few hundred tags to be a handful. A question with an
+/// offset is asked as it stands, and is made no part of a join.
+fn links_of_published(pivot: &term::Pivot, asked: &HashSet<i64>) -> Builder {
+    let published = of_kind(Kind::Post) & public_at(laravel::now().timestamp());
+    let its_entry = || col("content_entries.id").eq(col(pivot.entry()));
+    let joined = || pivot.of_entries().join(TABLE, its_entry());
+    let ids: Vec<i64> = asked.iter().copied().collect();
+    if ids.len() > MOST_ASKED {
+        return joined().filter(published);
+    }
+    match driver() {
+        Some(Driver::MySql | Driver::MariaDb) => joined().filter(published & col(pivot.tag()).is_in(ids)),
+        Some(Driver::Postgres) => {
+            // One value, however many there are: the statement is the same for one tag and for a thousand.
+            let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+            let ids = ids.join(",");
+            let asked = db::table(db::raw!("unnest(string_to_array({ids}, ',')::bigint[]) as asked (id)"));
+            let its_entry = db::sub(db::table(TABLE).filter(its_entry()).offset(0), TABLE);
+
+            pivot.of_entries().filter(
+                col(pivot.tag()).is_in(asked.select(["id"])) & db::exists(db::table(its_entry).filter(published)),
+            )
+        }
+        _ => {
+            let published = db::table(TABLE).filter(its_entry() & published).offset(0);
+
+            pivot
+                .of_anything()
+                .filter(pivot.is_an_entrys_link() & col(pivot.tag()).is_in(ids) & db::exists(published))
+        }
+    }
 }
 
 fn value<'a>(values: &'a Values, key: &str) -> &'a str {
@@ -296,7 +352,7 @@ impl Asked {
         };
 
         Ok(Self {
-            name: value(values, NAME).to_owned(),
+            name: filing::as_kept(value(values, NAME)),
             slug: value(values, SLUG).to_owned(),
             parent,
             description: value(values, DESCRIPTION).to_owned(),
@@ -305,7 +361,7 @@ impl Asked {
 
     /// Whether the name can be one of `kind`, by itself.
     fn named(&self, kind: TermKind) -> Result<(), Invalid> {
-        if !self.name.chars().any(written) {
+        if !filing::says_something(&self.name) {
             return Err(Invalid::field(
                 NAME,
                 "A name needs at least one letter, digit, punctuation mark or symbol.",
@@ -382,7 +438,13 @@ async fn name_taken(
 /// the first free one of those its name makes.
 async fn slug_for(kind: TermKind, asked: &Asked, own: Option<i64>) -> laravel::Result<Result<String, Invalid>> {
     if asked.slug.is_empty() {
-        return Ok(Ok(filing::free_slug(kind, &asked.name, own).await?));
+        // One that is there may share its name with another, and keeps it.
+        let free = match (kind, own) {
+            (TermKind::Tag, None) => filing::free_slug_of_one(&asked.name).await?,
+            _ => filing::free_slug(kind, &asked.name, own).await?,
+        };
+
+        return Ok(Ok(free));
     }
     let made = slug::made_from(&asked.slug, kind.noun().0, db::table(TERMS)).await?;
     if made.len() > slug::MAX {
@@ -474,16 +536,17 @@ struct Done {
 }
 
 impl Done {
-    /// Said once the change is kept, and by the task that made it.
-    fn told(&self, kind: TermKind) {
+    /// Said once the change is kept, or may be, and by the task that made it.
+    fn told(&self, kind: TermKind, kept: Option<&str>) {
         for made in &self.made {
-            made.told(self.actor);
+            made.told(self.actor, kept);
         }
         if let Some(term) = self.changed {
             tracing::info!(
                 actor = %self.actor,
                 term = %term,
                 kind = kind.name(),
+                kept,
                 "Content: a category or a tag was changed"
             );
         }
@@ -492,6 +555,7 @@ impl Done {
                 actor = %self.actor,
                 term = %term,
                 kind = kind.name(),
+                kept,
                 "Content: a category or a tag was deleted"
             );
         }
@@ -500,6 +564,7 @@ impl Done {
                 actor = %self.actor,
                 children = %self.children,
                 posts = %self.posts,
+                kept,
                 "Content: what was under deleted categories was given another"
             );
         }
@@ -558,18 +623,29 @@ async fn save<U: AdminUser>(
     if renamed || asked.parent != parent {
         name_taken(kind, &asked.name, &tree, asked.parent, Some(id)).await??;
     }
-    // A slug that is sent as it is kept stays, whatever it is.
-    let slug = if is.slug.0.as_deref() == Some(&*asked.slug) && !asked.slug.is_empty() {
+    // A slug that is sent as it is kept stays, whatever it is, but where it was one of the other kind.
+    let slug = if is.is_addressed(kind) && is.slug.0.as_deref() == Some(&*asked.slug) && !asked.slug.is_empty() {
         asked.slug.clone()
     } else {
         slug_for(kind, asked, Some(id)).await??
     };
 
     if renamed {
-        let Some(mut tag) = Tag::query().filter(Tag::id.eq(id)).first().await? else {
-            return Ok(None);
-        };
-        filing::rename(&mut tag, &asked.name).await?;
+        match filing::rename(id, &asked.name).await? {
+            Renamed::Yes => {}
+            Renamed::Gone => return Ok(None),
+            Renamed::Unreadable => {
+                let (one, _) = kind.noun();
+                return Err(Invalid::field(
+                    NAME,
+                    format!(
+                        "The names of this {one} are stored in a way that can't be read, so it can't be given another. \
+                         Delete it and add it again."
+                    ),
+                )
+                .into());
+            }
+        }
     }
     // It says nothing of which category is the default one, which stays as it is.
     let kept = Kept {
@@ -582,13 +658,14 @@ async fn save<U: AdminUser>(
         // Something else made it: it has a row of this package's from now on.
         filing::keep(id, kind, &asked.name, kept).await?;
     } else if renamed
+        || !is.is_addressed(kind)
         // It is kept as another's: a query renamed the tag, or the site's language was changed.
         || is.name_key.0.as_deref() != Some(&*filing::name_key(&asked.name))
         || is.slug.0.as_deref() != Some(&*slug)
         || asked.parent != is.parent_id.0
         || is.description.0.as_deref() != Some(&*asked.description)
     {
-        filing::keep_again(id, &asked.name, kept).await?;
+        filing::keep_again(id, kind, &asked.name, kept).await?;
     }
     done.changed = Some(id);
 
@@ -736,15 +813,55 @@ async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Ent
             }
         }
     }
-    for tag in Tag::query().filter(Tag::id.is_in(done.deleted.clone())).get().await? {
-        tag.delete().await?;
-    }
+    delete_tags(&done.deleted).await?;
 
     Ok(done)
 }
 
-/// A change the database ended, or that met another on every try, as something to tell the person.
-fn told<T>(ended: laravel::Result<T>) -> laravel::Result<Result<T, &'static str>> {
+/// Deletes the tags `ids`, each through Spatie's model, so that the application hears of it. One that can't be read as
+/// that model, since something else wrote the row, is no model to hand to anybody: it is deleted by its key.
+async fn delete_tags(ids: &[i64]) -> laravel::Result<()> {
+    let read = async |ids: &[i64]| match Tag::query().filter(Tag::id.is_in(ids.to_vec())).get().await {
+        Ok(tags) => Ok(Some(tags)),
+        Err(error) if filing::is_unreadable(&error) => Ok(None),
+        Err(error) => Err(error),
+    };
+    if let Some(tags) = read(ids).await? {
+        for tag in tags {
+            filing::delete(tag).await?;
+        }
+        return Ok(());
+    }
+    for id in ids {
+        match read(&[*id]).await? {
+            Some(tags) => {
+                for tag in tags {
+                    filing::delete(tag).await?;
+                }
+            }
+            None => {
+                Tag::query().filter(Tag::id.eq(*id)).delete().await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Says in the log what a change of `kind` did, and gives one the database ended, that met another on every try, or
+/// that nobody knows the end of, as something to tell the person.
+fn told<T>(
+    kind: TermKind,
+    ended: laravel::Result<otwdesign_admin::Made<T>>,
+    done: impl FnOnce(&T) -> Option<&Done>,
+) -> laravel::Result<Result<T, &'static str>> {
+    let ended = ended.and_then(|made| {
+        made.said(|made, kept| {
+            if let Some(done) = done(made) {
+                done.told(kind, kept);
+            }
+        })
+    });
     match ended {
         Ok(done) => Ok(Ok(done)),
         Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
@@ -786,7 +903,7 @@ fn notice(kind: TermKind, done: &Done) -> Notice {
 struct Every {
     tree: Tree,
     descriptions: BTreeMap<i64, String>,
-    /// Those that have no row of this package's: a category isn't put under one of them.
+    /// Those that have no address yet: a category isn't put under one of them.
     foreign: BTreeSet<i64>,
 }
 
@@ -794,8 +911,12 @@ struct Every {
 /// offers them to put a new one under.
 #[laravel::once]
 async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
-    let locale = term::locale();
-    let rows: Vec<Whole> = columns_of(whole(TermKind::Category)).get().await?;
+    let (locale, kind) = (term::locale(), TermKind::Category);
+    let rows: Vec<Whole> = columns_of(kind, whole(kind)).get().await?;
+    unfiled::go_on(rows.first().map(|row| row.unfiled_at.0)).await?;
+    if rows.iter().any(|row| !row.is_kept(kind, &row.name(&locale))) {
+        mending::are_without().await?;
+    }
     let mut descriptions = BTreeMap::new();
     let mut foreign = BTreeSet::new();
     let tree = Tree::of(
@@ -809,7 +930,7 @@ async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
                     depth: 0,
                     default: row.default_of.0.is_some(),
                 };
-                if row.slug.0.is_none() {
+                if !row.is_addressed(kind) {
                     foreign.insert(row.id);
                 }
                 descriptions.insert(row.id, row.description.0.unwrap_or_default());
@@ -863,12 +984,21 @@ async fn categories_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u6
             description: every.descriptions.get(&category.id).cloned().unwrap_or_default(),
             name: format!("{}{}", UNDER.repeat(category.depth), category.name),
             id: category.id,
-            slug: category.slug,
+            slug: shown_slug(category.slug, !every.foreign.contains(&category.id)),
             default: category.default,
         })
         .collect();
 
     Ok((rows, total))
+}
+
+/// What the list says of a slug. One that has no address yet, since something else made it, says how it is given one.
+fn shown_slug(slug: String, is_addressed: bool) -> String {
+    if is_addressed {
+        slug
+    } else {
+        "None yet: open it and save".to_owned()
+    }
 }
 
 /// One row of either screen.
@@ -882,13 +1012,33 @@ struct Shown {
 }
 
 /// The rows of the Tags screen, one page of them, by name, and how many there are.
+///
+/// With them is counted how many have a row of this package's that says they are tags. Where some haven't, or one of the
+/// page is kept under another name, something changed them that this package didn't hear of, and the log is told.
 async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
+    #[derive(db::FromRow)]
+    struct Total {
+        there: i64,
+        kept: i64,
+    }
+
     let locale = term::locale();
     let mut tags = whole(TermKind::Tag);
     if let Some(search) = &query.search {
         tags = tags.filter(term::name_holds(search) | col("content_terms.slug").contains(search));
     }
-    let total = tags.clone().count().await?;
+    let kind = TermKind::Tag.name();
+    let total: Option<Total> = tags
+        .clone()
+        .select((
+            col("*").count().alias("there"),
+            db::expr(db::raw!("case when content_terms.kind = {kind} then 1 end"))
+                .count()
+                .alias("kept"),
+        ))
+        .first()
+        .await?;
+    let Total { there, kept } = total.unwrap_or(Total { there: 0, kept: 0 });
     let name = term::name_in_small_letters();
     let (by, descending) = match &query.sort {
         Some(sort) if sort.column == SLUG => (col("content_terms.slug"), sort.descending),
@@ -901,19 +1051,25 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
     } else {
         tags.order_by(by.asc()).order_by(id.asc())
     };
-    let rows: Vec<Whole> = columns_of(tags).for_page(query.page, query.per_page).get().await?;
+    let rows: Vec<Whole> = columns_of(TermKind::Tag, tags)
+        .for_page(query.page, query.per_page)
+        .get()
+        .await?;
+    if there != kept || rows.iter().any(|row| !row.is_kept(TermKind::Tag, &row.name(&locale))) {
+        mending::are_without().await?;
+    }
 
     Ok((
         rows.into_iter()
             .map(|row| Shown {
                 id: row.id,
                 name: row.name(&locale),
-                slug: row.slug(&locale),
+                slug: shown_slug(row.slug(&locale), row.is_addressed(TermKind::Tag)),
                 description: row.description.0.unwrap_or_default(),
                 default: false,
             })
             .collect(),
-        total,
+        u64::try_from(there)?,
     ))
 }
 
@@ -974,10 +1130,10 @@ impl<U: AdminUser> Resource for Terms<U> {
         true
     }
 
-    async fn fields(&self, _: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
+    async fn fields(&self, request: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
         let parents = match (self.kind, id) {
             (TermKind::Category, None) => {
-                let every = every_category().await?;
+                let every = look_in_turn(request, every_category()).await?;
                 parents_for(&every.tree, None, &every.foreign)
             }
             (kind, id) => parents_for(&*tree_for(kind).await?, id.and_then(entry_id), &BTreeSet::new()),
@@ -986,11 +1142,16 @@ impl<U: AdminUser> Resource for Terms<U> {
         Ok(form_fields(self.kind, parents))
     }
 
-    async fn list(&self, _: &Request, query: &ListQuery) -> laravel::Result<Listing> {
-        let (shown, total) = match self.kind {
-            TermKind::Category => categories_listed(query).await?,
-            TermKind::Tag => tags_listed(query).await?,
-        };
+    async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
+        // Spatie's table has an index on neither the type nor the names: each reads every tag there is.
+        let (kind, query) = (self.kind, query.clone());
+        let (shown, total) = look_in_turn(request, async move {
+            match kind {
+                TermKind::Category => categories_listed(&query).await,
+                TermKind::Tag => tags_listed(&query).await,
+            }
+        })
+        .await?;
         let ids: Vec<i64> = shown.iter().map(|row| row.id).collect();
         let counted = counted(&ids).await?;
         let rows = shown
@@ -1028,7 +1189,8 @@ impl<U: AdminUser> Resource for Terms<U> {
         };
         // What `find` read, and no statement more.
         let whole = loaded(self.kind, id).await?;
-        let default = whole.first().is_some_and(|whole| whole.default_of.0.is_some());
+        let is_default = |whole: &Whole| self.kind == TermKind::Category && whole.default_of.0.is_some();
+        let default = whole.first().is_some_and(is_default);
 
         Ok(if default { vec![DELETE.to_owned()] } else { Vec::new() })
     }
@@ -1043,12 +1205,9 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (entered, asked) = (&entered, &asked);
-            let added = told(actor::change(async |_| Box::pin(add::<U>(kind, entered, asked)).await).await)?;
-            if let Ok(done) = &added {
-                done.told(kind);
-            }
+            let added = actor::change(Some(entered), async |_| Box::pin(add::<U>(kind, entered, asked)).await).await;
 
-            Ok(added
+            Ok(told(kind, added, |done| Some(done))?
                 .map(|done| done.made.last().map(|made| made.id.to_string()).unwrap_or_default())
                 .map_err(Invalid::form))
         })
@@ -1078,12 +1237,13 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (entered, asked, drawn) = (&entered, &asked, drawn.as_deref());
-            let saved = actor::change(async |_| Box::pin(save::<U>(kind, id, entered, asked, drawn)).await).await;
-            Ok(match told(saved)? {
-                Ok(Some(done)) => {
-                    done.told(kind);
-                    Some(Ok(()))
-                }
+            let saved = actor::change(Some(entered), async |_| {
+                Box::pin(save::<U>(kind, id, entered, asked, drawn)).await
+            })
+            .await;
+
+            Ok(match told(kind, saved, Option::as_ref)? {
+                Ok(Some(_)) => Some(Ok(())),
                 Ok(None) => None,
                 Err(said) => Some(Err(Invalid::form(said))),
             })
@@ -1105,10 +1265,10 @@ impl<U: AdminUser> Resource for Terms<U> {
 
         actor::to_the_end(async move {
             let (ids, entered) = (&ids, &entered);
-            let deleted = actor::change(async |_| Box::pin(delete::<U>(kind, ids, entered)).await).await;
-            Ok(match told(deleted)? {
+            let deleted = actor::change(Some(entered), async |_| Box::pin(delete::<U>(kind, ids, entered)).await).await;
+
+            Ok(match told(kind, deleted, |done| Some(done))? {
                 Ok(done) => {
-                    done.told(kind);
                     if done.unfiled {
                         unfiled::file_later().await;
                     }

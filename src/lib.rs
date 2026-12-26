@@ -21,6 +21,7 @@ mod cut;
 mod entry;
 mod filing;
 mod form;
+mod mending;
 mod reading;
 mod rules;
 mod screen;
@@ -36,10 +37,11 @@ use std::marker::PhantomData;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::{Providers, ServiceProvider};
-use otwdesign_admin::{AdminUser, RegistersAdmin};
+use otwdesign_admin::{AdminUser, RegistersAdmin, begin_again};
 
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
+pub use filing::listen;
 pub use reading::{Filed, Term, TermLink, categories, filed, find_term, post_counts, tags};
 pub use screen::Entries;
 pub use term::TermKind;
@@ -99,12 +101,14 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
         app.instance(unfiled::Rounds::default());
-        // An application that deletes an entry through the model takes its tags with it. The
-        // admin's own deletion takes them itself.
-        spatie_tags::listen::<Entry>(app.events());
-        app.events()
-            .listen_at_dispatch(filing::tag_made)
-            .listen_at_dispatch(filing::tag_changed);
+        app.instance(unfiled::Notes::default());
+        app.instance(unfiled::Said::default());
+        app.commands().add::<mending::MendTags>();
+        app.instance(mending::Said::default());
+        app.instance(filing::Pause::default());
+        // An application that deletes an entry through the model takes its tags with it.
+        app.events().listen_at_dispatch(filing::entry_deleted);
+        filing::listen::<spatie_tags::Tag>(app.events());
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

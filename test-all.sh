@@ -7,11 +7,12 @@
 # the whole script is the check before a release.
 #
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at
-# once on the three servers. The servers come from tests/databases.yml and have to be running:
+# once on the three servers. What a migration and a change ask of their server is run on PostgreSQL
+# 11 too, which knows less of it. The servers come from tests/databases.yml and have to be running:
 # this script says how to start them, and never starts, stops or removes them itself.
 #
-# They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 33771 (MySQL)
-# and 33772 (MariaDB), on this machine's own address. No variable names another project or
+# They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 54772
+# (PostgreSQL 11), 33771 (MySQL) and 33772 (MariaDB), on this machine's own address. No variable names another project or
 # another port: this script makes and drops databases, and they are on these servers and no
 # others.
 #
@@ -66,6 +67,7 @@ one_framework() {
 }
 
 postgres() { docker exec content-tests-postgres-1 psql -U postgres "$@"; }
+postgres11() { docker exec content-tests-postgres11-1 psql -U postgres "$@"; }
 mysql() { docker exec content-tests-mysql-1 mysql -uroot "$@"; }
 mariadb() { docker exec content-tests-mariadb-1 mariadb -uroot "$@"; }
 # name | where the server listens | a command that runs SQL in content_e2e
@@ -150,16 +152,16 @@ if ! docker info >/dev/null 2>&1; then
     echo "Docker isn't running, and the tests need it for PostgreSQL, MySQL and MariaDB. Start Docker and run this again." >&2
     exit 1
 fi
-# The three servers are not this script's to start, stop or remove. Five versions of it and of
+# The servers are not this script's to start, stop or remove. Five versions of it and of
 # the admin's tried to tell their own containers from someone else's, and each got it wrong once,
-# with someone's databases gone. So it asks for all three, running and healthy, and touches
+# with someone's databases gone. So it asks for all of them, running and healthy, and touches
 # nothing of theirs but its own two databases and the copies the tests make of one of them.
 START="docker compose -p content-tests -f tests/databases.yml up -d --wait"
-for server in postgres mysql mariadb; do
+for server in postgres postgres11 mysql mariadb; do
     state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "content-tests-$server-1" 2>/dev/null || true)
     if [ "$state" != "running healthy" ]; then
         echo "The test database content-tests-$server-1 isn't running and healthy (it is: ${state:-not there})." >&2
-        echo "Start the three with:  $START" >&2
+        echo "Start them with:  $START" >&2
         echo "and remove them when you are done with:  docker compose -p content-tests -f tests/databases.yml down --volumes" >&2
         exit 1
     fi
@@ -177,6 +179,8 @@ drop() {
     esac
     case "$1" in
         postgres) postgres -qc "DROP DATABASE IF EXISTS \"$2\" WITH (FORCE)" >/dev/null 2>&1 || true ;;
+        # It has no words for dropping one that somebody is connected to. Nobody is, once the tests are through.
+        postgres11) postgres11 -qc "DROP DATABASE IF EXISTS \"$2\"" >/dev/null 2>&1 || true ;;
         mysql) mysql -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
         mariadb) mariadb -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
     esac
@@ -184,8 +188,10 @@ drop() {
 # The copies of the tests' database that the framework makes, one for each test running at once:
 # content_tests_<number>, and content_tests_unit_<number> for a crate's unit tests.
 drop_copies() {
-    for copy in $(postgres -Atc "SELECT datname FROM pg_database WHERE datname LIKE 'content\_tests\_%'" 2>/dev/null); do
-        drop postgres "$copy"
+    for server in postgres postgres11; do
+        for copy in $("$server" -Atc "SELECT datname FROM pg_database WHERE datname LIKE 'content\_tests\_%'" 2>/dev/null); do
+            drop "$server" "$copy"
+        done
     done
     for server in mysql mariadb; do
         for copy in $("$server" -N -B -e "SHOW DATABASES LIKE 'content\_tests\_%'" 2>/dev/null); do
@@ -198,7 +204,7 @@ tidy_up() {
     if [ -n "$site" ]; then kill "$site" 2>/dev/null || true; fi
     if [ -n "$made_databases" ]; then
         drop_copies
-        for server in postgres mysql mariadb; do
+        for server in postgres postgres11 mysql mariadb; do
             for database in content_tests content_e2e; do drop "$server" "$database"; done
         done
     fi
@@ -209,12 +215,12 @@ trap 'exit 130' INT TERM
 # The tests reach the servers by their ports, and this script by their containers' names. Where
 # the two don't meet (containers of this name made some other way), the tests would run on
 # whatever else listens there: so each container is asked where it listens.
-for server in "postgres 5432 54771" "mysql 3306 33771" "mariadb 3306 33772"; do
+for server in "postgres 5432 54771" "postgres11 5432 54772" "mysql 3306 33771" "mariadb 3306 33772"; do
     set -- $server
     listens=$(docker port "content-tests-$1-1" "$2" 2>/dev/null || true)
     if [ "$listens" != "127.0.0.1:$3" ]; then
         echo "content-tests-$1-1 listens on '$listens' and not on 127.0.0.1:$3: it wasn't made from tests/databases.yml." >&2
-        echo "Remove the three with:  docker compose -p content-tests -f tests/databases.yml down --volumes" >&2
+        echo "Remove them with:  docker compose -p content-tests -f tests/databases.yml down --volumes" >&2
         echo "and start them with:  $START" >&2
         exit 1
     fi
@@ -223,9 +229,11 @@ made_databases=yes
 drop_copies
 for database in content_tests content_e2e; do
     drop postgres "$database"
+    drop postgres11 "$database"
     drop mysql "$database"
     drop mariadb "$database"
     postgres -qc "CREATE DATABASE $database"
+    postgres11 -qc "CREATE DATABASE $database"
     mysql -e "CREATE DATABASE $database"
     mariadb -e "CREATE DATABASE $database"
 done
@@ -257,6 +265,8 @@ while IFS='|' read -r name url _ <&3; do
 done 3<<LIST
 $SERVERS
 LIST
+step "What a migration and a change ask of their server, on PostgreSQL 11"
+CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked --test tables --test upgrade --test on_a_server --test left_behind
 
 packed_crate
 

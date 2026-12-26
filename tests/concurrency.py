@@ -24,7 +24,9 @@ process, the run ends by telling it to stop while a change is on its way: it doe
 Every row it reads or changes is one it made in this run, found by the title or the id it gave it.
 """
 import concurrent.futures
+import hashlib
 import http.cookiejar
+import itertools
 import json
 import os
 import queue
@@ -174,6 +176,9 @@ def waiting_for_a_lock():
     if POSTGRES:
         return int(one("select count(*) from pg_stat_activity "
                        "where datname = current_database() and wait_event_type = 'Lock'"))
+    # MySQL and MariaDB answer this from a copy, made anew only when nobody has asked for a tenth of a second. Asked
+    # more often, as on a quick machine, they say what they said first for as long as they are asked.
+    time.sleep(0.15)
     return int(one("select count(*) from information_schema.innodb_trx where trx_state = 'LOCK WAIT'"))
 
 
@@ -1311,7 +1316,8 @@ def posts_named(like):
 
 
 def one_new_tag_typed_on_many_posts_at_once(number):
-    """Twelve posts added at the same moment with the same new tags, typed in different orders and capitals.
+    """Twelve posts added at the same moment with the same new tags, typed in different orders and capitals, and
+    by some with a character in them that nobody sees.
     Each tag is made once and is on all of them: the index on the slug lets one change make it, and the
     others are run again and find it. A site's first posts do the same with the default category."""
     scenario = "one new tag typed on twelve posts at once"
@@ -1320,8 +1326,9 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     sql("delete from tags where id in (select tag_id from content_terms where default_of = 'content_category')")
     names = [f"{RUN} {word} {number}" for word in ("alpha", "beta", "gamma")]
     title = f"{RUN} tagged {number}"
+    spelt = [str, str.upper, lambda name: name[:-3] + "\u200b" + name[-3:]]
     answers = at_once(12, lambda which: call(eves, "POST", "/admin/posts", fields(
-        f"{title} {which}", tags=", ".join(random.sample([name.upper() if which % 2 else name for name in names], 3)))))
+        f"{title} {which}", tags=", ".join(random.sample([spelt[which % 3](name) for name in names], 3)))))
     added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
     told_so = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
     expect(scenario, "every answer is an add or a message", added + told_so, 12)
@@ -1340,6 +1347,48 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     for entry in posts:
         expect(scenario, "what a post is filed under", filed(entry), (set(default), set(made)))
     return added
+
+
+def a_name_past_the_numbers_typed_at_once(number):
+    """Eight posts added at the same moment with one new tag, whose address and every number behind it other names have
+    already. It is made once all the same, and is on all that are added."""
+    scenario = "a name past the numbers of its address typed on eight posts at once"
+    eves = login("editor@example.test")
+    accents = itertools.product("\u00e0\u00e1\u00e2\u00e3\u00e4", "\u00f2\u00f3\u00f4\u00f5\u00f6")
+    for first, second in itertools.islice(accents, 21):
+        call(eves, "POST", "/admin/tags", {"values[name]": f"{RUN} m{first}ng{second} {number}"})
+    name = f"{RUN} mango {number}"
+    base = as_slug(name)
+    has = sql(f"select slug from content_terms where slug in ('{base}', '{base}-2', '{base}-21')")
+    expect(scenario, "its address and the last number are others'", len(has), 3)
+    title = f"{RUN} past the numbers {number}"
+    answers = at_once(8, lambda which: call(eves, "POST", "/admin/posts", fields(f"{title} {which}", tags=name)))
+    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    # The most tries a change has are three, and each time one of the eight gets through.
+    expect(scenario, f"some of them are added ({added})", added >= 3, True)
+    key = hashlib.sha256(name.encode()).hexdigest()
+    made = [int(term) for term in sql(f"select tag_id from content_terms where kind = 'content_tag' and name_key = '{key}'")]
+    expect(scenario, "the tags made", len(made), 1)
+    posts = posts_named(f"{title} %")
+    expect(scenario, "the posts are the adds that were answered", len(posts), added)
+    default = default_categories()
+    for entry in posts:
+        expect(scenario, "what a post is filed under", filed(entry), (set(default), set(made)))
+    return added
+
+
+def a_tag_added_eight_times_at_once(number):
+    """One tag sent eight times at the same moment from the Tags screen, its address another's: it is there once, and
+    whoever comes second is told that there is one."""
+    scenario = "a tag whose address is another's added eight times at once"
+    eves = login("editor@example.test")
+    for take in "abcd":
+        call(eves, "POST", "/admin/tags", {"values[name]": f"{RUN} m\u00ednt {number} {take}"})
+        name = f"{RUN} mint {number} {take}"
+        at_once(8, lambda which: call(eves, "POST", "/admin/tags", {"values[name]": name}))
+        key = hashlib.sha256(name.encode()).hexdigest()
+        made = sql(f"select tag_id from content_terms where kind = 'content_tag' and name_key = '{key}'")
+        expect(scenario, "the tags made", len(made), 1)
 
 
 def categories_moved_under_each_other(number):
@@ -1864,6 +1913,8 @@ SCENARIOS = [
     a_change_the_database_ends_is_tried_again,
     a_change_that_waits_too_long_is_given_up_at_the_server_too,
     one_new_tag_typed_on_many_posts_at_once,
+    a_name_past_the_numbers_typed_at_once,
+    a_tag_added_eight_times_at_once,
     categories_moved_under_each_other,
     categories_added_with_one_name_at_once,
     a_category_added_from_a_posts_form_eight_times_at_once,

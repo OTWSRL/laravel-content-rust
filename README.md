@@ -110,9 +110,14 @@ neither:
   screens, in none of its suggestions and in no page, and nothing here renames or deletes it. The application's own
   migration for them has to come first by its name, as one of a date before `2026_12_25` does; one of a later date
   that calls `spatie_tags::migrate` finds the tables made, and fails: take that call out;
-- where a table named `tags` or `taggables` is something else's, or only one of the two is there, the migration
-  changes nothing and stops, and says so: rename the table that is in the way and run `migrate` again
-  (`the_tables_are_made_or_found_or_refused_in_words`).
+- where a table named `tags` or `taggables` is something else's, or only one of the two is there, or one named `content_terms` or
+  `content_state` is the application's own, the migration changes nothing and stops. It prints what gives that table another name,
+  with its rows and out of the way of the new one's indexes: run that and `migrate` again
+  (`tables_of_the_applications_own_make_way_as_it_is_said`);
+- a run that was cut short, by a stopped deployment say, may have left tables behind on MySQL and MariaDB, which keep each
+  one as it is made. The next run drops none of them, since another copy of the application may be making them at this
+  moment: it stops, and says which there are and what to do. Of Spatie's two tables one alone is such a one too; the
+  indexes the second one lacks are made.
 
 The fourth adds a column to `content_entries`, `featured_media`: see "Upgrading from 0.1" for what that takes on a
 table with entries in it.
@@ -254,7 +259,7 @@ What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did
 one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
 
 - **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
-- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, or runs `content:file-posts`: either puts every post without a category under the default one, the old ones too.
+- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
@@ -723,7 +728,8 @@ have neither.
   category, a comma in it included, where WordPress makes one of each part; and a name that is taken is refused in
   words, where WordPress adds nothing and says nothing.
 - **The default category.** A post that is saved with no category ticked is put under the default one. It is made
-  when it is first needed, as "Uncategorized"; it can be renamed and moved, and not deleted. Its row has no "Delete",
+  when it is first needed, as "Uncategorized"; it can be renamed and moved, and not deleted. Where none is marked as the
+  default, one that has that name or its slug is it, and no second is made. Its row has no "Delete",
   as in WordPress, nor has its own screen, and a bulk action that includes it leaves it and says so
   (`the_default_category_is_offered_no_delete_on_its_row_nor_on_its_screen`).
 - **Deleting a category deletes no post.** The categories under it go to its parent, and the posts that had no
@@ -732,10 +738,13 @@ have neither.
   the deletion is answered at once and says that its posts are being put under the default one: that goes on beside
   everything else, fifty posts at a time, as work of the copy of the application that was asked, and rests as long as it
   works. It goes through every post that has no category, those from before this version too. When that copy is stopped
-  meanwhile, or the database refuses something, it is written down that some are left, and whoever opens the posts, a
+  meanwhile, or the database is away, it is written down that some are left, and whoever opens the posts, a
   post or the categories next, a minute later at the earliest, has it go on. Until its turn comes such a post is under
   no category. Its form shows it under the default one already, which a save gives it as well, and
-  `cargo run -- content:file-posts` files them all at any time.
+  `cargo run -- content:file-posts` files them all at any time. A post that the database refuses, by a trigger of the
+  application's say, keeps no other from its category: it is left without one, and the log names it
+  (`a_post_that_is_refused_keeps_no_other_from_its_category`). What the database refuses every post, with a full disk say,
+  is no post's own: after a few it stops, says so, and what is left is gone on with as above.
 - **What other records of the application carry is left.** An application may put one of these tags on records of its
   own as well, or on a page. Such a category or tag isn't deleted from here, since those would lose it, and the notice
   names it (`a_tag_on_a_page_is_left`).
@@ -743,9 +752,20 @@ have neither.
   a tag may share one), and stays when the name changes. Spatie's own table has a slug beside each name, which that
   package makes again with every new name: read this package's.
 - **A name names one tag.** `Rust`, `rust` and ` RUST ` typed on a post are the one tag; two categories of one name are
-  allowed under different parents, as "Local" under Sport and under Business. A name in ASCII that no tag has stands
+  allowed under different parents, as "Local" under Sport and under Business. So are two names that look the same: a
+  character that nobody sees, a no-break space or two spaces, and an accent that was typed by itself make no other name
+  (`a_name_that_looks_like_another_is_that_one`). It is stored as it was typed, but for two things: more spaces than one are one,
+  and a character that nobody sees is left out, since it would break its address in two or carry a text of its own
+  (`nobody_hides_anything_in_a_name`). Such a character stays where it has the one before it written otherwise: a letter of
+  Persian that isn't joined to the next, a sign in colours, a Chinese character in another of its forms, two pictures that
+  are drawn as one, an Arabic word that is drawn out. The name is the same one without it, so a family is found by its three
+  people (`what_makes_another_picture_makes_another_name`). A name has room for eight of these, and such a form of a Chinese
+  character takes four: with more of them it would hold a text, so what is beyond is left out
+  (`a_name_has_no_room_for_a_text_that_nobody_sees`). The flags of England, Scotland and Wales are a black flag with letters
+  that aren't drawn, and are names of their own; any other such letters are left out. A name of which nothing can be seen is refused. A name in ASCII that no tag has stands
   for the tag in ASCII with the same slug, as in WordPress: `C++` for `C`, until somebody adds `C++` on the Tags screen,
-  and from then on each is its own. In any other script a name nobody has is a new tag: `北京` and `背景` make one
+  and from then on each is its own; a slug that had to be cut, at 186 characters, stands for none but its own name's. In
+  any other script a name nobody has is a new tag: `北京` and `背景` make one
   slug, and are two words, the second at `bei-jing-2` (`a_name_in_any_script_is_its_own_tag`). A tag's name has no
   comma in it, since commas are what separates tags where they are typed. One that something else gave a comma is left
   as it is: a post's form doesn't show it, and a save leaves it on the post.
@@ -753,27 +773,88 @@ have neither.
   description, ten levels of categories. Each is refused in words at its field, with everything that was typed kept.
 - **What an application's own code files** follows Spatie's API on the entry (`post.taggable()`, `HasTags`). Give the
   type when the tags of a post are replaced: `sync_with_type(&ids, Some("content_tag"))`. The plain `sync` takes the
-  categories off as well. A tag of these two types that is made, renamed or given another type through Spatie's package,
-  wherever, has the row in `content_terms` that is right for it once the application's change is kept, with an address
-  made of its name; one that is given a type of the application's own has none any more, and is in no page. What this
-  package writes for it is written after that change, never inside it, and can't make it fail. A tag that a query
-  writes into Spatie's table has no row: the Tags screen and a post that carries it show it, the box doesn't suggest
-  it, and its name typed on a post makes another. Saved on its screen it has its row and its address. An entry
-  deleted through its model (`post.delete()`) is taken off its tags too. A deletion that reads no model, such as a
-  query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each entry first.
+  categories off as well. A tag of these two types that is made, renamed or given another type through Spatie's `Tag`
+  has the row in `content_terms` that is right for it once the application's change is kept, with an address
+  made of its name; one that is given a type of the application's own is in no page and on no screen, and its row stays, so
+  that it has its address again if it comes back. What this
+  package writes for it is written after that change, never inside it, and can't make it fail. The application waits for it, a
+  moment for each tag. While something holds the table (an index that is being made), it waits five seconds, once; and for many
+  tags together, such as an import of ten thousand in one change, it waits five seconds as well
+  (`a_pause_begins_after_one_that_is_slow_or_many_that_are_not`). What it makes in the next half minute is left without a
+  row, which the log says: run `content:mend-tags` then. A listener of the
+  application's that makes or renames a tag inside a change of this package's (`listen_at_dispatch`) has its row with
+  that change, and a post that was given the same name in its box carries that tag.
+- **A model of the application's own over Spatie's table** (`Tags::for_model`) is heard as `Tag` is when it is named in a
+  service provider: `otwdesign_content::listen::<Label>(app.events());`.
+- **A tag without the row that is right for it** is one that a query wrote or changed, that such a model made with nobody
+  told, or that wasn't come to because an earlier listener of the application's failed after the same change. The Tags
+  screen and a post that carries it show it; it has no address, and the box doesn't suggest it. It is given its row by the
+  first who types its name on a post, or saves it on its screen, or by `cargo run -- content:mend-tags`, which does it for all of
+  them. Of several with one name whoever types it gets one, the first with the very name
+  (`one_of_many_tags_of_one_name_is_taken_in`). The screens say in the log that there are some, once a minute at most.
+- **`content:mend-tags` only adds.** It can be run while the site is, and any number of times, but not while a backup is being
+  put back: rows made meanwhile are in the way of the backup's, whose addresses, parents and descriptions somebody wrote. That
+  is why nothing of it begins by itself. It counts what is left of tags and entries that are gone, links between them included, and takes that away with
+  `--forget` alone, each looked at once more behind a lock. Where that is most of what there is, as with half a backup, it
+  refuses, and does it with `--forget --most` (`entries_that_are_on_their_way_back_keep_what_they_carry`).
+- **An entry that the application deletes inside a long transaction of its own** has what it carries taken off in it, one link
+  a statement, each by its whole key, so that nobody else waits (`a_post_deleted_in_a_long_transaction_stops_nobody`). MySQL
+  leaves one case: where that link is the first on a page of its index, it holds the end of the page before as well.
+  If that is where the links of new posts go, whoever adds one meanwhile is told after eight seconds that it took too long.
+  It takes a category newer than every other tag in use, a post with tags that only it has, and the edge of a page
+  between them: 2 of 1,500 deletions laid out so. MariaDB held it in none of 1,500, and PostgreSQL holds no such place. So keep a
+  transaction that deletes posts short.
+- **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
+  a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
+  This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
+  takes it away, with the links of posts to that number and what was under it: the next one has nothing of it
+  (`a_number_that_is_given_again_brings_nothing_with_it`, `what_is_forgotten_leaves_nothing_under_its_number`). Links that records
+  of the application's own still have to a number of which this package has no row stay: nobody can tell whose tag that was. The
+  next one with that number is on those records, and isn't deleted while it is. The same goes for
+  the default category: where only its row is there, no other becomes the default, since the backup's would lose its place
+  (`a_default_category_on_its_way_back_keeps_its_place`). So a post without a category, and a deletion that leaves posts without
+  one, are refused in these words until the backup is through or the row is taken away. What the application makes itself gets the number at once, and nothing of the
+  row, but what Spatie's own table says is on an entry is on it: posts of the one that is gone, still in `taggables` under
+  that number, are under the new one, as in every use of Spatie's package. So run `--forget` after such an import and before
+  the application makes any. And keep the application from making any while a backup is being put back: it takes a number
+  that the backup's own has, so the restore of `tags` stops there, with this package or without it, and has to be begun again.
+  A category that a query writes into `tags` under such a number looks to `content:mend-tags` like one that a query renamed: it has
+  the address, the posts and what was under the one that is gone. Run `--forget` before such a query too.
+- **A category that the application deletes, or gives another type, through its model** leaves the posts that had no other
+  under none. That is written down once its change is kept, as work of its own that the application doesn't wait for, and
+  tried again for a minute where something is in the way (`a_category_that_is_taken_away_is_written_down_whatever_else_goes_on`).
+  Whoever opens the posts, a post or the categories a minute later or more has them put under the default one
+  (`posts_whose_category_the_application_took_away_are_filed_again`). So give the posts their new category first, and delete the
+  old one then: a post that gets it later than that is under both, as in WordPress, which puts posts under the default one in the
+  deletion itself. Nobody hears of a query that takes a category away. Nor is it written down when the application is killed in the
+  moment after its change, or when a listener of its own that waits for the same commit fails, after which the framework runs no
+  other. Run `content:file-posts` after any of these: the log says so, once a minute at most, when a post without a category is
+  listed (`the_log_says_when_posts_have_no_category_and_nobody_files_them`). Nothing files such posts by itself, since a backup
+  that is being put back looks the same. Where it was the default category, a post that needs one next makes it again, and the
+  log says then to run that (`the_log_says_when_the_default_category_was_lost`).
+- **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
+  no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
+  entry first, or run `content:mend-tags --forget`. (On MySQL and MariaDB one more way leaves such a row: a tag that somebody
+  puts on the entry after the transaction in which the application deletes it has begun to read.) Such a row is counted
+  nowhere and shown nowhere.
+- **A name nobody can read,** which only something else can have written into Spatie's table (text that isn't JSON, half
+  of an emoji), closes no screen. The tag is found by no name, can be deleted, and is refused another name in words
+  (`a_name_that_cannot_be_read_closes_nothing_and_can_be_deleted`).
 
 Left as it is:
 
 - **A tag renamed while a post's form is open** makes that form out of date: the save says so and changes nothing,
   since the name in the box is no longer the tag's.
 - **Two tags can come to share a name**, when both are renamed to it in the same moment, or one is while a post
-  that types it is saved, or the application makes one of its own while somebody types it. Their slugs differ, and
-  either can be renamed or deleted. Two that are ADDED here at once are one: the index on the slug sees to that.
+  that types it is saved, or two are added in the same moment with different slugs typed, or the application makes one of
+  its own, in a change of its own, in the moment somebody types it. Their slugs differ, and either can be renamed or
+  deleted. Two that are typed on posts in the same moment are one, whatever other names have the address
+  (`a_tag_that_is_made_meanwhile_is_not_made_beside_it`).
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
 - **A name is found by the language it was written for.** After `CONTENT_LOCALE` is changed on a site whose tags have
-  names in both languages, one that is typed by its name in the new language is made again, until the old one is saved on
-  its screen, changed or not.
+  names in both languages, or after a query renamed tags, run `cargo run -- content:mend-tags`: until then one that is typed
+  by its new name may be made again.
 - **Whoever may write a post may make any number of tags**, fifty a post and save, as in WordPress. They cost the site
   the row and nobody a wait ("What a page costs").
 
@@ -930,7 +1011,8 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
 - A route that shows entries is the application's, with the application's rules. These functions check no
   permission: what they hand out is public.
 - A page that caches what it shows should remember that a scheduled entry appears by the clock, with no event to
-  clear a cache on.
+  clear a cache on, and that a bulk action of the lists writes its entries in one statement, which raises none of
+  the model's events (`Updated<Entry>`, `Deleted<Entry>`) either.
 - `Entry` is a Laravel model, for an application that needs more: `parent_id` and `menu_order` to build a menu of
   pages, `author_id` for a byline. Queries of the application's own that don't start from `published` see every
   entry, drafts included. They are also where a row of a type this version doesn't know is an error: the model
@@ -960,7 +1042,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding a post that is published, the same | 13 (14 on MySQL): one more, for the slugs that are taken |
 | Adding a post under no category | 9 (10 on MySQL): it is given the default one |
 | Saving a post whose categories and tags are left alone | 11; 12 when it is published under a slug it didn't have; and one more when the form says what it showed. Nothing is written to Spatie's tables |
-| The same, putting it under another category, giving it a new tag, or taking some off | 14, 18, 13 |
+| The same, putting it under another category, giving it a new tag, or taking some off | 14, 19, 13 |
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
 | Moving a page under another | 11, as in 0.1.0: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
@@ -979,11 +1061,12 @@ another screen, with a picture or without, as it did before: see its README.)
 
 Apart from what the table says of deleting, the numbers don't grow with the number of entries, authors, pages,
 categories or tags, and `tests/queries.rs` holds each to its number. What filing a post costs grows with how many
-tags it is given in that save: one statement for each it is given, and three more for each it is the first to have,
+tags it is given in that save: one statement for each it is given, three more for each it is the first to have, and one
+more when there is such a one, which looks for a tag that has that name and that nobody told this package of,
 since Spatie's package writes them one by one. Fifty is the most.
 
-On MySQL, MariaDB and PostgreSQL each change in the table runs one statement more than its number: it asks the
-server which connection it has, by which it is ended there when it takes more than eight seconds ("A change has eight
+On PostgreSQL each change in the table runs two statements more than its number, and on MySQL and MariaDB four: the
+server is told how long the change has, by which it is ended there when it takes more than eight seconds ("A change has eight
 seconds"). SQLite is asked nothing, and no page is.
 
 One of them is above 0.1.0's besides, on three of the four databases: a change that writes a body (an add with a body, a
@@ -1044,14 +1127,15 @@ Three costs do grow, each inside one query:
   post's form, and for their own screen, which also reads their descriptions; so are the tags of the site when the
   Tags screen or a suggestion looks for a part of a name, inside the database and with nothing held: Spatie's table has
   no index on names. A tag that is typed on a post is found by its whole name, by an index of this package's own.
-  Measured on 25 December 2026 with a release build on the same machine, on a site with 100,000 tags and its database in
+  Measured on 26 December 2026 with a release build on the same machine, on a site with 100,000 tags and its database in
   a container (SQLite: a file):
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | A draft saved with 49 tags nobody has used | 0.1 s | 0.07 s | 0.2 s | 0.02 s |
-  | Twelve of those at once, the slowest | 0.3 s | 0.3 s | 0.9 s | 0.4 s |
-  | The Tags screen, and a search of it | 0.1 s, 0.2 s | 0.2 s, 0.4 s | 0.1 s, 0.5 s | 0.1 s, 0.1 s |
+  | A draft saved with 49 tags nobody has used | 0.05 s | 0.07 s | 0.09 s | 0.02 s |
+  | Twelve of those at once, the slowest | 0.2 s | 0.2 s | 0.4 s | 0.6 s |
+  | The Tags screen, and a search of it | 0.2 s, 0.2 s | 0.2 s, 0.4 s | 0.2 s, 0.9 s | 0.1 s, 0.2 s |
+  | The 45 most used tags, as a visitor's page lists them | 0.07 s | 0.04 s | 0.06 s | 0.1 s |
 
 - Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
   in a savepoint, which is two more words with the server: fifty at most in the deletion, during which every other
@@ -1061,11 +1145,11 @@ Three costs do grow, each inside one query:
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | The deletion of the first | 0.02 s | 0.04 s | 0.07 s | 0.02 s |
-  | All of its posts under the default category | after 148 s | after 48 s | after 53 s | after 5 s |
-  | The deletion of the second | 0.03 s | 0.05 s | 0.05 s | 0.05 s |
-  | The slowest save meanwhile | 0.9 s | 0.07 s | 0.2 s | 0.2 s |
-  | The slowest sign-in page meanwhile | 0.3 s | 0.04 s | 0.1 s | 0.1 s |
+  | The deletion of the first | 0.02 s | 0.05 s | 0.1 s | 0.03 s |
+  | All of its posts under the default category | after 49 s | after 59 s | after 100 s | after 6 s |
+  | The deletion of the second | 0.03 s | 0.06 s | 0.1 s | 0.06 s |
+  | The slowest save meanwhile | 0.2 s | 0.05 s | 0.2 s | 0.7 s |
+  | The slowest sign-in page meanwhile | 0.04 s | 0.04 s | 0.09 s | 0.2 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
@@ -1207,7 +1291,11 @@ holds nothing.
 
   The ones that are not run again have spent the wait an operator allowed, once. A connection the server
   closed (PostgreSQL's `idle_in_transaction_session_timeout`, a killed session, a server going down) is not
-  in the table: it is an error, and the change was not made. `a_change_the_database_ends_is_run_again_up_to_three_times`
+  in the table: it is an error, and the change was not made. One that breaks in the moment the change is to be kept is
+  another matter. Where the admin can't find out from the database whether it was, the person is told "The database did
+  not say whether this was made. Look how it stands now before you send it again.", and the change's line in the log
+  says that it isn't known (`what_the_database_does_not_answer_is_told_and_gone_on_with`).
+  `a_change_the_database_ends_is_run_again_up_to_three_times`
   provokes them: SQLite's own refusal handed to a save, an add and a bulk action once, twice, three and four
   times; on PostgreSQL a statement that really runs past `statement_timeout` and a second session that really
   holds a lock past `lock_timeout`; on MySQL and MariaDB a statement that really runs past the session's
@@ -1224,8 +1312,8 @@ holds nothing.
   the process was restarted, on SQLite the only writer there is, so that nobody could sign in. At the limit nothing of
   the change is kept, it is ended at the database server too, and the person is told "This took too long and was given
   up. Nothing was changed: send it again." (`a_change_the_application_never_ends_is_given_up`). The admin's
-  `transaction_within` does it, for one statement more in each change on the three servers, none on SQLite and none on
-  any page. What any other listener does, after the commit, can't take a change back: when it fails, or takes more
+  `made_within` does it, for two statements more in each change on PostgreSQL and four on MySQL and MariaDB, none on
+  SQLite and none on any page. What any other listener does, after the commit, can't take a change back: when it fails, or takes more
   than five seconds, the change is answered as made.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
@@ -1273,9 +1361,10 @@ reads the admin with exists. The workflow has never run.
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
-(`tests/concurrency.py`) against the small application in `site/` on each of the three servers. The servers are
-containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
-this machine. No variable names another project or port.
+(`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
+change ask of their server is run on PostgreSQL 11 as well, the oldest version the package was run on. The servers are
+containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771
+and 33772 of this machine. No variable names another project or port.
 
 Twelve of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
@@ -1289,7 +1378,7 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
 
-The script never starts, stops or removes a container. It asks for all three running and healthy, and otherwise
+The script never starts, stops or removes a container. It asks for all of them running and healthy, and otherwise
 prints how to start them and stops:
 
 ```sh

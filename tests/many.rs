@@ -8,7 +8,7 @@ use common::*;
 use laravel::db::{self, col};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts};
+use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts, published};
 use serde_json::{Value, json};
 use spatie_tags::{HasTags, Tag, Taggable, Tags};
 
@@ -130,6 +130,128 @@ async fn a_name_that_something_else_gave_is_found(app: Application) -> laravel::
     let loose = tags.create(json!({ "en": "Loose" }), None).await?;
     let rows = db::table("content_terms").filter(col("tag_id").is_in([red.id, loose.id]));
     assert_eq!(rows.count().await?, 0);
+
+    Ok(())
+}
+
+/// The steps SQLite takes for `sql`, whatever its values are.
+async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
+    #[derive(db::FromRow)]
+    struct Step {
+        detail: String,
+    }
+
+    let sql = format!("explain query plan {}", sql.replace('?', "null"));
+    let steps: Vec<Step> = db::default_connection()?
+        .query(db::AssertSqlSafe(sql))
+        .select_as()
+        .await?;
+
+    Ok(steps.into_iter().map(|step| step.detail).collect())
+}
+
+/// The page of a tag or a category shows the newest of its entries. With statistics on 50,000 of them and 739,000 links
+/// SQLite read every entry of a wide one first and put them in order, for 75 to 87 ms. The `+` keeps it from beginning
+/// with those: it goes through the entries from the newest on, for 4.5 to 18 ms, and 21 at most where a tag is on few.
+/// So few rows as a test has don't show it, and this holds the statement to it.
+#[laravel::test(app = create)]
+async fn the_newest_entries_of_a_tag_are_read_first(_app: Application) -> laravel::Result<()> {
+    let ran = heard();
+    for of_it in [
+        published(Kind::Post).tagged("rust"),
+        published(Kind::Post).in_category("uncategorized"),
+    ] {
+        of_it.limit(10).get().await?;
+        let sql = ran().swap_remove(0);
+        assert_eq!(sql.contains("+content_entries.id in ("), driver() == "sqlite", "{sql}");
+    }
+
+    Ok(())
+}
+
+/// A site may have a hundred thousand tags and as many posts. Which tags the most posts have, which the box asks for
+/// as it opens and a page of the site's may, and how many posts each of a list has: both go from each link to its
+/// post, once. SQLite went through every tag for each post, and PostgreSQL through every post for each tag, from
+/// the sixth time a connection had run the statement.
+#[laravel::test(app = create)]
+async fn no_link_is_looked_for_more_than_once(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let ran = heard();
+    visit(&app, &eves, "/admin/tags/names").await.assert_ok();
+    otwdesign_content::tags(45).await?;
+    let most_used = ran();
+    let both: Vec<&String> = most_used.iter().filter(|sql| sql.contains("count(*)")).collect();
+    assert_eq!(both.len(), 2, "{most_used:#?}");
+    let mut counts = Vec::new();
+    for ids in [vec![1], (1..=20).collect(), (1..=1_000).collect::<Vec<i64>>()] {
+        post_counts(&ids).await?;
+        counts.extend(ran());
+    }
+    match driver().as_str() {
+        "sqlite" => {
+            let by_both = |step: &&String| step.contains("taggables") && step.contains("(tag_id=? AND taggable_id=?");
+            for sql in both {
+                let steps = steps(sql).await?;
+                assert_eq!(steps.iter().filter(by_both).count(), 0, "{sql}: {steps:#?}");
+            }
+            for sql in &counts {
+                let steps = steps(sql).await?;
+                assert!(
+                    steps[0].contains("taggables") && steps[0].contains("(tag_id=?)"),
+                    "each tag's links first: {steps:#?}"
+                );
+                assert_eq!(steps.iter().filter(by_both).count(), 0, "{steps:#?}");
+            }
+        }
+        "postgres" => {
+            assert_eq!(counts[0], counts[1], "one statement, however many are asked about");
+            assert_eq!(counts[0], counts[2]);
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+/// The posts of one tag, or of one category, are found by the tag. SQLite has no statistics until somebody has it make
+/// them, and then began with every link of every entry.
+#[laravel::test(app = create)]
+async fn the_posts_of_one_tag_are_found_by_the_tag(app: Application) -> laravel::Result<()> {
+    let _app = app;
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    let ran = heard();
+    published(Kind::Post).tagged("rust").limit(10).get().await?;
+    published(Kind::Post).in_category("news").limit(10).get().await?;
+    let ran = ran();
+    assert_eq!(ran.len(), 2, "{ran:#?}");
+    for sql in &ran {
+        let steps = steps(sql).await?;
+        let of_links: Vec<&String> = steps.iter().filter(|step| step.contains("taggables")).collect();
+        assert_eq!(of_links.len(), 1, "{sql}: {steps:#?}");
+        assert!(of_links[0].contains("(tag_id=?"), "{sql}: {steps:#?}");
+    }
+
+    Ok(())
+}
+
+/// A number of tags that no database counts to is as many as there are.
+#[laravel::test(app = create)]
+async fn a_page_may_ask_for_every_tag(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let post = [("title", "One"), ("status", "publish"), ("tags", "Rust, Go")];
+    add(&app, &eves, "posts", &post).await.assert_redirect();
+    for most in [u64::MAX, i64::MAX as u64 + 1] {
+        let names: Vec<String> = otwdesign_content::tags(most)
+            .await?
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        assert_eq!(names, ["Go", "Rust"]);
+    }
 
     Ok(())
 }

@@ -19,8 +19,10 @@ use crate::entry::Entry;
 /// The longest slug, in characters. The column holds as many.
 pub(crate) const MAX: usize = 200;
 
-/// The room kept at the end of a slug for what makes it unique: a hyphen and a number.
-const ROOM: usize = 14;
+/// The room kept at the end of a slug for what makes it unique: a hyphen and a number, or something longer where the
+/// numbers are used up.
+const ROOM: usize = 1 + BEHIND;
+pub(crate) const BEHIND: usize = 13;
 
 /// How many slugs are tried for one that is free: `hello`, then `hello-2` … `hello-21`.
 pub(crate) const TRIED: usize = 21;
@@ -39,6 +41,24 @@ pub(crate) fn plain(text: &str) -> String {
     }
 
     slug.trim_end_matches('-').to_owned()
+}
+
+/// The slug a name of a category or a tag makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Slug {
+    pub(crate) text: String,
+    /// Whether it stands for all of the name: one as long as a slug is cut to may be the beginning of another.
+    pub(crate) whole: bool,
+}
+
+impl Slug {
+    /// `made`, cut as any other ([`cut`]).
+    pub(crate) fn of(made: &str) -> Self {
+        Self {
+            text: cut(made),
+            whole: made.len() < MAX - ROOM,
+        }
+    }
 }
 
 /// A slug made from a title, cut to leave room for the number that may have to make it unique.
