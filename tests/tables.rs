@@ -9,8 +9,10 @@ mod terms;
 
 use std::sync::{Arc, Mutex};
 
+use common::server::with_any_database;
 use common::*;
-use laravel::db::{self, AssertSqlSafe, Transaction};
+use laravel::db::schema::Blueprint;
+use laravel::db::{self, AssertSqlSafe, Transaction, col, values};
 use laravel::testing::prelude::*;
 // The migration calls it by this crate's name, as it does in the package.
 use otwdesign_admin::begin_again;
@@ -103,16 +105,17 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .await
     .expect_err("the application's own table is in the way")
     .to_string();
-    assert_eq!(
-        refused,
-        "categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
-         database has a table of one of those names that is not that package's, or only one of the two. Rename the \
-         table that is in the way and run `migrate` again: it then makes both. (Another name for `taggables` can be \
-         set with TAGS_TABLE. `tags` has no other name.) Where an earlier `migrate` was cut short, which leaves one of \
-         the two on MySQL and MariaDB, that one is empty and can be dropped instead."
+    assert!(
+        refused.starts_with(
+            "Categories and tags are kept in the tables `tags` and `taggables` of the spatie-laravel-tags package. This \
+             database has a table of one of those names that is not that package's, or only one of the two. (Where the \
+             application uses that package with another name for `taggables`, set TAGS_TABLE to it. `tags` has no other \
+             name.) This migration makes tables that are there already (tags)"
+        ),
+        "{refused}"
     );
     assert!(!has("taggables").await? && !has("content_terms").await?);
-    // Followed as it says, it makes them.
+    // With a name of its own it is in nobody's way.
     migrated(async |tx| {
         tx.schema()
             .create("own_tags", |table| {
@@ -163,8 +166,9 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .await
     .expect_err("one of the two")
     .to_string();
-    assert!(
-        refused.contains("that one is empty and can be dropped instead"),
+    assert_eq!(
+        refused.contains("run `DROP TABLE tags;` in the database, and then `migrate` again"),
+        ["mysql", "mariadb"].contains(&driver().as_str()),
         "{refused}"
     );
     // One with rows was made by something else, and is left.
@@ -330,4 +334,75 @@ async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<(
     made?;
 
     Ok(())
+}
+
+/// Tables of the application's own that have the names of the ones that are made, some with the very indexes the new ones
+/// get: whoever does what `migrate` says, as it is printed, has both, and every row of theirs.
+#[laravel::test]
+async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Result<()> {
+    type Makes = fn(&mut Blueprint);
+    let tags: Makes = |table| {
+        table.id();
+        table.string("ours").unique();
+    };
+    let taggables: Makes = |table| {
+        table.id();
+        table.string("ours");
+        table.morphs("taggable");
+    };
+    let cases: [&[(&str, Makes)]; 5] = [
+        &[("tags", tags)],
+        &[("taggables", taggables)],
+        &[("tags", tags), ("taggables", taggables)],
+        &[("content_state", tags)],
+        &[("content_terms", tags)],
+    ];
+    with_any_database("content_own_tables", async |app| {
+        let database = db::default_connection()?;
+        for own in cases {
+            let apart = own.iter().map(|(table, _)| format!("{table}_own"));
+            let made = ["content_state", "content_terms", "taggables", "tags"].map(str::to_owned);
+            for table in made.into_iter().chain(apart) {
+                database.schema().drop_if_exists(table).await?;
+            }
+            let noted = db::table("migrations").filter(col("migration").eq("2026_12_25_000000_create_content_terms"));
+            noted.delete().await?;
+            for (table, make) in own {
+                database.schema().create(*table, make).await?;
+                let row = db::table(*table);
+                if *table == "taggables" {
+                    row.insert(values! { ours: "ours", taggable_type: "photo", taggable_id: 1 })
+                        .await?;
+                } else {
+                    row.insert(values! { ours: "ours" }).await?;
+                }
+            }
+            for (table, _) in own {
+                let ran = app.command("migrate --force").await;
+                ran.assert_exit_code(1);
+                let says = ran.error_output();
+                assert!(says.contains(table), "{says}");
+                let told = says
+                    .split("for itself")
+                    .nth(1)
+                    .expect(says)
+                    .split('`')
+                    .nth(1)
+                    .expect(says);
+                for statement in told.split_inclusive(';') {
+                    let statement = AssertSqlSafe(statement.trim().to_owned());
+                    database.query(statement).unprepared().await?;
+                }
+            }
+            let ran = app.command("migrate --force").await;
+            assert_eq!(ran.exit_code(), 0, "{}", ran.error_output());
+            for (table, _) in own {
+                let ours = db::table(format!("{table}_own")).filter(col("ours").eq("ours"));
+                assert_eq!(ours.count().await?, 1, "{table}");
+            }
+        }
+
+        Ok(())
+    })
+    .await
 }

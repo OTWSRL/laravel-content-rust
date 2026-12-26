@@ -81,28 +81,41 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             format!("{}_id", config.morph_name),
             format!("{}_type", config.morph_name),
         ];
-        let theirs = tags
-            && carried
-            && tx.schema().has_columns("tags", OF_A_TAG).await?
-            && tx.schema().has_columns(&config.table, owner).await?;
-        if !theirs {
+        let are_theirs = (
+            tx.schema().has_columns("tags", OF_A_TAG).await?,
+            tx.schema().has_columns(&config.table, owner).await?,
+        );
+        if are_theirs != (true, true) {
+            let mut in_the_way = Vec::new();
+            in_the_way.extend((tags && !are_theirs.0).then_some("tags"));
+            in_the_way.extend((carried && !are_theirs.1).then_some(config.table.as_str()));
+            if in_the_way.is_empty() {
+                in_the_way.push(if tags { "tags" } else { &config.table });
+            }
+            let Err(what_to_do) = crate::begin_again(tx, &in_the_way).await else {
+                return Err(laravel::Error::msg("a table was dropped just now: run `migrate` again"));
+            };
+
             return Err(laravel::Error::msg(format!(
-                "categories and tags are kept in the tables `tags` and `{table}` of the spatie-laravel-tags \
-                 package. This database has a table of one of those names that is not that package's, or only one \
-                 of the two. Rename the table that is in the way and run `migrate` again: it then makes both. \
-                 (Another name for `{table}` can be set with TAGS_TABLE. `tags` has no other name.) Where an earlier \
-                 `migrate` was cut short, which leaves one of the two on MySQL and MariaDB, that one is empty and can \
-                 be dropped instead.",
+                "Categories and tags are kept in the tables `tags` and `{table}` of the spatie-laravel-tags package. This \
+                 database has a table of one of those names that is not that package's, or only one of the two. (Where the \
+                 application uses that package with another name for `{table}`, set TAGS_TABLE to it. `tags` has no other name.) \
+                 {what_to_do}",
                 table = config.table,
             )));
         }
+    }
+    // Before any is made: MySQL and MariaDB keep each as it is made. A run that was cut short there has left the first of
+    // these, and perhaps the second, which is taken as it is. Another `content_state` is the application's own.
+    let has_the_state = tx.schema().has_column("content_state", "unfiled_at").await?;
+    let made = ["content_terms", "content_state"];
+    crate::begin_again(tx, if has_the_state { &made[..1] } else { &made }).await?;
+
+    if tags {
         with_their_indexes(tx, &config).await?;
     } else {
         spatie_tags::migrate(tx).await?;
     }
-
-    // On MySQL and MariaDB a run that was cut short has left it, and the one below.
-    crate::begin_again(tx, &["content_terms"]).await?;
     tx.schema()
         .create("content_terms", |table| {
             // A table made on MySQL or MariaDB takes its database's character set unless it
@@ -137,7 +150,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
     // One row, which is there from the start. Every change to the tree of categories holds it, so that no two of
     // them are made at once and a post that is saved waits for none.
-    if !tx.schema().has_table("content_state").await? {
+    if !has_the_state {
         tx.schema()
             .create("content_state", |table| {
                 table.id();

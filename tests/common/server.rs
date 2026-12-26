@@ -88,3 +88,23 @@ pub async fn with_a_database(
 
     ended
 }
+
+/// The same on any database: on SQLite in a file, which has nothing around what is done in it either.
+pub async fn with_any_database(
+    name: &str,
+    test: impl AsyncFn(&Application) -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    if driver() != "sqlite" {
+        return with_a_database(name, str::to_owned, test).await;
+    }
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
+    let _ = std::fs::remove_file(&file);
+    let app = on("sqlite", format!("sqlite://{}?mode=rwc", file.display()));
+
+    app.scope(async || {
+        app.command("migrate --force").await.assert_exit_code(0);
+
+        test(&app).await
+    })
+    .await
+}
