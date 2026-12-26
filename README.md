@@ -774,6 +774,8 @@ have neither.
   screen and a post that carries it show it; until it has its row the box doesn't suggest it, and its name typed on a
   post makes another. Whoever is next shown one on the Tags or the Categories screen has all of them put right, beside
   everything else and once a minute at most, and `cargo run -- content:mend-tags` does it at any time.
+  What is left of a tag or an entry that is gone is taken away by the command alone: a backup that is being put back
+  looks the same for a while.
 - **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
   no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
   entry first. `content:mend-tags` takes away what is left of such entries.
@@ -949,7 +951,8 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
 - A route that shows entries is the application's, with the application's rules. These functions check no
   permission: what they hand out is public.
 - A page that caches what it shows should remember that a scheduled entry appears by the clock, with no event to
-  clear a cache on.
+  clear a cache on, and that a bulk action of the lists writes its entries in one statement, which raises none of
+  the model's events (`Updated<Entry>`, `Deleted<Entry>`) either.
 - `Entry` is a Laravel model, for an application that needs more: `parent_id` and `menu_order` to build a menu of
   pages, `author_id` for a byline. Queries of the application's own that don't start from `published` see every
   entry, drafts included. They are also where a row of a type this version doesn't know is an error: the model

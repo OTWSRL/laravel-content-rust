@@ -476,16 +476,8 @@ async fn a_name_in_any_script_is_its_own_tag(app: Application) -> laravel::Resul
     Ok(())
 }
 
-/// A program that doesn't look after foreign keys deletes a tag and leaves its row here, and SQLite gives
-/// the key to the next one that is made.
-#[laravel::test(app = create)]
-async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application) -> laravel::Result<()> {
-    if driver() != "sqlite" {
-        return Ok(());
-    }
-    account_as("Eve", "editor").await?;
-    let eves = enter(&app, "Eve").await;
-    // The same table without its foreign keys, as that program sees it.
+/// This package's table without its foreign keys, as a program sees it that doesn't look after them.
+async fn without_foreign_keys() -> laravel::Result<()> {
     let made: Vec<String> = db::table("sqlite_master")
         .filter(col("tbl_name").eq("content_terms") & col("sql").is_not_null())
         .order_by(col("type").desc())
@@ -503,18 +495,36 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
             .statement()
             .await?;
     }
-    let left = async |id: i64, kind: &str, slug: &str, default: Option<&str>| {
-        db::table("content_terms")
-            .insert(values! {
-                tag_id: id,
-                kind: kind,
-                slug: slug,
-                name_key: "0",
-                description: "",
-                default_of: default,
-            })
-            .await
-    };
+
+    Ok(())
+}
+
+/// A row of this package's beside the tag `id`, which isn't there.
+async fn left(id: i64, kind: &str, slug: &str, default: Option<&str>) -> laravel::Result<()> {
+    db::table("content_terms")
+        .insert(values! {
+            tag_id: id,
+            kind: kind,
+            slug: slug,
+            name_key: "0",
+            description: "",
+            default_of: default,
+        })
+        .await?;
+
+    Ok(())
+}
+
+/// A program that doesn't look after foreign keys deletes a tag and leaves its row here, and SQLite gives
+/// the key to the next one that is made.
+#[laravel::test(app = create)]
+async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application) -> laravel::Result<()> {
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    without_foreign_keys().await?;
     left(50, CATEGORY, "uncategorized", Some(CATEGORY)).await?;
     left(1, CATEGORY, "first", None).await?;
     left(2, TAG, "rust", None).await?;
@@ -541,6 +551,43 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
     assert_eq!(term(CATEGORY, "News").await?, 3);
     let filed = app.command("content:file-posts").await;
     filed.assert_exit_code(0);
+
+    Ok(())
+}
+
+/// A backup that is being put back while the site runs has this package's rows before the tags they are beside. A screen
+/// that is opened then has the tags it shows mended, and takes none of those rows away.
+#[laravel::test(app = create)]
+async fn a_backup_that_is_being_put_back_loses_nothing(app: Application) -> laravel::Result<()> {
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    without_foreign_keys().await?;
+    left(70, TAG, "harbour", None).await?;
+    left(80, TAG, "paint", None).await?;
+    for (id, name, kind) in [(80, "Paint", "colour"), (81, "Boats", TAG)] {
+        let row = values! { id: id, name: format!(r#"{{"en":"{name}"}}"#), slug: "{}", type: kind, order_column: 1 };
+        db::table("tags").insert(row).await?;
+    }
+    assert_eq!(visit(&app, &eves, "/admin/tags").await.status().as_u16(), 200);
+    let row_of = |id: i64| db::table("content_terms").filter(col("tag_id").eq(id));
+    for _ in 0..100 {
+        if row_of(80).count().await? == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let there = [
+        row_of(70).count().await?,
+        row_of(80).count().await?,
+        row_of(81).count().await?,
+    ];
+    assert_eq!(there, [1, 0, 1]);
+    // The command, which somebody runs, does.
+    app.command("content:mend-tags").await.assert_exit_code(0);
+    assert_eq!(row_of(70).count().await?, 0);
 
     Ok(())
 }

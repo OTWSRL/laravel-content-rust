@@ -7,6 +7,10 @@
 //! a second one of that name is made as soon as somebody types it. So whoever opens the tags or the
 //! categories, whose screens read all of them, has them mended when they see one ([`mend_later`]), and
 //! `content:mend-tags` does it at any time.
+//!
+//! What is left of a tag or an entry that isn't there is taken away by the command alone. A backup that is being put back
+//! while the site runs looks the same for as long as it takes, and with those rows would go every address, parent
+//! and description somebody wrote.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -83,13 +87,12 @@ pub(crate) async fn mend_later() {
     let begun = laravel::task::background(async move {
         let _runs = runs;
         let mut mended = Mended::default();
-        if let Err(error) = mended.every_tag(true).await {
+        if let Err(error) = mended.those_that_are_there(true).await {
             stopped(&error);
         }
-        if mended.tags > 0 || mended.entries > 0 {
+        if mended.tags > 0 {
             tracing::info!(
                 tags = %mended.tags,
-                entries = %mended.entries,
                 "Content: what this package keeps of categories and tags was made to fit them"
             );
         }
@@ -121,13 +124,19 @@ struct Mended {
 }
 
 impl Mended {
-    /// Goes through every tag, every row beside one and every entry's link once. One that `rests` gives the others as much
-    /// time as it takes, and ends when the application is told to stop.
-    async fn every_tag(&mut self, rests: bool) -> laravel::Result<()> {
+    /// Goes through every tag, and every row beside one that is none of this package's any more. One that `rests` gives the
+    /// others as much time as it takes, and ends when the application is told to stop.
+    async fn those_that_are_there(&mut self, rests: bool) -> laravel::Result<()> {
         self.tags_without_theirs(rests).await?;
-        self.rows_without_a_tag(rests).await?;
 
-        self.links_without_an_entry(rests).await
+        self.rows_of(col("tags.id").is_not_null(), rests).await
+    }
+
+    /// Takes away what is left of the tags and the entries that are gone.
+    async fn those_that_are_gone(&mut self) -> laravel::Result<()> {
+        self.rows_of(col("tags.id").is_null(), false).await?;
+
+        self.links_without_an_entry().await
     }
 
     async fn tags_without_theirs(&mut self, rests: bool) -> laravel::Result<()> {
@@ -149,14 +158,15 @@ impl Mended {
         }
     }
 
-    async fn rows_without_a_tag(&mut self, rests: bool) -> laravel::Result<()> {
+    /// The rows beside a tag that isn't one of this package's, of those `which`.
+    async fn rows_of(&mut self, which: db::Condition, rests: bool) -> laravel::Result<()> {
         let mut after = i64::MIN;
         loop {
             let began = Instant::now();
             let ours = term::is_a(TermKind::Category) | term::is_a(TermKind::Tag);
             let rows = db::table(TERMS)
                 .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-                .filter((col("tags.type").is_null() | !ours) & col("content_terms.tag_id").gt(after));
+                .filter((col("tags.type").is_null() | !ours) & which.clone() & col("content_terms.tag_id").gt(after));
             let rows: Vec<i64> = looked(page_of(rows, "content_terms.tag_id").pluck("content_terms.tag_id")).await?;
             let Some(last) = rows.last() else {
                 return Ok(());
@@ -170,7 +180,7 @@ impl Mended {
     }
 
     /// An entry's key is never another's, so what a deleted one left is nobody's.
-    async fn links_without_an_entry(&mut self, rests: bool) -> laravel::Result<()> {
+    async fn links_without_an_entry(&mut self) -> laravel::Result<()> {
         #[derive(db::FromRow)]
         struct Gone {
             entry: Loose<i64>,
@@ -179,7 +189,6 @@ impl Mended {
         let pivot = term::pivot();
         let mut after = i64::MIN;
         loop {
-            let began = Instant::now();
             let links = pivot
                 .of_entries()
                 .left_join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
@@ -209,7 +218,6 @@ impl Mended {
                     }
                 }
             }
-            unfiled::rested(began, rests).await?;
         }
     }
 
@@ -241,7 +249,8 @@ pub(crate) struct MendTags;
 impl Command for MendTags {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
         let mut mended = Mended::default();
-        mended.every_tag(false).await?;
+        mended.those_that_are_there(false).await?;
+        mended.those_that_are_gone().await?;
         match mended.tags {
             0 => console.success("Every category and tag is found by its name."),
             1 => console.success("1 category or tag had changed, and is found by its name now."),
