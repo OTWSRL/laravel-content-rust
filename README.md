@@ -259,7 +259,7 @@ What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did
 one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
 
 - **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
-- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, or runs `content:file-posts`: either puts every post without a category under the default one, the old ones too.
+- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
@@ -795,14 +795,25 @@ have neither.
   is why nothing of it begins by itself. It counts what is left of tags and entries that are gone, and takes that away with
   `--forget` alone, each looked at once more behind a lock. Where that is most of what there is, as with half a backup, it
   refuses, and does it with `--forget --most` (`entries_that_are_on_their_way_back_keep_what_they_carry`).
+- **An entry that the application deletes inside a long transaction of its own** has what it carries taken off in it, one link
+  a statement, each by its whole key, so that nobody else waits (`a_post_deleted_in_a_long_transaction_stops_nobody`). MySQL
+  leaves one case: where that link is the first on a page of its index, it holds the end of the page before as well.
+  If that is where the links of new posts go, whoever adds one meanwhile is told after eight seconds that it took too long.
+  It takes a category newer than every other tag in use, a post with tags that only it has, and the edge of a page
+  between them: 2 of 1,500 deletions laid out so. MariaDB held it in none of 1,500, and PostgreSQL holds no such place. So keep a
+  transaction that deletes posts short.
 - **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
   This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
   takes it away. What the application makes itself gets the number, and nothing of the row
-  (`a_number_that_is_given_again_brings_nothing_with_it`).
-- **Leave the default category to its screen.** A query that deletes it, or gives it another type, leaves its posts under none, and
-  nobody hears of it. A post that needs a default next makes one again, and the log says then that `content:file-posts` puts
-  the others under it (`the_log_says_when_the_default_category_was_lost`).
+  (`a_number_that_is_given_again_brings_nothing_with_it`). What Spatie's own table says is on an entry is on it: posts of the
+  one that is gone, still in `taggables` under that number, are under the new one, as in every use of Spatie's package. So
+  run `--forget` after such an import and before anything is made.
+- **A category that the application deletes, or gives another type, through its model** leaves the posts that had no other
+  under none. That is written down, and whoever opens the posts, a post or the categories a minute later or more has them put
+  under the default one (`posts_whose_category_the_application_took_away_are_filed_again`). Nobody hears of a query that does
+  it: run `content:file-posts` after one. Where it was the default category, a post that needs one next makes it again, and the
+  log says then to run that (`the_log_says_when_the_default_category_was_lost`).
 - **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
   no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
   entry first, or run `content:mend-tags --forget`. (On MySQL and MariaDB one more way leaves such a row: a tag that somebody
@@ -818,7 +829,8 @@ Left as it is:
   since the name in the box is no longer the tag's.
 - **Two tags can come to share a name**, when both are renamed to it in the same moment, or one is while a post
   that types it is saved, or the application makes one of its own, in a change of its own, in the moment somebody types
-  it. Their slugs differ, and either can be renamed or deleted. Two that are ADDED here at once are one: the index on the slug sees to that.
+  it. Their slugs differ, and either can be renamed or deleted. Two that are ADDED here at once are one: the index on the
+  slug sees to that.
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
 - **A name is found by the language it was written for.** After `CONTENT_LOCALE` is changed on a site whose tags have

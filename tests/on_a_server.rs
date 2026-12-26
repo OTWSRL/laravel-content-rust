@@ -364,6 +364,33 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
     .await
 }
 
+/// The application makes five tags at once whose names make one address. Each of them has one of its own soon: whoever
+/// comes second to an address looks for the next that is free.
+#[laravel::test]
+async fn tags_of_one_address_that_are_made_at_once_all_have_one() -> laravel::Result<()> {
+    with_a_database("content_one_address", str::to_owned, async |app| {
+        for round in 0..6 {
+            let names =
+                ["Zeed", "Z\u{e9}ed", "Z\u{e8}ed", "Z\u{ea}ed", "Z\u{eb}ed"].map(|name| format!("{name} {round}"));
+            let made = names.map(|name| {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    app.scope(async || Tags::new("en")?.create(json!({ "en": name }), Some(TAG)).await)
+                        .await
+                })
+            });
+            for one in made {
+                one.await??;
+            }
+            let of_it = db::table("content_terms").filter(col("slug").like(format!("zeed-{round}%")));
+            assert_eq!(of_it.count().await?, 5, "in round {round}");
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 /// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`, but for the
 /// first `lets_through`.
 #[derive(Debug, Clone, Default)]
@@ -453,34 +480,60 @@ async fn line_of(words: &str) -> String {
 
 /// Has the database refuse every row of `table` as it does one it has no room for, until [`takes_again`].
 async fn has_no_room(table: &str) -> laravel::Result<()> {
+    refuses(
+        table,
+        "could not extend file: No space left on device",
+        "53100",
+        "HY000' set mysql_errno = 1114",
+    )
+    .await
+}
+
+/// The same as a server does that is no use any more: another has taken its place, or it is being stopped.
+async fn is_of_no_use(table: &str) -> laravel::Result<()> {
+    refuses(
+        table,
+        "cannot execute INSERT in a read-only transaction",
+        "25006",
+        "08S01' set mysql_errno = 1053",
+    )
+    .await
+}
+
+/// How often a transaction is begun to end a change whose connection is taken for lost: by the code of
+/// [`is_of_no_use`] it is on MySQL and MariaDB.
+fn ends_from_outside() -> usize {
+    usize::from(driver() != "postgres")
+}
+
+async fn refuses(table: &str, says: &str, state: &str, of_mysql: &str) -> laravel::Result<()> {
     if driver() == "postgres" {
-        run(
-            "create function is_full() returns trigger language plpgsql as $$ begin raise exception \
-             'could not extend file: No space left on device' using errcode = '53100'; end $$"
-                .to_owned(),
-        )
+        run(format!(
+            "create function refuses() returns trigger language plpgsql as $$ begin raise exception '{says}' \
+             using errcode = '{state}'; end $$"
+        ))
         .await?;
         return run(format!(
-            "create trigger is_full before insert on {table} for each row execute function is_full()"
+            "create trigger refuses before insert on {table} for each row execute function refuses()"
         ))
         .await;
     }
 
     run(format!(
-        "create trigger is_full before insert on {table} for each row \
-         signal sqlstate 'HY000' set mysql_errno = 1114, message_text = 'The table is full'"
+        "create trigger refuses before insert on {table} for each row \
+         signal sqlstate '{of_mysql}, message_text = '{says}'"
     ))
     .await
 }
 
 async fn takes_again(table: &str) -> laravel::Result<()> {
     let of = if driver() == "postgres" {
-        format!(" on {table}; drop function is_full()")
+        format!(" on {table}; drop function refuses()")
     } else {
         String::new()
     };
 
-    run(format!("drop trigger is_full{of}")).await
+    run(format!("drop trigger refuses{of}")).await
 }
 
 async fn run(sql: String) -> laravel::Result<()> {
@@ -551,6 +604,15 @@ async fn posts_are_left_for_later(
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
 
+    // A server that is of no use any more: one sign, and one try with all of them.
+    takes_again("taggables").await?;
+    is_of_no_use("taggables").await?;
+    begun.since();
+    has_them_filed(app, eves).await?;
+    line_of(LEFT_FOR_NOW).await;
+    assert_eq!(begun.since(), 1 + 1 + ends_from_outside());
+    assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
+
     // Gone altogether: one try, which the framework makes twice. So it is where it goes once the first sign is given,
     // with the posts themselves: none of them is asked for alone.
     takes_again("taggables").await?;
@@ -583,6 +645,10 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
     begun.since();
     app.command("content:mend-tags").await.assert_exit_code(1);
     assert_eq!(begun.since(), 5, "five in a row");
+    takes_again("content_terms").await?;
+    is_of_no_use("content_terms").await?;
+    app.command("content:mend-tags").await.assert_exit_code(1);
+    assert_eq!(begun.since(), 1 + ends_from_outside(), "a server that is of no use");
     takes_again("content_terms").await?;
 
     begun.is_away.store(true, Ordering::SeqCst);
