@@ -18,6 +18,8 @@ use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status};
 use serde_json::json;
 use spatie_tags::{HasTags, Tags};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 const TAG: &str = "content_tag";
 const NOW: &str = "2026-12-22T10:00:00Z";
@@ -188,21 +190,7 @@ async fn searches_beside_a_guest(app: &Application) -> laravel::Result<()> {
         account_as(&name, "editor").await?;
         people.push(enter(app, &name).await);
     }
-    let (let_go, waits) = tokio::sync::oneshot::channel::<()>();
-    let holds = laravel::task::spawn(async {
-        db::transaction(async |tx| {
-            let (hold, end) = if driver() == "postgres" {
-                ("lock table tags in access exclusive mode", "select 1")
-            } else {
-                ("lock tables tags write", "unlock tables")
-            };
-            tx.query(hold).unprepared().await?;
-            let _ = waits.await;
-            tx.query(end).unprepared().await.map(drop)
-        })
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (let_go, holds) = the_tags_are_held().await;
     let searches = async |person: usize| {
         let search = |path| visit(app, &people[person], path);
 
@@ -213,7 +201,7 @@ async fn searches_beside_a_guest(app: &Application) -> laravel::Result<()> {
     };
     let beside = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let at_it = at_the_tags().await?;
+        let at_it = at_the_tags("content_searches").await?;
         let begun = Instant::now();
         let adas = enter(app, "Ada").await;
         visit(app, &adas, "/admin/pages").await.assert_ok();
@@ -235,16 +223,77 @@ async fn searches_beside_a_guest(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// How many sessions wait for the table of the tags.
-async fn at_the_tags() -> laravel::Result<u64> {
+/// Has something hold the table of the tags until it is told to let go.
+async fn the_tags_are_held() -> (oneshot::Sender<()>, JoinHandle<laravel::Result<()>>) {
+    let (let_go, waits) = oneshot::channel::<()>();
+    let holds = laravel::task::spawn(async {
+        db::transaction(async |tx| {
+            let (hold, end) = if driver() == "postgres" {
+                ("lock table tags in access exclusive mode", "select 1")
+            } else {
+                ("lock tables tags write", "unlock tables")
+            };
+            tx.query(hold).unprepared().await?;
+            let _ = waits.await;
+            tx.query(end).unprepared().await.map(drop)
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    (let_go, holds)
+}
+
+/// A client that leaves in the middle of its search, as every letter that is typed has one do, leaves the statement at
+/// the server, and that has its connection until it is through.
+#[laravel::test]
+async fn a_search_that_nobody_waits_for_any_more_keeps_its_place() -> laravel::Result<()> {
+    with_a_database("content_hung_up", str::to_owned, async |app| {
+        account_as("Ada", "administrator").await?;
+        account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let adas = enter(app, "Ada").await;
+        visit(app, &adas, "/admin/pages").await.assert_ok();
+        let (let_go, holds) = the_tags_are_held().await;
+        for path in [
+            "/admin/tags?s=ru",
+            "/admin/tags/names?lookup=tags&s=ru",
+            "/admin/categories?s=ru",
+        ] {
+            for _ in 0..4 {
+                let left = tokio::time::timeout(Duration::from_millis(150), visit(app, &eves, path)).await;
+                assert!(left.is_err(), "{path} was answered");
+            }
+        }
+        let at_it = at_the_tags("content_hung_up").await?;
+        let begun = Instant::now();
+        let entered = tokio::time::timeout(Duration::from_secs(5), async {
+            visit(app, &adas, "/admin/pages").await.assert_ok();
+        });
+        let entered = entered.await.map(|()| begun.elapsed());
+        let _ = let_go.send(());
+        holds.await??;
+        assert_eq!(at_it, 1, "one search of one person's is at the table");
+        assert!(entered.is_ok(), "nobody else was served");
+
+        // The one that went on gives its place back.
+        visit(app, &eves, "/admin/tags?s=ru").await.assert_ok();
+
+        Ok(())
+    })
+    .await
+}
+
+/// How many sessions wait for the table of the tags in the database `of`.
+async fn at_the_tags(of: &str) -> laravel::Result<u64> {
     if driver() == "postgres" {
-        let waits = col("wait_event_type").eq("Lock") & col("query").like("%tags%");
+        let waits = col("wait_event_type").eq("Lock") & col("query").like("%tags%") & col("datname").eq(of);
 
         return db::table("pg_stat_activity").filter(waits).count().await;
     }
 
     db::table("information_schema.processlist")
-        .filter(col("state").like("Waiting for table%"))
+        .filter(col("state").like("Waiting for table%") & col("db").eq(of))
         .count()
         .await
 }

@@ -242,102 +242,100 @@ impl<U: AdminUser> Entries<U> {
     }
 }
 
-impl<U: AdminUser> Entries<U> {
-    async fn listed(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
-        let editing = self.editing(request).await?;
-        let now = laravel::now().timestamp();
-        let view = query.view.as_deref();
-        let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
-        let mut entries = db::table(TABLE).filter(of_kind(self.kind)).filter(in_view(view, now));
-        if let Some(theirs) = shown_to(editing.sight(), now) {
-            entries = entries.filter(theirs);
-        }
-        if let Some(month) = month {
-            entries = entries.filter(Entry::month.eq(month));
-        }
-        // A category, with those under it: what the filter's own list shows below it.
-        let category = query.filters.get(CATEGORY).and_then(|key| form::entry_id(key));
-        if let (Kind::Post, Some(category)) = (self.kind, category) {
-            let tree = term::tree().await?;
-            let branch: Vec<i64> = tree.branch(category).iter().map(|category| category.id).collect();
-            entries = entries.filter(Entry::id.is_in(term::filed_under(branch)));
-        }
-        // Where only a view and a month choose, the counts already read say how many there are.
-        let total = match (&query.search, category) {
-            (search, category) if search.is_some() || category.is_some() => {
-                if let Some(search) = search {
-                    entries = entries.filter(Entry::title.contains(search));
-                }
-                match entries.count().await {
-                    Ok(found) => found,
-                    // Text the table's character set can't hold is in no title: nothing found.
-                    Err(error) if not_in_the_column(&error) => {
-                        return Ok(Listing {
-                            rows: Vec::new(),
-                            total: 0,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            _ => self.summary(request).await?.count(view, month),
-        };
-        // The key settles the order of equal rows, so a row is on one page and one page only.
-        let entries = match query.sort.as_ref().map(|sort| (sort.column.as_str(), sort.descending)) {
-            Some(("title", false)) => entries.order_by(Entry::title.asc()).order_by(Entry::id.asc()),
-            Some(("title", true)) => entries.order_by(Entry::title.desc()).order_by(Entry::id.desc()),
-            Some(("date", false)) => entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc()),
-            _ => entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc()),
-        };
-        let page: Vec<Listed> = entries
-            .select([
-                "id",
-                "title",
-                "status",
-                "trashed_status",
-                "author_id",
-                "published_at",
-                "updated_at",
-            ])
-            .add_select([known_as()])
-            .for_page(query.page, query.per_page)
-            .get()
-            .await?;
-        let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
-        let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
-        let filed = match self.kind {
-            Kind::Post => term::filed(&page.iter().map(|listed| listed.id).collect::<Vec<_>>()).await?,
-            Kind::Page => BTreeMap::new(),
-        };
-        let zone = Zone::of_application();
-        let rows = page
-            .into_iter()
-            // The database chose the rows, by the one condition the counts, the months and a
-            // search's total are taken from: a row is in all of them or in none. What each row is
-            // (public, scheduled, a draft) is read here from the row, with the database's own
-            // word on whether it is a row this version knows.
-            .map(|listed| (listed.standing(), listed))
-            .map(|(standing, listed)| {
-                let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
-                let mut row = Row::new(listed.id)
-                    .cell("title", &listed.title.0)
-                    .cell("author", author)
-                    .cell("date", listed.date(&standing, now, &zone));
-                if self.kind == Kind::Post {
-                    let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
-                    row = row
-                        .cell(CATEGORIES, names_of(&filed.categories))
-                        .cell(TAG_NAMES, names_of(&filed.tags));
-                }
-                // An entry in the Trash is restored before it is edited, as in WordPress.
-                let open = editing.may_edit(&standing) && !standing.in_trash();
-
-                if open { row } else { row.locked() }
-            })
-            .collect();
-
-        Ok(Listing { rows, total })
+/// The page of the list of a `kind` that `query` asks for, as somebody who may do what `editing` says sees it.
+async fn listed<U: AdminUser>(kind: Kind, editing: Editing, query: ListQuery) -> laravel::Result<Listing> {
+    let now = laravel::now().timestamp();
+    let view = query.view.as_deref();
+    let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
+    let mut entries = db::table(TABLE).filter(of_kind(kind)).filter(in_view(view, now));
+    if let Some(theirs) = shown_to(editing.sight(), now) {
+        entries = entries.filter(theirs);
     }
+    if let Some(month) = month {
+        entries = entries.filter(Entry::month.eq(month));
+    }
+    // A category, with those under it: what the filter's own list shows below it.
+    let category = query.filters.get(CATEGORY).and_then(|key| form::entry_id(key));
+    if let (Kind::Post, Some(category)) = (kind, category) {
+        let tree = term::tree().await?;
+        let branch: Vec<i64> = tree.branch(category).iter().map(|category| category.id).collect();
+        entries = entries.filter(Entry::id.is_in(term::filed_under(branch)));
+    }
+    // Where only a view and a month choose, the counts already read say how many there are.
+    let total = match (&query.search, category) {
+        (search, category) if search.is_some() || category.is_some() => {
+            if let Some(search) = search {
+                entries = entries.filter(Entry::title.contains(search));
+            }
+            match entries.count().await {
+                Ok(found) => found,
+                // Text the table's character set can't hold is in no title: nothing found.
+                Err(error) if not_in_the_column(&error) => {
+                    return Ok(Listing {
+                        rows: Vec::new(),
+                        total: 0,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        _ => summary(kind, editing.sight()).await?.count(view, month),
+    };
+    // The key settles the order of equal rows, so a row is on one page and one page only.
+    let entries = match query.sort.as_ref().map(|sort| (sort.column.as_str(), sort.descending)) {
+        Some(("title", false)) => entries.order_by(Entry::title.asc()).order_by(Entry::id.asc()),
+        Some(("title", true)) => entries.order_by(Entry::title.desc()).order_by(Entry::id.desc()),
+        Some(("date", false)) => entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc()),
+        _ => entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc()),
+    };
+    let page: Vec<Listed> = entries
+        .select([
+            "id",
+            "title",
+            "status",
+            "trashed_status",
+            "author_id",
+            "published_at",
+            "updated_at",
+        ])
+        .add_select([known_as()])
+        .for_page(query.page, query.per_page)
+        .get()
+        .await?;
+    let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
+    let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
+    let filed = match kind {
+        Kind::Post => term::filed(&page.iter().map(|listed| listed.id).collect::<Vec<_>>()).await?,
+        Kind::Page => BTreeMap::new(),
+    };
+    let zone = Zone::of_application();
+    let rows = page
+        .into_iter()
+        // The database chose the rows, by the one condition the counts, the months and a
+        // search's total are taken from: a row is in all of them or in none. What each row is
+        // (public, scheduled, a draft) is read here from the row, with the database's own
+        // word on whether it is a row this version knows.
+        .map(|listed| (listed.standing(), listed))
+        .map(|(standing, listed)| {
+            let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
+            let mut row = Row::new(listed.id)
+                .cell("title", &listed.title.0)
+                .cell("author", author)
+                .cell("date", listed.date(&standing, now, &zone));
+            if kind == Kind::Post {
+                let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
+                row = row
+                    .cell(CATEGORIES, names_of(&filed.categories))
+                    .cell(TAG_NAMES, names_of(&filed.tags));
+            }
+            // An entry in the Trash is restored before it is edited, as in WordPress.
+            let open = editing.may_edit(&standing) && !standing.in_trash();
+
+            if open { row } else { row.locked() }
+        })
+        .collect();
+
+    Ok(Listing { rows, total })
 }
 
 impl<U: AdminUser> Resource for Entries<U> {
@@ -442,13 +440,15 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
+        let editing = self.editing(request).await?;
+        let listed = listed::<U>(self.kind, editing, query.clone());
         // No index answers either: every title there is, is read.
         let by_title = query.search.is_some() || query.sort.as_ref().is_some_and(|sort| sort.column == "title");
         if by_title {
-            return look_in_turn(request, self.listed(request, query)).await;
+            return look_in_turn(request, listed).await;
         }
 
-        self.listed(request, query).await
+        listed.await
     }
 
     async fn bulk(&self, request: &Request, action: &str, ids: &[String]) -> laravel::Result<Notice> {

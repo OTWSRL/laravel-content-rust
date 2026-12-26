@@ -1138,10 +1138,11 @@ impl<U: AdminUser> Resource for Terms<U> {
 
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
         // Spatie's table has an index on neither the type nor the names: each reads every tag there is.
-        let (shown, total) = look_in_turn(request, async {
-            match self.kind {
-                TermKind::Category => categories_listed(query).await,
-                TermKind::Tag => tags_listed(query).await,
+        let (kind, query) = (self.kind, query.clone());
+        let (shown, total) = look_in_turn(request, async move {
+            match kind {
+                TermKind::Category => categories_listed(&query).await,
+                TermKind::Tag => tags_listed(&query).await,
             }
         })
         .await?;
