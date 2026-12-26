@@ -460,6 +460,26 @@ async fn a_preview_has_ones_own_words(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Words that can't be shown as they were typed are an error, and not the page with the ones from before.
+#[laravel::test(app = create)]
+async fn words_that_cannot_be_read_are_not_the_old_ones(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let arts = enter(&app, "Art").await;
+    let id = plant(Kind::Post, &people.author, "Stored", Status::Draft, moment(NOW))
+        .await?
+        .id;
+    let mark = typed(&app, &arts, id, ["Typed", "<p>Typed</p>", ""]).await;
+    db::table("content_autosaves")
+        .filter(col("entry_id").eq(id))
+        .update(values! { body: "<p>Cut" })
+        .await?;
+    let answer = get(&app, &arts, &format!("/admin/posts/{id}/preview/{mark}")).await;
+    assert_eq!(status(&answer), 500);
+    assert!(!answer.text().contains("<h1>"), "{}", answer.text());
+
+    Ok(())
+}
+
 /// A preview is looked at: nothing of the entry, of what is kept beside it, or of the next save is another by it.
 #[laravel::test(app = create)]
 async fn a_preview_changes_nothing(app: Application) -> laravel::Result<()> {
