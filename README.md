@@ -58,7 +58,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are three migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are five migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -121,6 +121,14 @@ neither:
 
 The fourth adds a column to `content_entries`, `featured_media`: see "Upgrading from 0.1" for what that takes on a
 table with entries in it.
+
+The fifth is for what entries said before and what somebody types ("Earlier versions, and what is typed"). It adds three
+columns to `content_entries` and one to `content_state`, and then makes `content_revisions` and `content_autosaves`.
+Where the application has a table by one of those two names it changes nothing and stops, and says what to do, as the
+third does. The columns come first since they wait for whoever is at the entries, and that is where a run is most likely
+to be cut short: the next run goes on there by itself, also on MySQL and MariaDB. One that was cut short later leaves a
+table on those two, and the next one says what to do (`a_run_that_was_cut_short_is_made_good_wherever_it_ended` ends one
+after each of its statements).
 
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
@@ -257,7 +265,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.2
 
-- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A database that has another table by one of those two names is left as it is: the migration stops and names it.
+- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
 - **Run `migrate` before the first page.** The new program shows no form of an entry until it has run. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; what it saves meanwhile is not in the history, and who wrote those words is shown as a dash.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
@@ -817,6 +825,20 @@ have neither.
   It takes a category newer than every other tag in use, a post with tags that only it has, and the edge of a page
   between them: 2 of 1,500 deletions laid out so. MariaDB held it in none of 1,500, and PostgreSQL holds no such place. So keep a
   transaction that deletes posts short.
+- **On MySQL and MariaDB such a transaction can keep changes of other entries' words waiting,** until it is through. The
+  database takes an entry's earlier versions along with it, and these two lock the place where they look for them. The next
+  version of the entries beside it, in the order of their numbers, goes into that place: of the nearest older one that has
+  versions, of those without versions between that one and the deleted one, and of the newer ones up to the next that has
+  versions (all newer ones, where none has). Where the deleted one has versions itself, only the newer ones wait.
+  - Whoever changes the title, the text or the excerpt of one of these meanwhile is told after eight seconds that it took too
+    long and that nothing was changed. What they typed stays in the form, and can be sent again once the transaction is
+    through.
+  - The place of what somebody types and hasn't saved is locked in the same way, between the entries somebody has such
+    words of. The form says that it can't be kept, and tries again a minute later.
+  - Adding an entry, and a save that leaves the three texts as they were, wait for none of this, nor do entries outside
+    that place (`changed_words_wait_for_a_deletion_beside_them_and_for_no_other`).
+  - To avoid it, delete entries in a short transaction that does nothing else. A deletion in the admin has eight seconds at
+    most. PostgreSQL locks no such place. On SQLite, which has one writer, every save waits for any transaction that writes.
 - **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
   This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
@@ -920,8 +942,10 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
   the mark doesn't fit, and the version has a dash and the date of the entry's last change: not a wrong name.
 - **`CONTENT_REVISIONS` are kept of each entry**, twenty-five unless you say otherwise. What is beyond that is deleted a
   moment after the save, in the background, the oldest first; until then the admin shows and counts no more than the
-  setting says. With `none` a save keeps nothing. With `all` nothing is ever deleted: mind that the text of an entry
-  may be 500,000 characters long, and somebody who may edit it can save it as often as they like.
+  setting says. Where something else holds one of them for longer than eight seconds they are left, the log says so, and
+  the next save of a text of that entry has them deleted. With `none` a save keeps nothing. With `all` nothing is ever
+  deleted: mind that the text of an entry may be 500,000 characters long, and somebody who may edit it can save it as
+  often as they like.
 - **A lowered setting** is what the screens go by at once. The rows it leaves over are deleted the next time somebody
   saves a changed text, by background work that goes through all entries and rests between them, or right away by
   `content:prune-revisions`, which says how many it deleted and can run while the site does.
@@ -1404,7 +1428,8 @@ holds nothing.
 - **The history of an entry holds what its save holds.** The version is written by the save itself, under the entry's
   row. What is beyond `CONTENT_REVISIONS` is deleted afterwards by one piece of work for each running copy, which looks
   the rows up with nothing held and deletes them by their keys, fifty at a time: no save waits for it
-  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`).
+  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`). It waits eight seconds for whoever
+  holds one of them, and is there for the other entries then (`a_version_that_something_holds_keeps_no_others`).
 - **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
   each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,
   two points down.) PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
@@ -1546,9 +1571,9 @@ reads the admin with exists. The workflow has never run.
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
-change ask of their server is run on PostgreSQL 11 as well, the oldest version the package was run on. The servers are
-containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771
-and 33772 of this machine. No variable names another project or port.
+change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, the oldest version the
+package was run on. The servers are containers from `tests/databases.yml`: the Compose project `content-tests`, on ports
+54771, 54772 (PostgreSQL 11), 33771 and 33772 of this machine. No variable names another project or port.
 
 Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,

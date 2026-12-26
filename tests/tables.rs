@@ -40,6 +40,9 @@ async fn migrated(before: impl AsyncFn(&mut Transaction<'_>) -> laravel::Result<
     answer.lock().unwrap().take().expect("the migration was run")
 }
 
+/// The two tests of this file don't run beside each other: one of them changes the format of the rows for the whole server.
+static SERVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn has(table: &str) -> laravel::Result<bool> {
     db::connection(&driver())?.schema().has_table(table).await
 }
@@ -55,6 +58,7 @@ async fn said(sql: &'static str) -> laravel::Result<Vec<String>> {
 /// whatever becomes of the test's transaction, so what follows starts from what came before.
 #[laravel::test(app = create)]
 async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> laravel::Result<()> {
+    let _alone = SERVER.lock().await;
     // The application has none of them: all three are made.
     migrated(async |_| Ok(())).await?;
     for table in ["tags", "taggables", "content_terms", "content_state"] {
@@ -321,7 +325,7 @@ async fn what_spatie_didnt_come_to_is_made() -> laravel::Result<()> {
 }
 
 /// A server whose rows are in the older format takes no index of more than 767 bytes. The format
-/// is the whole server's, so this is no test of its own, beside which another could run.
+/// is the whole server's: see [`SERVER`].
 async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<()> {
     let before = said("select @@global.innodb_default_row_format as said").await?;
     let formatted = async |format: &str| {
@@ -387,6 +391,7 @@ async fn gives_way(says: &str, tables: impl Iterator<Item = &str>) -> laravel::R
 /// ones get: whoever does what `migrate` says has both, and every row of theirs.
 #[laravel::test]
 async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Result<()> {
+    let _alone = SERVER.lock().await;
     type Makes = fn(&mut Blueprint);
     let tags: Makes = |table| {
         table.id();

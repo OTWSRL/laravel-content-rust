@@ -15,16 +15,22 @@ use laravel::config::Config;
 use laravel::console::{Command, Console, clap};
 use laravel::container::Inject;
 use laravel::db::{self, col};
+use otwdesign_admin::change_within;
 
+use crate::bulk::holds_what_it_passes;
 use crate::config::ContentConfig;
 use crate::history::REVISIONS;
-use crate::unfiled::{STATE, rested, the_row};
+use crate::unfiled::{STATE, looked, rested, the_row};
 
 /// How many versions one statement deletes: their texts may be half a million characters each.
 const AT_ONCE: u64 = 50;
 
 /// How many entries one look at them counts the versions of.
 const LOOKED_AT: u64 = 500;
+
+/// How long one deletion may take, in seconds, the wait for whoever holds a version included. The work is the only one of
+/// its kind in the process: waiting without an end for one version, it would be the last.
+const TAKES: u16 = 8;
 
 /// How many earlier versions of an entry are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,42 +178,52 @@ fn failed(error: &laravel::Error) {
 /// Deletes the versions of the entry `id` beyond `limit`, the oldest first in the end, and returns how many.
 ///
 /// They are looked up with nothing held and then deleted by their keys, [`AT_ONCE`] in a statement that is a change of
-/// its own. A save of another entry waits for none of it; MySQL and MariaDB read a table of a hundred rows or so whole
-/// for that many keys, and there it waits for the one statement.
+/// its own. A save of another entry waits for none of it.
 async fn beyond(id: i64, limit: Limit) -> laravel::Result<u64> {
     let Some(most) = limit.most() else {
         return Ok(0);
     };
     let mut deleted = 0;
     loop {
-        let old: Vec<i64> = db::table(REVISIONS)
+        let old = db::table(REVISIONS)
             .filter(col("entry_id").eq(id))
             .order_by(col("id").desc())
             .limit(AT_ONCE)
             .offset(most)
-            .use_write_connection()
-            .pluck("id")
-            .await?;
+            .use_write_connection();
+        let old: Vec<i64> = looked(old.pluck("id")).await?;
         if old.is_empty() {
             return Ok(deleted);
         }
         let last = (old.len() as u64) < AT_ONCE;
-        deleted += db::table(REVISIONS).filter(col("id").is_in(old)).delete().await?;
+        deleted += change_within(TAKES, delete_by_key(old)).await?;
         if last {
             return Ok(deleted);
         }
     }
 }
 
+/// Deletes the versions `ids`, and holds no others.
+async fn delete_by_key(ids: Vec<i64>) -> laravel::Result<u64> {
+    if holds_what_it_passes() {
+        // Left to choose, these two read a small table whole for that many keys, and wait for every version somebody
+        // holds in it.
+        return db::query!(
+            "delete versions from content_revisions versions force index (primary) \
+             where versions.id in ({...ids})"
+        )
+        .delete()
+        .await;
+    }
+
+    db::table(REVISIONS).filter(col("id").is_in(ids)).delete().await
+}
+
 /// Goes through all entries, where the setting keeps fewer versions than the last time somebody did.
 async fn lowered(limit: Limit) -> laravel::Result<()> {
     let most = limit.most().map(i64::try_from).transpose()?;
-    let kept: Option<i64> = db::table(STATE)
-        .filter(the_row())
-        .use_write_connection()
-        .value::<Option<i64>>("revisions_kept")
-        .await?
-        .flatten();
+    let kept = db::table(STATE).filter(the_row()).use_write_connection();
+    let kept: Option<i64> = looked(kept.value::<Option<i64>>("revisions_kept")).await?.flatten();
     if kept == most {
         return Ok(());
     }
@@ -226,12 +242,11 @@ async fn lowered(limit: Limit) -> laravel::Result<()> {
 
 /// Writes down that no entry has more versions than `most`.
 async fn note(most: Option<i64>) -> laravel::Result<()> {
-    db::table(STATE)
+    let noted = db::table(STATE)
         .filter(the_row())
-        .update(db::values! { revisions_kept: most })
-        .await?;
+        .update(db::values! { revisions_kept: most });
 
-    Ok(())
+    change_within(TAKES, noted).await.map(drop)
 }
 
 /// How many versions an entry has.
@@ -250,15 +265,14 @@ async fn everywhere(limit: Limit, rests: bool) -> laravel::Result<u64> {
     let (mut after, mut deleted) = (0, 0);
     loop {
         let mut began = Instant::now();
-        let entries: Vec<Counted> = db::table(REVISIONS)
+        let entries = db::table(REVISIONS)
             .filter(col("entry_id").gt(after))
             .select((col("entry_id"), db::col("*").count().alias("versions")))
             .group_by(["entry_id"])
             .order_by(col("entry_id").asc())
             .limit(LOOKED_AT)
-            .use_write_connection()
-            .get()
-            .await?;
+            .use_write_connection();
+        let entries: Vec<Counted> = looked(entries.get()).await?;
         let Some(last) = entries.last() else {
             return Ok(deleted);
         };

@@ -266,7 +266,7 @@ done 3<<LIST
 $SERVERS
 LIST
 step "What a migration and a change ask of their server, on PostgreSQL 11"
-CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked --test tables --test upgrade --test on_a_server --test left_behind
+CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
 
 packed_crate
 

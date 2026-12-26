@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,9 +15,10 @@ use common::server::with_a_database;
 use common::*;
 use laravel::db::{self, AssertSqlSafe, col, values};
 use laravel::foundation::Application;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status};
-use serde_json::json;
+use serde_json::{Value, json};
 use spatie_tags::{HasTags, Tag, Tags};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -29,6 +31,8 @@ const NOW: &str = "2026-12-22T10:00:00Z";
 ///
 /// MySQL and MariaDB lock what is behind the last row where they look for the links of an entry, and that is where
 /// every new post's links go. In a small table they read all there is for a statement that names many of them.
+///
+/// Changed words are another matter: [`changed_words_wait_for_a_deletion_beside_them_and_for_no_other`].
 #[laravel::test]
 async fn a_post_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
     with_a_database("content_long_transaction", str::to_owned, deletes_and_goes_on).await
@@ -85,12 +89,19 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
         &eves,
         "posts",
         stays,
-        &[("title", "Saved"), ("status", "draft"), ("tags", "Go")],
+        &[
+            ("title", "Stays"),
+            ("body", "<p>Stays</p>"),
+            ("status", "pending"),
+            ("tags", "Go"),
+        ],
     )
     .await
     .assert_redirect();
     assert_eq!(names_on(titled("New").await?.id).await?, ["Go", "Rust"]);
-    assert_eq!(names_on(titled("Saved").await?.id).await?, ["Go"]);
+    let saved = titled("Stays").await?;
+    assert_eq!(saved.status, Status::Pending);
+    assert_eq!(names_on(stays).await?, ["Go"]);
     assert!(
         begun.elapsed() < Duration::from_secs(4),
         "they waited: {:?}",
@@ -102,6 +113,127 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+/// The database takes the versions of a post along with it, whoever deletes it. MySQL and MariaDB lock the place where
+/// they look for them until the deletion's transaction is through, and the next versions of the posts beside it go into
+/// that place. Whoever changes the words of one of these is told so after eight seconds, loses nothing and can do it
+/// again. All others go on, and so does everybody on PostgreSQL. What somebody types and hasn't saved has such a place
+/// of its own, among the entries that somebody has such words of: here there are none.
+#[laravel::test]
+async fn changed_words_wait_for_a_deletion_beside_them_and_for_no_other() -> laravel::Result<()> {
+    // Without a version of its own the place begins behind the versions of the older post that has some.
+    with_a_database("content_long_deletion", str::to_owned, async |app| {
+        deletes_beside(app, false, &["Older", "Beside", "Newer"], &["First", "Next", "Last"]).await
+    })
+    .await?;
+
+    // With one, behind that.
+    with_a_database("content_long_deletion_2", str::to_owned, async |app| {
+        deletes_beside(app, true, &["Newer"], &["First", "Older", "Beside", "Next", "Last"]).await
+    })
+    .await
+}
+
+/// Deletes one of seven posts in a transaction that goes on, and changes the words of the others beside it: those of
+/// `wait` do where the server locks places, and those of `go` nowhere.
+async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], go: &[&str]) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let mut sessions = vec![enter(app, "Eve").await];
+    for name in ["Edith", "Emil", "Erin"] {
+        account_as(name, "editor").await?;
+        sessions.push(enter(app, name).await);
+    }
+    let mut posts = BTreeMap::new();
+    for title in ["First", "Older", "Beside", "Goes", "Newer", "Next", "Last"] {
+        let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
+        if ["Older", "Next"].contains(&title) || (title == "Goes" && has_a_version) {
+            db::table("content_revisions")
+                .insert(values! { entry_id: post.id, title: "Old", body: "", excerpt: "", written_mark: 0 })
+                .await?;
+        }
+        posts.insert(title, post);
+    }
+    let goes = posts.remove("Goes").unwrap();
+    let (let_go, waits) = oneshot::channel::<()>();
+    let holds = laravel::task::spawn(async move {
+        db::transaction(async move |_| {
+            goes.delete().await?;
+            let _ = waits.await;
+            Ok(())
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let says = async |session: &TestResponse, title: &str| {
+        let id = posts[title].id;
+        let words = format!("{title}, said anew");
+        let begun = Instant::now();
+        let saved = save(app, session, "posts", id, &[("title", &words), ("status", "draft")]).await;
+        let after = begun.elapsed();
+        let said = errors(app, &saved, &format!("/admin/posts/{id}/edit")).await["_form"].clone();
+
+        (said, after)
+    };
+    let at_once = Duration::from_secs(3);
+    let begun = Instant::now();
+    add(app, &sessions[0], "posts", &[("title", "New"), ("status", "draft")])
+        .await
+        .assert_redirect_to("/admin/posts");
+    assert!(begun.elapsed() < at_once, "an add waited");
+    for title in go {
+        let (said, after) = says(&sessions[0], title).await;
+        assert_eq!(said, Value::Null, "{title}");
+        assert!(after < at_once, "{title} waited: {after:?}");
+    }
+    let types = async |session: &TestResponse| {
+        let begun = Instant::now();
+        let kept = app
+            .post(format!("/admin/posts/{}/autosave", posts["First"].id))
+            .json(json!({ "values": { "title": "Typed", "body": "", "excerpt": "" } }))
+            .header("accept", "application/json")
+            .with_cookies_from(session)
+            .await;
+
+        (kept.status().as_u16(), kept.text().to_string(), begun.elapsed())
+    };
+    // At once, each by somebody else: a person has two places, and each may wait eight seconds.
+    let one = async |number: usize| match wait.get(number) {
+        Some(title) => Some(says(&sessions[number], title).await),
+        None => None,
+    };
+    let (first, second, third, typed) = tokio::join!(one(0), one(1), one(2), types(&sessions[3]));
+    if driver() == "postgres" {
+        assert_eq!(typed.0, 200, "{typed:?}");
+        assert!(typed.2 < at_once, "what is typed waited: {typed:?}");
+    } else {
+        assert!(typed.0 == 422 && typed.1.contains(TOO_LONG), "{typed:?}");
+        assert!(typed.2 < Duration::from_secs(12), "what is typed waited: {typed:?}");
+    }
+    for (title, (said, after)) in wait.iter().zip([first, second, third].into_iter().flatten()) {
+        if driver() == "postgres" {
+            assert_eq!(said, Value::Null, "{title}");
+            assert!(after < at_once, "{title} waited: {after:?}");
+        } else {
+            assert_eq!(said, TOO_LONG, "{title}");
+            assert!(after < Duration::from_secs(12), "{title} waited: {after:?}");
+            assert_eq!(titled(title).await?.id, posts[title].id, "nothing is changed");
+        }
+    }
+    let _ = let_go.send(());
+    holds.await??;
+    assert_eq!(types(&sessions[3]).await.0, 200);
+    for title in wait {
+        let (said, after) = says(&sessions[0], title).await;
+        assert_eq!(said, Value::Null, "{title}");
+        assert!(after < at_once, "{title} waited: {after:?}");
+        assert_eq!(titled(&format!("{title}, said anew")).await?.id, posts[title].id);
+    }
+
+    Ok(())
+}
+
+const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";
 
 /// Two posts are saved with one new tag, whose address other names have, the first as well as all with a number behind
 /// it or the first alone. The first of the two waits for its category once it has looked for the name, and the other
@@ -855,6 +987,84 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
     app.command("content:mend-tags").await.assert_exit_code(0);
     let rows = db::table("content_terms").filter(col("kind").eq(TAG));
     assert_eq!(rows.count().await?, 9);
+
+    Ok(())
+}
+
+/// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
+/// kept. The work that deletes them has one connection and goes through every entry's: it gives up what is held, is
+/// there for the next save of another entry, and has what was held deleted after the next save of that one.
+#[laravel::test]
+async fn a_version_that_something_holds_keeps_no_others() -> laravel::Result<()> {
+    with_a_database("content_held_version", str::to_owned, async |app| {
+        holds_one_of(app, "content_revisions", 31).await
+    })
+    .await?;
+
+    with_a_database("content_held_state", str::to_owned, async |app| {
+        holds_one_of(app, "content_state", 25).await
+    })
+    .await
+}
+
+async fn holds_one_of(app: &Application, table: &'static str, left: usize) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(app, "Eve").await;
+    let versions = async |of: i64| {
+        let versions = db::table("content_revisions").filter(col("entry_id").eq(of));
+
+        versions.count().await
+    };
+    let mut posts = Vec::new();
+    for title in ["Held", "Other"] {
+        let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?.id;
+        let old = vec![values! { entry_id: post, title: "Old", body: "", excerpt: "", written_mark: 0 }; 30];
+        db::table("content_revisions").insert(old).await?;
+        posts.push(post);
+    }
+    let (let_go, waits) = oneshot::channel::<()>();
+    let holds = laravel::task::spawn(async move {
+        db::transaction(async move |_| {
+            // The oldest version of the first of the two.
+            let row = db::table(table).filter(col("id").eq(1));
+            let held = row.lock_for_update().pluck::<i64>("id").await?;
+            let _ = waits.await;
+            Ok(held)
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let saves = async |post: i64, time: u32| {
+        let begun = Instant::now();
+        let title = format!("Saved {time}");
+        save(app, &eves, "posts", post, &[("title", &title), ("status", "draft")])
+            .await
+            .assert_redirect();
+        assert!(begun.elapsed() < Duration::from_secs(3), "the save waited for it");
+    };
+    let goes_down = async |post: i64| -> laravel::Result<bool> {
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if versions(post).await? == 25 {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    };
+    saves(posts[0], 0).await;
+    let mut time = 1;
+    saves(posts[1], time).await;
+    while !goes_down(posts[1]).await? && time < 20 {
+        time += 1;
+        saves(posts[1], time).await;
+    }
+    let (of_held, of_other) = (versions(posts[0]).await?, versions(posts[1]).await?);
+    let _ = let_go.send(());
+    assert_eq!(holds.await??, [1]);
+    assert_eq!((of_held, of_other), (left as u64, 25), "{table}, after {time} saves");
+    saves(posts[0], 1).await;
+    assert!(goes_down(posts[0]).await?, "{table}");
 
     Ok(())
 }
