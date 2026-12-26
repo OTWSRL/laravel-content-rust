@@ -828,16 +828,19 @@ have neither.
 - **On MySQL and MariaDB such a transaction can keep changes of other entries' words waiting,** until it is through. The
   database takes an entry's earlier versions along with it, and these two lock the place where they look for them. The next
   version of the entries beside it, in the order of their numbers, goes into that place: of the nearest older one that has
-  versions, of those without versions between that one and the deleted one, and of the newer ones up to the next that has
-  versions (all newer ones, where none has). Where the deleted one has versions itself, only the newer ones wait.
+  versions, of those without versions between that one and the deleted one (all older ones, where none of them has), and of
+  the newer ones up to the next that has versions (all newer ones, where none has). So on a site where no entry has versions
+  yet, right after the update, that is every other entry. Where the deleted one has versions itself, only the newer ones wait.
   - Whoever changes the title, the text or the excerpt of one of these meanwhile is told after eight seconds that it took too
     long and that nothing was changed. What they typed stays in the form, and can be sent again once the transaction is
     through.
   - The place of what somebody types and hasn't saved is locked in the same way, between the entries somebody has such
-    words of. The form says that it can't be kept, and tries again a minute later.
+    words of: for every entry, where nobody has any. The form says that it can't be kept, and tries again a minute later.
   - Adding an entry, and a save that leaves the three texts as they were, wait for none of this, nor do entries outside
     that place (`changed_words_wait_for_a_deletion_beside_them_and_for_no_other`).
-  - To avoid it, delete entries in a short transaction that does nothing else. A deletion in the admin has eight seconds at
+  - To avoid it, an application deletes entries in a short transaction of their own, and does what takes long before or
+    after it. That goes for a deletion through the model as for one by a query, which besides leaves the links to the
+    entry's tags (`content:mend-tags --forget`). A deletion in the admin has eight seconds at
     most. PostgreSQL locks no such place. On SQLite, which has one writer, every save waits for any transaction that writes.
 - **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
@@ -1428,7 +1431,8 @@ holds nothing.
 - **The history of an entry holds what its save holds.** The version is written by the save itself, under the entry's
   row. What is beyond `CONTENT_REVISIONS` is deleted afterwards by one piece of work for each running copy, which looks
   the rows up with nothing held and deletes them by their keys, fifty at a time: no save waits for it
-  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`). It waits eight seconds for whoever
+  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`,
+  `a_deletion_of_old_versions_that_goes_on_stops_no_save`). It waits eight seconds for whoever
   holds one of them, and is there for the other entries then (`a_version_that_something_holds_keeps_no_others`).
 - **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
   each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,
@@ -1538,7 +1542,9 @@ there is (see "Pages"):
 
 An entry keeps its author's key: a deleted user's entries stay, with a dash for the author, and are still an editor's
 to open. So do the versions they wrote, with a dash for the name. What they typed and didn't save goes with them, in the
-same transaction: the package listens for `Deleted` of the application's user model. A user who is deleted without that
+same transaction: the package listens for `Deleted` of the application's user model. On MySQL and MariaDB words that were
+kept after that transaction first read something go right after it. Nobody else's words wait for it, however long it takes
+(`a_user_deleted_in_a_long_transaction_stops_nobody`). A user who is deleted without that
 event (raw SQL, a `delete` on a query) leaves what they typed, which nobody can open: `delete from content_autosaves
 where user_id = …` takes it away.
 

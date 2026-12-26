@@ -4,9 +4,10 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::log::{keep_the_log, logged};
@@ -123,20 +124,47 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
 async fn changed_words_wait_for_a_deletion_beside_them_and_for_no_other() -> laravel::Result<()> {
     // Without a version of its own the place begins behind the versions of the older post that has some.
     with_a_database("content_long_deletion", str::to_owned, async |app| {
-        deletes_beside(app, false, &["Older", "Beside", "Newer"], &["First", "Next", "Last"]).await
+        let versions = ["Older", "Next"];
+        deletes_beside(
+            app,
+            &versions,
+            &["Older", "Beside", "Newer"],
+            &["First", "Next", "Last"],
+        )
+        .await
     })
     .await?;
 
     // With one, behind that.
     with_a_database("content_long_deletion_2", str::to_owned, async |app| {
-        deletes_beside(app, true, &["Newer"], &["First", "Older", "Beside", "Next", "Last"]).await
+        let versions = ["Older", "Goes", "Next"];
+        deletes_beside(
+            app,
+            &versions,
+            &["Newer"],
+            &["First", "Older", "Beside", "Next", "Last"],
+        )
+        .await
     })
-    .await
+    .await?;
+
+    // Where no post has any, as right after the update, it is the whole table, from the oldest post to the newest.
+    for (database, wait) in [
+        ("content_long_deletion_3", ["First", "Older", "Beside"]),
+        ("content_long_deletion_4", ["Newer", "Next", "Last"]),
+    ] {
+        with_a_database(database, str::to_owned, async |app| {
+            deletes_beside(app, &[], &wait, &[]).await
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
-/// Deletes one of seven posts in a transaction that goes on, and changes the words of the others beside it: those of
-/// `wait` do where the server locks places, and those of `go` nowhere.
-async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], go: &[&str]) -> laravel::Result<()> {
+/// Deletes one of seven posts, of which those of `versions` have one, in a transaction that goes on, and changes the
+/// words of the others beside it: those of `wait` do where the server locks places, and those of `go` nowhere.
+async fn deletes_beside(app: &Application, versions: &[&str], wait: &[&str], go: &[&str]) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let mut sessions = vec![enter(app, "Eve").await];
     for name in ["Edith", "Emil", "Erin"] {
@@ -146,7 +174,7 @@ async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], g
     let mut posts = BTreeMap::new();
     for title in ["First", "Older", "Beside", "Goes", "Newer", "Next", "Last"] {
         let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
-        if ["Older", "Next"].contains(&title) || (title == "Goes" && has_a_version) {
+        if versions.contains(&title) {
             db::table("content_revisions")
                 .insert(values! { entry_id: post.id, title: "Old", body: "", excerpt: "", written_mark: 0 })
                 .await?;
@@ -186,17 +214,7 @@ async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], g
         assert_eq!(said, Value::Null, "{title}");
         assert!(after < at_once, "{title} waited: {after:?}");
     }
-    let types = async |session: &TestResponse| {
-        let begun = Instant::now();
-        let kept = app
-            .post(format!("/admin/posts/{}/autosave", posts["First"].id))
-            .json(json!({ "values": { "title": "Typed", "body": "", "excerpt": "" } }))
-            .header("accept", "application/json")
-            .with_cookies_from(session)
-            .await;
-
-        (kept.status().as_u16(), kept.text().to_string(), begun.elapsed())
-    };
+    let types = async |session: &TestResponse| types(app, session, posts["First"].id).await;
     // At once, each by somebody else: a person has two places, and each may wait eight seconds.
     let one = async |number: usize| match wait.get(number) {
         Some(title) => Some(says(&sessions[number], title).await),
@@ -231,6 +249,101 @@ async fn deletes_beside(app: &Application, has_a_version: bool, wait: &[&str], g
     }
 
     Ok(())
+}
+
+/// Something is typed into the post `id` and not saved: what the answer is, and after how long.
+async fn types(app: &Application, session: &TestResponse, id: i64) -> (u16, String, Duration) {
+    let begun = Instant::now();
+    let kept = app
+        .post(format!("/admin/posts/{id}/autosave"))
+        .json(json!({ "values": { "title": "Typed", "body": "", "excerpt": "" } }))
+        .header("accept", "application/json")
+        .with_cookies_from(session)
+        .await;
+
+    (kept.status().as_u16(), kept.text().to_string(), begun.elapsed())
+}
+
+/// The application deletes a user in a transaction that goes on: whoever types meanwhile has it kept at once, and typed
+/// on it is kept too. What the deleted one had typed goes with them, and where they had nothing the place of it is
+/// nobody's to wait for. Neither are a few words of others among many of theirs: for a statement that names many keys
+/// MySQL reads a small table whole.
+#[laravel::test]
+async fn a_user_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
+    for (database, has_typed) in [("content_long_farewell", false), ("content_long_farewell_2", true)] {
+        with_a_database(database, str::to_owned, async |app| {
+            let before = account_as("Before", "editor").await?;
+            let goes = account_as("Goes", "editor").await?;
+            account_as("After", "editor").await?;
+            let post = plant(Kind::Post, &before, "Stays", Status::Draft, moment(NOW))
+                .await?
+                .id;
+            let others = [enter(app, "Before").await, enter(app, "After").await];
+            if has_typed {
+                for session in &others {
+                    assert_eq!(types(app, session, post).await.0, 200);
+                }
+                for number in 0..40 {
+                    let title = format!("Typed into {number}");
+                    let post = plant(Kind::Post, &before, &title, Status::Draft, moment(NOW)).await?.id;
+                    db::table("content_autosaves")
+                        .insert(values! {
+                            id: format!("{post}-{}", goes.id), entry_id: post, user_id: goes.id, title: "Typed",
+                            body: "", excerpt: "", saved_at: moment(NOW), written_mark: 0, mark: "0123456789abcdef"
+                        })
+                        .await?;
+                }
+            }
+            let (let_go, waits) = oneshot::channel::<()>();
+            let holds = laravel::task::spawn(async move {
+                db::transaction(async move |_| {
+                    goes.delete().await?;
+                    let _ = waits.await;
+                    Ok(())
+                })
+                .await
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            for session in &others {
+                let typed = types(app, session, post).await;
+                assert_eq!(typed.0, 200, "{typed:?}");
+                assert!(typed.2 < Duration::from_secs(3), "it waited: {typed:?}");
+            }
+            let _ = let_go.send(());
+            holds.await??;
+            assert_eq!(db::table("content_autosaves").count().await?, 2);
+
+            Ok(())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// What a person typed is kept while a transaction is on its way that deletes them and has read before: it doesn't see
+/// the words on MySQL and MariaDB, and they go all the same.
+#[laravel::test]
+async fn what_is_typed_as_its_person_is_deleted_goes_with_them() -> laravel::Result<()> {
+    with_a_database("content_last_words", str::to_owned, async |app| {
+        let stays = account_as("Stays", "editor").await?;
+        let goes = account_as("Goes", "editor").await?;
+        let post = plant(Kind::Post, &stays, "Stays", Status::Draft, moment(NOW)).await?.id;
+        let there = db::table("content_autosaves");
+        db::transaction(async |_| {
+            assert_eq!(there.count().await?, 0);
+            let app = app.clone();
+            let typed = laravel::task::spawn(async move { types(&app, &enter(&app, "Goes").await, post).await });
+            let typed = typed.await?;
+            assert_eq!(typed.0, 200, "{typed:?}");
+            goes.delete().await
+        })
+        .await?;
+        assert_eq!(there.count().await?, 0);
+
+        Ok(())
+    })
+    .await
 }
 
 const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";
@@ -989,6 +1102,77 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
     assert_eq!(rows.count().await?, 9);
 
     Ok(())
+}
+
+thread_local! {
+    /// Whether what goes to the server on this connection has deleted versions, and hasn't been kept yet.
+    static DELETES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The deletion of old versions goes on for some seconds: all of it is deleted, and nothing is kept yet. Another entry
+/// is saved meanwhile, and gets its version. For a statement that names many of them MySQL reads the whole of a small
+/// table, whatever index it is told to use, and holds the end of it, where every new version goes.
+#[laravel::test]
+async fn a_deletion_of_old_versions_that_goes_on_stops_no_save() -> laravel::Result<()> {
+    let (is_held, held) = mpsc::channel::<()>();
+    let holds_it = move |sent: &[u8]| {
+        if holds(sent, &["delete "]) && holds(sent, &["content_revisions"]) {
+            DELETES.set(true);
+        } else if holds(sent, &["COMMIT", "commit"]) && DELETES.take() {
+            let _ = is_held.send(());
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        Does::Passes
+    };
+
+    with_a_database(
+        "content_long_clean_up",
+        |server| in_front_of(server, holds_it),
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let eves = enter(app, "Eve").await;
+            let mut posts = Vec::new();
+            for (title, versions) in [("Many", 50), ("Other", 9)] {
+                let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?.id;
+                let old =
+                    vec![values! { entry_id: post, title: "Old", body: "", excerpt: "", written_mark: 0 }; versions];
+                db::table("content_revisions").insert(old).await?;
+                posts.push(post);
+            }
+            let versions = async |of: i64| {
+                let versions = db::table("content_revisions").filter(col("entry_id").eq(of));
+
+                versions.count().await
+            };
+            let saves = async |post: i64| {
+                let begun = Instant::now();
+                save(app, &eves, "posts", post, &[("title", "Saved"), ("status", "draft")])
+                    .await
+                    .assert_redirect_to(format!("/admin/posts/{post}/edit"));
+
+                begun.elapsed()
+            };
+            saves(posts[0]).await;
+            let begun = Instant::now();
+            while held.try_recv().is_err() {
+                assert!(begun.elapsed() < Duration::from_secs(5), "nothing is deleted");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(versions(posts[0]).await?, 51, "it is deleted, and not kept yet");
+            let waited = saves(posts[1]).await;
+            assert!(waited < Duration::from_secs(3), "the save waited for it: {waited:?}");
+            assert_eq!((versions(posts[0]).await?, versions(posts[1]).await?), (51, 10));
+            for _ in 0..100 {
+                if versions(posts[0]).await? == 25 {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+
+            panic!("{} versions are left", versions(posts[0]).await?);
+        },
+    )
+    .await
 }
 
 /// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
