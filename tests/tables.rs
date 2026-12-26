@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use laravel::db::{self, AssertSqlSafe, Transaction};
 use laravel::testing::prelude::*;
+// The migration calls it by this crate's name, as it does in the package.
+use otwdesign_admin::begin_again;
 use serde_json::json;
 use spatie_tags::Tags;
 

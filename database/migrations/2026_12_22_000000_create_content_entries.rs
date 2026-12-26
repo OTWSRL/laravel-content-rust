@@ -5,7 +5,7 @@ use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // On MySQL and MariaDB a run that was cut short has left it.
-    otwdesign_admin::begin_again(tx, &["content_entries"]).await?;
+    crate::begin_again(tx, &["content_entries"]).await?;
     tx.schema()
         .create("content_entries", |table| {
             table.id();

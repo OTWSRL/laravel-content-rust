@@ -37,7 +37,7 @@ use std::marker::PhantomData;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::{Providers, ServiceProvider};
-use otwdesign_admin::{AdminUser, RegistersAdmin};
+use otwdesign_admin::{AdminUser, RegistersAdmin, begin_again};
 
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};

@@ -9,7 +9,6 @@
 //! row for all of them.
 
 use laravel::db::Transaction;
-use otwdesign_admin::begin_again;
 
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
@@ -50,7 +49,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     }
 
     // On MySQL and MariaDB a run that was cut short has left it, and the one below.
-    begin_again(tx, &["content_terms"]).await?;
+    crate::begin_again(tx, &["content_terms"]).await?;
     tx.schema()
         .create("content_terms", |table| {
             // A table made on MySQL or MariaDB takes its database's character set unless it
