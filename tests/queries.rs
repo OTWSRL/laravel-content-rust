@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use common::pictures::{HILLS, with_pictures};
 use common::*;
@@ -34,8 +35,8 @@ impl Queries {
     /// The statements that read or write rows. Opening and closing a transaction is not
     /// counted: each database does it in its own words, and a test's own transaction turns the
     /// application's into savepoints. Nor is a server told in one how long a change has: the admin's tests have
-    /// what that costs. And neither is what deletes the versions beyond the setting, which nobody waits for: it
-    /// comes after the answer.
+    /// what that costs. And neither is the look for versions beyond the setting, which nobody waits for: it comes
+    /// after the answer. Their deletion is counted, so a test that has as many waits for it ([`settled`]).
     fn take(&self) -> Vec<String> {
         self.all()
             .into_iter()
@@ -54,15 +55,31 @@ impl Queries {
     }
 }
 
-/// What `prune` runs: which versions an entry has beyond the setting, their deletion, and the look at every entry
-/// there is, once for a process.
+/// What `prune` runs whether or not there is something to delete: which versions an entry has beyond the setting, and
+/// the look at every entry there is, once for a process.
 fn comes_after_the_answer(sql: &str) -> bool {
     let sql = sql.replace(['`', '"'], "");
 
     sql.contains("revisions_kept")
-        || sql.starts_with("delete from content_revisions")
         || sql.starts_with("select id from content_revisions where entry_id")
         || sql.starts_with("select entry_id, count(*)")
+}
+
+/// How many versions of an entry are kept where the application says nothing.
+const KEPT: u64 = 25;
+
+/// Waits until the entry `id` has `versions` earlier versions, and no more. Those beyond the setting are deleted a moment
+/// after the save that added one: before that is over, its statements would be counted as the next request's.
+async fn settled(id: i64, versions: u64) -> laravel::Result<()> {
+    let there = db::table("content_revisions").filter(db::col("entry_id").eq(id));
+    for _ in 0..400 {
+        if there.clone().count().await? == versions {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    panic!("the versions are {}, and should be {versions}", there.count().await?);
 }
 
 /// A category with one under it, and two tags, as the screens make them.
@@ -882,7 +899,7 @@ async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Applicatio
         })
     };
     // By a few, and then by twenty-five more: the same.
-    for (round, versions) in [2, 25].into_iter().enumerate() {
+    for (round, (versions, kept)) in [(2, 2), (25, KEPT)].into_iter().enumerate() {
         for number in 0..versions {
             let title = format!("Version {round}, {number}");
             let session = if number % 2 == 0 {
@@ -900,6 +917,7 @@ async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Applicatio
             .await
             .assert_redirect();
         }
+        settled(post, kept).await?;
         let first: i64 = db::table("content_revisions")
             .filter(db::col("entry_id").eq(post))
             .max("id")
@@ -947,7 +965,13 @@ async fn the_history_of_an_entry_costs_a_fixed_number_of_queries(app: Applicatio
         .await;
         count("an autosave of what the entry says", 10);
 
-        // The version, and a save.
+        // The version, and a save. There is room for the version it adds, so nothing is deleted after it.
+        let oldest = db::table("content_revisions").filter(db::col("entry_id").eq(post));
+        let oldest = oldest.min::<i64>("id").await?.expect("a version is there");
+        db::table("content_revisions")
+            .filter(db::col("id").eq(oldest))
+            .delete()
+            .await?;
         let seen = page(&app, &eves, &screen).await["options"]["seen"].clone();
         let words = app
             .get(format!("{screen}/{first}"))
