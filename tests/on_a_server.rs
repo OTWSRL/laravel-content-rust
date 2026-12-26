@@ -4,9 +4,10 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::log::{keep_the_log, logged};
@@ -1101,6 +1102,77 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
     assert_eq!(rows.count().await?, 9);
 
     Ok(())
+}
+
+thread_local! {
+    /// Whether what goes to the server on this connection has deleted versions, and hasn't been kept yet.
+    static DELETES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The deletion of old versions goes on for some seconds: all of it is deleted, and nothing is kept yet. Another entry
+/// is saved meanwhile, and gets its version. For a statement that names many of them MySQL reads the whole of a small
+/// table, whatever index it is told to use, and holds the end of it, where every new version goes.
+#[laravel::test]
+async fn a_deletion_of_old_versions_that_goes_on_stops_no_save() -> laravel::Result<()> {
+    let (is_held, held) = mpsc::channel::<()>();
+    let holds_it = move |sent: &[u8]| {
+        if holds(sent, &["delete "]) && holds(sent, &["content_revisions"]) {
+            DELETES.set(true);
+        } else if holds(sent, &["COMMIT", "commit"]) && DELETES.take() {
+            let _ = is_held.send(());
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        Does::Passes
+    };
+
+    with_a_database(
+        "content_long_clean_up",
+        |server| in_front_of(server, holds_it),
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let eves = enter(app, "Eve").await;
+            let mut posts = Vec::new();
+            for (title, versions) in [("Many", 50), ("Other", 9)] {
+                let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?.id;
+                let old =
+                    vec![values! { entry_id: post, title: "Old", body: "", excerpt: "", written_mark: 0 }; versions];
+                db::table("content_revisions").insert(old).await?;
+                posts.push(post);
+            }
+            let versions = async |of: i64| {
+                let versions = db::table("content_revisions").filter(col("entry_id").eq(of));
+
+                versions.count().await
+            };
+            let saves = async |post: i64| {
+                let begun = Instant::now();
+                save(app, &eves, "posts", post, &[("title", "Saved"), ("status", "draft")])
+                    .await
+                    .assert_redirect_to(format!("/admin/posts/{post}/edit"));
+
+                begun.elapsed()
+            };
+            saves(posts[0]).await;
+            let begun = Instant::now();
+            while held.try_recv().is_err() {
+                assert!(begun.elapsed() < Duration::from_secs(5), "nothing is deleted");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(versions(posts[0]).await?, 51, "it is deleted, and not kept yet");
+            let waited = saves(posts[1]).await;
+            assert!(waited < Duration::from_secs(3), "the save waited for it: {waited:?}");
+            assert_eq!((versions(posts[0]).await?, versions(posts[1]).await?), (51, 10));
+            for _ in 0..100 {
+                if versions(posts[0]).await? == 25 {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+
+            panic!("{} versions are left", versions(posts[0]).await?);
+        },
+    )
+    .await
 }
 
 /// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are

@@ -1431,7 +1431,8 @@ holds nothing.
 - **The history of an entry holds what its save holds.** The version is written by the save itself, under the entry's
   row. What is beyond `CONTENT_REVISIONS` is deleted afterwards by one piece of work for each running copy, which looks
   the rows up with nothing held and deletes them by their keys, fifty at a time: no save waits for it
-  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`). It waits eight seconds for whoever
+  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`,
+  `a_deletion_of_old_versions_that_goes_on_stops_no_save`). It waits eight seconds for whoever
   holds one of them, and is there for the other entries then (`a_version_that_something_holds_keeps_no_others`).
 - **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
   each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,

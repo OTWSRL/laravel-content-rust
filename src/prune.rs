@@ -14,11 +14,11 @@ use std::time::Instant;
 use laravel::config::Config;
 use laravel::console::{Command, Console, clap};
 use laravel::container::Inject;
-use laravel::db::{self, col};
+use laravel::db::{self, AssertSqlSafe, Driver, col};
 use otwdesign_admin::change_within;
 
-use crate::bulk::holds_what_it_passes;
 use crate::config::ContentConfig;
+use crate::entry::driver;
 use crate::history::REVISIONS;
 use crate::unfiled::{STATE, looked, rested, the_row};
 
@@ -205,18 +205,33 @@ async fn beyond(id: i64, limit: Limit) -> laravel::Result<u64> {
 
 /// Deletes the versions `ids`, and holds no others.
 async fn delete_by_key(ids: Vec<i64>) -> laravel::Result<u64> {
-    if holds_what_it_passes() {
-        // Left to choose, these two read a small table whole for that many keys, and wait for every version somebody
-        // holds in it.
-        return db::query!(
-            "delete versions from content_revisions versions force index (primary) \
-             where versions.id in ({...ids})"
-        )
-        .delete()
-        .await;
-    }
+    match driver() {
+        // For a statement that names many keys MySQL reads the whole of a small table, whatever index it is told to use,
+        // and holds the end of it too, where the version of every save goes. So it is given the keys as a table, and
+        // looks for a version for each of them.
+        Some(Driver::MySql) => {
+            let keys = vec!["select cast(? as unsigned) as id"; ids.len()].join(" union all ");
+            let deletion = db::default_connection()?.query(AssertSqlSafe(format!(
+                "delete versions from ({keys}) theirs \
+                 straight_join content_revisions versions force index (primary) on versions.id = theirs.id"
+            )));
 
-    db::table(REVISIONS).filter(col("id").is_in(ids)).delete().await
+            ids.into_iter()
+                .fold(deletion, |deletion, id| deletion.bind(id))
+                .delete()
+                .await
+        }
+        // Left to choose, it does the same. It uses the index it is told to.
+        Some(Driver::MariaDb) => {
+            db::query!(
+                "delete versions from content_revisions versions force index (primary) \
+                 where versions.id in ({...ids})"
+            )
+            .delete()
+            .await
+        }
+        _ => db::table(REVISIONS).filter(col("id").is_in(ids)).delete().await,
+    }
 }
 
 /// Goes through all entries, where the setting keeps fewer versions than the last time somebody did.
