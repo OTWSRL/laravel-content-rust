@@ -822,7 +822,7 @@ async fn delete_tags(ids: &[i64]) -> laravel::Result<()> {
     };
     if let Some(tags) = read(ids).await? {
         for tag in tags {
-            tag.delete().await?;
+            filing::delete(tag).await?;
         }
         return Ok(());
     }
@@ -830,7 +830,7 @@ async fn delete_tags(ids: &[i64]) -> laravel::Result<()> {
         match read(&[*id]).await? {
             Some(tags) => {
                 for tag in tags {
-                    tag.delete().await?;
+                    filing::delete(tag).await?;
                 }
             }
             None => {

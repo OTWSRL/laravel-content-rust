@@ -10,6 +10,8 @@ use common::*;
 use laravel::db::{self, AssertSqlSafe, col, values};
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status};
+use serde_json::json;
+use spatie_tags::{Tag, Taggable, Tags};
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 
@@ -144,6 +146,67 @@ async fn a_site_without_a_category_has_it_go_on_too(app: Application) -> laravel
         plant(Kind::Post, &eve, path, Status::Draft, moment(NOW)).await?;
         given_a_sign(61).await?;
         assert_eq!(visit(&app, &eves, path).await.status().as_u16(), 200);
+        until_it_has_ended(0).await?;
+    }
+
+    Ok(())
+}
+
+/// The application deletes a category through Spatie's model, or gives it a type of its own, and its posts had no
+/// other. That is written down, and whoever opens the posts next has them put under the default one. A minute goes by
+/// before: what the application does with them itself is through then.
+#[laravel::test(app = create)]
+async fn posts_whose_category_the_application_took_away_are_filed_again(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let is_written_down = async || {
+        let row = db::table("content_state").value::<Option<i64>>("unfiled_at").await?;
+        Ok::<_, laravel::Error>(row.flatten().is_some())
+    };
+    for (number, (is_deleted, name)) in [
+        (true, "Uncategorized"),
+        (false, "Uncategorized"),
+        (true, "News"),
+        (false, "News"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (one, two) = (format!("One {number}"), format!("Two {number}"));
+        for title in [&one, &two] {
+            plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
+        }
+        app.command("content:file-posts").await.assert_exit_code(0);
+        if name == "News" {
+            let news = add_category(&app, &eves, name, None).await?;
+            for title in [&one, &two] {
+                let post = Taggable::<Tag>::for_model("content_entry", titled(title).await?.id);
+                post.sync_with_type(&[news], Some("content_category")).await?;
+            }
+        }
+        assert_eq!(unfiled().await?.len(), 0);
+        assert!(!is_written_down().await?);
+        // One that has nothing to do with it.
+        let paint = Tags::new("en")?
+            .create(json!({ "en": "Paint" }), Some("content_tag"))
+            .await?;
+        paint.delete().await?;
+        assert!(!is_written_down().await?, "a tag is no post's only category");
+
+        let category = term("content_category", name).await?;
+        let mut category = Tag::find(category).await?.expect("the category");
+        if is_deleted {
+            category.delete().await?;
+        } else {
+            category.update().r#type(Some("colour".to_owned())).await?;
+        }
+        assert!(unfiled().await?.len() >= 2);
+        assert!(is_written_down().await?, "{name}, deleted: {is_deleted}");
+        assert_eq!(visit(&app, &eves, "/admin/posts").await.status().as_u16(), 200);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(unfiled().await?.len() >= 2, "the application may be at them still");
+        given_a_sign(61).await?;
+        assert_eq!(visit(&app, &eves, "/admin/posts").await.status().as_u16(), 200);
         until_it_has_ended(0).await?;
     }
 

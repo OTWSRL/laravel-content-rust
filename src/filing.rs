@@ -28,6 +28,7 @@ use crate::entry::{Entry, Kind, Loose, TABLE, driver, of_kind};
 use crate::form::{entry_id, written};
 use crate::slug::{self, Slug};
 use crate::term::{self, CARRIER, Filed, Label, MOST, TAGS, TERMS, TermKind, called};
+use crate::unfiled;
 
 /// The form's fields.
 pub(crate) const CATEGORIES: &str = "categories";
@@ -609,15 +610,16 @@ pub(crate) async fn next_place() -> laravel::Result<i32> {
     Ok(last.unwrap_or_default().saturating_add(1))
 }
 
-/// What this package is writing itself, and gives its row itself.
+/// What this package is writing itself, and sees to itself.
 enum Ours {
     Made(TermKind, String),
     Renamed(i64, String),
+    Deleted(i64),
 }
 
 tokio::task_local! {
-    /// Set while this package makes or renames a tag. It says which: a listener of the application's may make
-    /// one of its own meanwhile, or give this one another name.
+    /// Set while this package makes, renames or deletes a tag. It says which: a listener of the application's may do
+    /// something with another meanwhile, or give this one another name.
     static OURS: Ours;
     /// Set in a change of this package's ([`settled_after`]): the categories and tags that something else made or
     /// changed in it, whose rows haven't been looked at since, and which of them were made.
@@ -665,14 +667,15 @@ fn noted(id: i64, heard: Heard) -> bool {
 pub fn listen<T: TagModel>(events: &mut Dispatcher) {
     events
         .listen_at_dispatch(tag_made::<T>)
-        .listen_at_dispatch(tag_changed::<T>);
+        .listen_at_dispatch(tag_changed::<T>)
+        .listen_at_dispatch(tag_deleted::<T>);
 }
 
 /// Gives a category or a tag that something else in the application makes, through Spatie's package,
 /// its row of this package's.
 ///
 /// The event comes inside a change. In one of this package's own the row is written before the change is kept
-/// ([`settled_after`]); in the application's, after it ([`fits_soon`]).
+/// ([`settled_after`]); in the application's, after it ([`soon`]).
 async fn tag_made<T: TagModel>(event: Event<Created<T>>) -> laravel::Result<()> {
     let tag = &event.model;
     let Some(kind) = T::TYPE.get(tag).as_deref().and_then(TermKind::named) else {
@@ -698,7 +701,36 @@ async fn tag_changed<T: TagModel>(event: Event<Updated<T>>) -> laravel::Result<(
         return Ok(());
     }
 
-    heard_of(id, Heard::Changed).await
+    heard_of(id, Heard::Changed).await?;
+    let category = Some(TermKind::Category.name());
+    if event.changes.has(T::TYPE)
+        && event.changes.old(T::TYPE).as_deref() == category
+        && event.changes.new(T::TYPE).as_deref() != category
+    {
+        return soon(id, After::LeavesPosts).await;
+    }
+
+    Ok(())
+}
+
+/// Has the posts that lose their only category, since something else in the application deletes it through Spatie's
+/// package, put under the default one ([`unfiled`]).
+async fn tag_deleted<T: TagModel>(event: Event<Deleted<T>>) -> laravel::Result<()> {
+    let id = *T::META.key.get(&event.model);
+    if T::TYPE.get(&event.model).as_deref() != Some(TermKind::Category.name())
+        || is_ours(|ours| matches!(ours, Ours::Deleted(tag) if *tag == id))
+    {
+        return Ok(());
+    }
+
+    soon(id, After::LeavesPosts).await
+}
+
+/// Deletes `tag` through Spatie's model, so that the application hears of it. What it leaves is the caller's to see to.
+pub(crate) async fn delete(tag: Tag) -> laravel::Result<()> {
+    OURS.scope(Ours::Deleted(tag.id), tag.delete().into_future()).await?;
+
+    Ok(())
 }
 
 /// Has the row of the tag `id` fit it: with the change of this package's that is under way, or once the application's
@@ -708,7 +740,7 @@ async fn heard_of(id: i64, heard: Heard) -> laravel::Result<()> {
         return Ok(());
     }
 
-    fits_soon(id, heard).await
+    soon(id, After::Fits(heard)).await
 }
 
 /// Does `change`, a change of this package's, and then makes the rows of the tags that something else touched in it fit
@@ -780,21 +812,57 @@ impl Beside {
     }
 }
 
-/// Makes this package's row fit the tag `id` ([`fit`]) once the change that is being made is kept, and never at
-/// that change's cost. Written inside it, the row would take part in an order of locks nobody here knows:
-/// two changes of the application's own that make the same two tags in opposite orders would stop each
-/// other. What can't be written is said in the log, and is made to fit as what isn't heard of is
-/// ([`mending`](crate::mending)): where an earlier listener of the application's fails after the same change, this
-/// isn't come to.
+/// What is done after a change of the application's to one of Spatie's tags.
+#[derive(Debug, Clone, Copy)]
+enum After {
+    /// This package's row is made to fit it ([`fit`]).
+    Fits(Heard),
+    /// It is no category any more: that posts may have lost their only one is written down.
+    LeavesPosts,
+}
+
+impl After {
+    async fn is_done(self, id: i64) -> laravel::Result<()> {
+        match self {
+            Self::Fits(heard) => fit_now(id, heard).await,
+            Self::LeavesPosts => {
+                change_within(FITS_WITHIN, async {
+                    unfiled::hold_the_tree().await?;
+
+                    unfiled::are_left().await
+                })
+                .await
+            }
+        }
+    }
+
+    fn is_not(self, id: i64, error: &laravel::Error) {
+        match self {
+            Self::Fits(_) => not_fitted(id, error),
+            Self::LeavesPosts => tracing::error!(
+                term = %id,
+                error = %error,
+                "Content: the application took a category away, and it couldn't be written down that posts may be left \
+                 without one: `content:file-posts` puts them under the default one"
+            ),
+        }
+    }
+}
+
+/// Does what comes `after` a change of the application's to the tag `id` once that change is kept, and never at its
+/// cost. Done inside it, it would take part in an order of locks nobody here knows: two changes of the application's
+/// own that make the same two tags in opposite orders would stop each other. What can't be written is said in the
+/// log, and is made to fit as what isn't heard of is ([`mending`](crate::mending)): where an earlier listener of the
+/// application's fails after the same change, this isn't come to.
 ///
-/// The application waits for it, for each tag it made: once one took long, or all of them together, the next are left
-/// for a while ([`Pause`]).
-async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
+/// The application waits for it, for each tag: once one took long, or all of them together, the next are left for a
+/// while ([`Pause`]).
+async fn soon(id: i64, after: After) -> laravel::Result<()> {
     db::after_commit(move || async move {
         let pause = match laravel::resolve::<Pause>().await {
             Ok(pause) => pause,
             Err(error) => {
-                not_fitted(id, &error);
+                after.is_not(id, &error);
                 return Ok(());
             }
         };
@@ -802,16 +870,16 @@ async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
             return Ok(());
         }
         let began = Instant::now();
-        if let Err(error) = fit_now(id, heard).await {
-            not_fitted(id, &error);
+        if let Err(error) = after.is_done(id).await {
+            after.is_not(id, &error);
         }
         if pause.begins_after(began.elapsed()) {
             tracing::error!(
                 term = %id,
                 seconds = %PAUSE_LASTS.as_secs(),
                 "Content: what this package keeps of the categories and tags the application changed took too long to \
-                 write. The application waits for it, so what it makes or changes in the next seconds is left without: \
-                 run `content:mend-tags` afterwards"
+                 write. The application waits for it, so what it makes, changes or deletes in the next seconds is left \
+                 without: run `content:mend-tags` afterwards, and `content:file-posts` where a category was taken away"
             );
         }
 
