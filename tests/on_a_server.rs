@@ -17,7 +17,7 @@ use laravel::foundation::Application;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Status};
 use serde_json::json;
-use spatie_tags::{HasTags, Tags};
+use spatie_tags::{HasTags, Tag, Tags};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -446,6 +446,123 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
     .await
 }
 
+/// Posts lose their category to the application while what this package writes for its tags is left for a while, and once
+/// more while something holds the row it is written down in. The application waits for none of it, and it is written down
+/// all the same, once for all that it takes away together.
+#[laravel::test]
+async fn a_category_that_is_taken_away_is_written_down_whatever_else_goes_on() -> laravel::Result<()> {
+    with_a_database("content_taken_away", str::to_owned, async |app| {
+        account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let mut many = Vec::new();
+        for number in 0..30 {
+            many.push(add_category(app, &eves, &format!("Category {number}"), None).await?);
+        }
+        let held = |words: &'static str| {
+            laravel::task::spawn(async move {
+                db::transaction(async |tx| {
+                    tx.query(words).unprepared().await?;
+                    tokio::time::sleep(Duration::from_secs(7)).await;
+                    Ok(())
+                })
+                .await
+            })
+        };
+        let a_moment = || tokio::time::sleep(Duration::from_millis(500));
+        let written_down = async || {
+            let at = db::table("content_state").value::<Option<i64>>("unfiled_at").await?;
+
+            Ok::<_, laravel::Error>(at.flatten())
+        };
+        let taken_away = async |ids: &[i64]| {
+            let begun = Instant::now();
+            for id in ids {
+                Tag::find(*id).await?.expect("a category").delete().await?;
+            }
+            // Each is a change of its own, and none waits for what is written down of it.
+            assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+
+            Ok::<_, laravel::Error>(())
+        };
+
+        let table = if driver() == "postgres" {
+            "lock table content_terms in access exclusive mode"
+        } else {
+            "select tag_id from content_terms for update"
+        };
+        let holds = held(table);
+        a_moment().await;
+        Tags::new("en")?.create(json!({ "en": "Waits" }), Some(TAG)).await?;
+        holds.await??;
+        // Nothing is written for what the application makes in the next half minute.
+        taken_away(&many[..10]).await?;
+        until(async || Ok(written_down().await?.is_some()), 5).await?;
+
+        db::table("content_state")
+            .update(values! { unfiled_at: None::<i64> })
+            .await?;
+        let holds = held("select id from content_state for update");
+        a_moment().await;
+        taken_away(&many[10..]).await?;
+        holds.await??;
+        until(async || Ok(written_down().await?.is_some()), 25).await
+    })
+    .await
+}
+
+/// The one that would be the default category, by its name, is deleted by somebody in the moment in which a post needs it.
+/// The post is saved all the same, under one that is there.
+#[laravel::test]
+async fn a_default_category_that_goes_as_it_is_needed_is_made_anew() -> laravel::Result<()> {
+    with_a_database("content_default_goes", str::to_owned, async |app| {
+        account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let first = [("title", "One"), ("status", "draft")];
+        add(app, &eves, "posts", &first)
+            .await
+            .assert_redirect_to("/admin/posts");
+        let category = "content_category";
+        let was = term(category, "Uncategorized").await?;
+        db::table("content_terms")
+            .filter(col("tag_id").eq(was))
+            .update(values! { default_of: None::<String> })
+            .await?;
+        let deletes = laravel::task::spawn(db::transaction(async move |_| {
+            Tag::find(was).await?.expect("the category").delete().await?;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+
+            Ok(())
+        }));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let second = [("title", "Two"), ("status", "draft")];
+        add(app, &eves, "posts", &second)
+            .await
+            .assert_redirect_to("/admin/posts");
+        deletes.await??;
+        let now = term(category, "Uncategorized").await?;
+        assert_ne!(now, was);
+        assert_eq!(carried(titled("Two").await?.id).await?, [now]);
+        let marked = db::table("content_terms").filter(col("default_of").eq(category));
+        assert_eq!(marked.pluck::<i64>("tag_id").await?, [now]);
+
+        Ok(())
+    })
+    .await
+}
+
+/// Waits until `is_so`, for `seconds` at most.
+async fn until(is_so: impl AsyncFn() -> laravel::Result<bool>, seconds: u64) -> laravel::Result<()> {
+    let begun = Instant::now();
+    while !is_so().await? {
+        if begun.elapsed() > Duration::from_secs(seconds) {
+            return Err(laravel::Error::msg(format!("it isn't so after {seconds} s")));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    Ok(())
+}
+
 /// The application makes five tags at once whose names make one address. Each of them has one of its own soon: whoever
 /// comes second to an address looks for the next that is free.
 #[laravel::test]
@@ -582,12 +699,6 @@ async fn is_of_no_use(table: &str) -> laravel::Result<()> {
     .await
 }
 
-/// How often a transaction is begun to end a change whose connection is taken for lost: by the code of
-/// [`is_of_no_use`] it is on MySQL and MariaDB.
-fn ends_from_outside() -> usize {
-    usize::from(driver() != "postgres")
-}
-
 async fn refuses(table: &str, says: &str, state: &str, of_mysql: &str) -> laravel::Result<()> {
     if driver() == "postgres" {
         run(format!(
@@ -692,7 +803,7 @@ async fn posts_are_left_for_later(
     begun.since();
     has_them_filed(app, eves).await?;
     line_of(LEFT_FOR_NOW).await;
-    assert_eq!(begun.since(), 1 + 1 + ends_from_outside());
+    assert_eq!(begun.since(), 1 + 1);
     assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
 
     // Gone altogether: one try, which the framework makes twice. So it is where it goes once the first sign is given,
@@ -730,7 +841,7 @@ async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::R
     takes_again("content_terms").await?;
     is_of_no_use("content_terms").await?;
     app.command("content:mend-tags").await.assert_exit_code(1);
-    assert_eq!(begun.since(), 1 + ends_from_outside(), "a server that is of no use");
+    assert_eq!(begun.since(), 1, "a server that is of no use");
     takes_again("content_terms").await?;
 
     begun.is_away.store(true, Ordering::SeqCst);

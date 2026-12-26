@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use laravel::console::{Command, Console, clap};
 use laravel::db::{self, Builder, Condition, col};
 use otwdesign_admin::change_within;
+use spatie_tags::{Tag, Taggable};
 
 use crate::entry::{Loose, TABLE};
 use crate::filing::{self, Beside, Heard};
@@ -34,7 +35,7 @@ const LOOKED_AT: u64 = 500;
 /// How long, in seconds, one change of the command's may take.
 const TAKES_WITHIN: u16 = 5;
 
-/// How often the log is told that categories or tags are without what this package keeps of them.
+/// How often the log is told that something is without what it should have.
 const SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// When it was told last.
@@ -43,7 +44,7 @@ pub(crate) struct Said(Mutex<Option<Instant>>);
 
 impl Said {
     /// Whether it is time to say it, which it then is said.
-    fn is_due(&self) -> bool {
+    pub(crate) fn is_due(&self) -> bool {
         let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let is_due = last.is_none_or(|last| last.elapsed() >= SAID_EVERY);
         if is_due {
@@ -86,7 +87,8 @@ const IN_A_ROW: usize = 5;
 /// What is left of what is gone.
 #[derive(Debug, Default)]
 struct Remains {
-    /// The rows of this package's beside a tag that is gone, or is of a type of the application's own.
+    /// The tags that are gone, or are of a type of the application's own, and that this package keeps something of: a
+    /// row, or that a category is under it.
     rows: Vec<i64>,
     /// The entries with links to categories and tags where one of the two is gone.
     entries: Vec<i64>,
@@ -144,8 +146,7 @@ impl Mended {
     async fn forget(&mut self, remains: &Remains) -> laravel::Result<(usize, usize)> {
         let (mut rows, mut entries) = (0, 0);
         for tag in &remains.rows {
-            let taken = change_within(TAKES_WITHIN, forget_row(*tag)).await;
-            let taken = self.made(taken, |error| {
+            let taken = self.made(forget_tag(*tag).await, |error| {
                 tracing::error!(
                     term = %tag,
                     %error,
@@ -172,7 +173,8 @@ impl Mended {
 
 impl Remains {
     async fn find() -> laravel::Result<Self> {
-        let (rows, entries) = (rows_without_a_tag().await?, entries_with_gone_links().await?);
+        let (mut rows, entries) = (rows_without_a_tag().await?, entries_with_gone_links().await?);
+        rows.extend(parents_without_a_row().await?);
         let most = async |gone: Builder, all: Builder| -> laravel::Result<bool> {
             Ok(looked(gone.count()).await? * 2 > looked(all.count()).await?)
         };
@@ -242,6 +244,20 @@ async fn rows_without_a_tag() -> laravel::Result<Vec<i64>> {
     }
 }
 
+/// The keys that categories say they are under, and that have no row. The next category with that number would have them
+/// under it.
+async fn parents_without_a_row() -> laravel::Result<Vec<i64>> {
+    let theirs = db::table(TERMS).select(["tag_id"]);
+    let gone = col("parent_id").is_not_null() & col("parent_id").is_not_in(theirs);
+    let gone = db::table(TERMS)
+        .filter(gone)
+        .select(["parent_id"])
+        .distinct()
+        .order_by(col("parent_id").asc());
+
+    looked(gone.pluck::<i64>("parent_id")).await
+}
+
 /// The keys of the entries that have such links.
 async fn entries_with_gone_links() -> laravel::Result<Vec<i64>> {
     #[derive(db::FromRow)]
@@ -265,6 +281,49 @@ async fn entries_with_gone_links() -> laravel::Result<Vec<i64>> {
     }
 }
 
+/// How many links of what isn't an entry one change takes away.
+const LINKS_AT_ONCE: u64 = 200;
+
+/// Takes away what is left of the tag `id`, and says whether there was anything.
+async fn forget_tag(id: i64) -> laravel::Result<bool> {
+    // What the application tagged with it itself, a few at a time. Entries are gone through by themselves.
+    while change_within(TAKES_WITHIN, forget_records(id)).await? {}
+
+    change_within(TAKES_WITHIN, forget_row(id)).await
+}
+
+/// Takes the tag `id` off some of what the application put it on, inside a change, where there is no such tag any more:
+/// the next that is given its number would be on them. Says whether there may be more.
+async fn forget_records(id: i64) -> laravel::Result<bool> {
+    #[derive(db::FromRow)]
+    struct Record {
+        carrier: String,
+        id: i64,
+    }
+
+    let is_there = db::table(TAGS).filter(col("id").eq(id)).shared_lock();
+    if !is_there.pluck::<i64>("id").await?.is_empty() {
+        return Ok(false);
+    }
+    let pivot = term::pivot();
+    let carry_it = col(pivot.tag()).eq(id) & col(pivot.carrier()).ne(term::CARRIER);
+    let records: Vec<Record> = pivot
+        .of_anything()
+        .filter(carry_it)
+        .select([col(pivot.carrier()).alias("carrier"), col(pivot.entry()).alias("id")])
+        .limit(LINKS_AT_ONCE)
+        .get()
+        .await?;
+    let mut taken = 0;
+    for record in &records {
+        taken += Taggable::<Tag>::for_model(&record.carrier, record.id)
+            .detach(&[id])
+            .await?;
+    }
+
+    Ok(taken > 0)
+}
+
 /// Takes away the row beside the tag `id`, inside a change, unless that is one of this package's by now. What was under
 /// it is under nothing then, and not under the next that is given its number.
 async fn forget_row(id: i64) -> laravel::Result<bool> {
@@ -276,9 +335,9 @@ async fn forget_row(id: i64) -> laravel::Result<bool> {
     }
 
     let under = db::table(TERMS).filter(col("parent_id").eq(id));
-    under.update(db::values! { parent_id: None::<i64> }).await?;
+    let under = under.update(db::values! { parent_id: None::<i64> }).await?;
 
-    Ok(db::table(TERMS).filter(col("tag_id").eq(id)).delete().await? > 0)
+    Ok(under + db::table(TERMS).filter(col("tag_id").eq(id)).delete().await? > 0)
 }
 
 /// Takes what the entry `id` carries off it, inside a change: all of it, or what is gone alone where the entry is there

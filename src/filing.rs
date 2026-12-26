@@ -233,16 +233,20 @@ pub(crate) async fn keep(id: i64, kind: TermKind, name: &str, kept: Kept<'_>) ->
     taken_meanwhile(row.map(|_| ()))
 }
 
-/// The error of a change that would make a category or a tag under the number of one that is gone and whose row is
-/// there still: a program that doesn't look after foreign keys deleted that one, and the database gives its number
-/// again. Or that one is on its way back: a backup that is put back table by table has this package's rows before
-/// Spatie's. Made now, the new one would be in the way of it, so nothing is made until somebody says which it is.
+/// The error of a change that would make a category or a tag in the place of one that is gone and whose row is there
+/// still: under its number, which the database gives again, or as the default one, which that one is by its row. A
+/// program that doesn't look after foreign keys deleted that one. Or it is on its way back: a backup that is put back
+/// table by table has this package's rows before Spatie's. Made now, the new one would be in the way of it, so nothing
+/// is made until somebody says which it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LeftBehind;
 
 impl std::fmt::Display for LeftBehind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("what is left of a category or a tag that is gone has the number of a new one")
+        formatter.write_str(
+            "what is left of a category or a tag that is gone is in the way of a new one. Where no backup is being put \
+             back, `content:mend-tags --forget` takes it away",
+        )
     }
 }
 
@@ -360,7 +364,7 @@ pub(crate) fn as_kept(typed: &str) -> String {
             kept.push(character);
         }
     }
-    let kept = kept.trim();
+    let kept = kept.trim_matches(is_space);
 
     if kept.is_empty() { typed.trim() } else { kept }.to_owned()
 }
@@ -389,6 +393,7 @@ fn parts_of(name: &str) -> Vec<(char, Part)> {
     let characters: Vec<char> = name.chars().collect();
     let mut parts: Vec<(char, Part)> = Vec::with_capacity(characters.len());
     let mut of_a_flag = 0;
+    let mut room = ROOM;
     for (at, character) in characters.iter().copied().enumerate() {
         let after = &characters[at + 1..];
         let part = if of_a_flag > 0 {
@@ -396,7 +401,10 @@ fn parts_of(name: &str) -> Vec<(char, Part)> {
             Part::Drawn
         } else if !is_unseen(character) {
             Part::Drawn
-        } else if writes_otherwise(&parts, character, after.first().copied()) {
+        } else if writes_otherwise(&parts, character, after.first().copied())
+            && let Some(left) = room.checked_sub(takes(character))
+        {
+            room = left;
             Part::Form
         } else {
             Part::Unseen
@@ -408,6 +416,19 @@ fn parts_of(name: &str) -> Vec<(char, Part)> {
     }
 
     parts
+}
+
+/// How much of what isn't drawn by itself a name has room for. Each says something to whoever looks for it, that it is
+/// there and which of several, so a name that is full of them holds a text. A family of four has three joiners.
+const ROOM: usize = 8;
+
+/// How much of it `character` takes. The forms of a character of Chinese are 64, with six bits in each, where the rest
+/// have one or two.
+fn takes(character: char) -> usize {
+    match character {
+        '\u{e0100}'..='\u{e01ef}' => 4,
+        _ => 1,
+    }
 }
 
 const BLACK_FLAG: char = '\u{1f3f4}';
@@ -429,6 +450,8 @@ fn whose_flag(after: &[char]) -> usize {
 const JOINER: char = '\u{200d}';
 /// What keeps two letters from being joined.
 const NON_JOINER: char = '\u{200c}';
+/// What draws an Arabic word out, and is no letter: with it and without it a word is the same.
+const DRAWN_OUT: char = '\u{640}';
 /// What stands for the consonant an Old Korean syllable doesn't begin with, before its vowel, and for the vowel it
 /// hasn't.
 const NO_CONSONANT: char = '\u{115f}';
@@ -459,9 +482,9 @@ fn writes_otherwise(before: &[(char, Part)], character: char, next: Option<char>
                 || matches!(last, '\u{203c}' | '\u{2049}' | '\u{2139}' | '\u{3030}' | '\u{303d}')
                 || (matches!(last, '0'..='9' | '#' | '*') && next == Some('\u{20e3}'))
         }
-        '\u{fe00}'..='\u{fe0d}' => {
-            is_of_china(last) || matches!(last, '\u{1000}'..='\u{109f}' | '\u{aa60}'..='\u{aa7f}')
-        }
+        '\u{fe00}' if matches!(last, '\u{1000}'..='\u{109f}' | '\u{aa60}'..='\u{aa7f}') => true,
+        '\u{fe00}'..='\u{fe02}' => is_of_china(last),
+        DRAWN_OUT => is_joined(last),
         '\u{e0100}'..='\u{e013f}' => is_of_china(last),
         '\u{180b}'..='\u{180f}' => matches!(last, '\u{1820}'..='\u{18aa}'),
         NO_VOWEL => {
@@ -515,7 +538,7 @@ fn is_of_china(character: char) -> bool {
     )
 }
 
-/// Whether nothing is drawn for `character`: a control character, or one that Unicode has a program not draw, which is
+/// Whether nothing is drawn for `character` by itself: a control character, or one that Unicode has a program not draw, which is
 /// its property `Default_Ignorable_Code_Point` and a few that annotate a text, are a blank or stand for something that
 /// isn't one.
 fn is_unseen(character: char) -> bool {
@@ -525,6 +548,7 @@ fn is_unseen(character: char) -> bool {
             '\u{ad}'
                 | '\u{34f}'
                 | '\u{61c}'
+                | DRAWN_OUT
                 | '\u{115f}'..='\u{1160}'
                 | '\u{17b4}'..='\u{17b5}'
                 | '\u{180b}'..='\u{180f}'
@@ -550,7 +574,11 @@ fn is_unseen(character: char) -> bool {
 /// are in Spatie's table, as JSON and with no index, and that table may hold any number of tags: whoever
 /// writes posts makes them.
 pub(crate) fn name_key(name: &str) -> String {
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(folded(name).as_bytes());
+    digest_of(&folded(name))
+}
+
+fn digest_of(text: &str) -> String {
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
 
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -580,8 +608,9 @@ pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<b
 }
 
 /// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a number behind it
-/// where another than `own` has it. Past the last number it has a piece of the name's own key behind it: two changes
-/// that make the same name at once ask for the same slug still, so the index lets one of them make it.
+/// where another than `own` has it. Past the last number it has something behind it that only the name and this
+/// application make ([`its_own_end`]): two changes that make the same name at once ask for the same slug still, so the
+/// index lets one of them make it.
 pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
     Ok(free(kind, name, own).await?.slug)
 }
@@ -598,6 +627,17 @@ pub(crate) async fn free_slug_of_one(name: &str) -> laravel::Result<String> {
     Ok(free.slug)
 }
 
+/// What the slug of `name` ends in where every number is used up. Whoever could tell what it will be could have a tag of
+/// that slug first, and the name would have none that is the same for two who type it at once: so the application's key
+/// is in it.
+fn its_own_end(name: &str) -> String {
+    let key = laravel::config().app.key.clone().unwrap_or_default();
+    let mut end = digest_of(&format!("{key}\n{}", folded(name)));
+    end.truncate(slug::BEHIND);
+
+    end
+}
+
 /// A slug that nothing has.
 struct Free {
     slug: String,
@@ -608,8 +648,7 @@ struct Free {
 async fn free(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<Free> {
     let base = term::slug_of(kind, name).await?.text;
     let candidates = slug::candidates(&base);
-    let mut last = name_key(name);
-    last.truncate(slug::BEHIND);
+    let mut last = its_own_end(name);
     let its_own = format!("{base}-{last}");
     let asked = candidates.iter().cloned().chain([its_own.clone()]).collect();
     let there = slugs_taken(kind, asked, own).await?;
@@ -734,7 +773,7 @@ async fn tag_changed<T: TagModel>(event: Event<Updated<T>>) -> laravel::Result<(
         && event.changes.old(T::TYPE).as_deref() == category
         && event.changes.new(T::TYPE).as_deref() != category
     {
-        return soon(id, After::LeavesPosts).await;
+        return leaves_posts().await;
     }
 
     Ok(())
@@ -750,7 +789,18 @@ async fn tag_deleted<T: TagModel>(event: Event<Deleted<T>>) -> laravel::Result<(
         return Ok(());
     }
 
-    soon(id, After::LeavesPosts).await
+    leaves_posts().await
+}
+
+/// Once the change that takes a category away is kept. Where an earlier listener of the application's fails after the
+/// same change, this isn't come to.
+async fn leaves_posts() -> laravel::Result<()> {
+    db::after_commit(|| async {
+        unfiled::may_be_left().await;
+
+        Ok(())
+    })
+    .await
 }
 
 /// Deletes `tag` through Spatie's model, so that the application hears of it. What it leaves is the caller's to see to.
@@ -767,7 +817,7 @@ async fn heard_of(id: i64, heard: Heard) -> laravel::Result<()> {
         return Ok(());
     }
 
-    soon(id, After::Fits(heard)).await
+    soon(id, heard).await
 }
 
 /// Does `change`, a change of this package's, and then makes the rows of the tags that something else touched in it fit
@@ -839,57 +889,20 @@ impl Beside {
     }
 }
 
-/// What is done after a change of the application's to one of Spatie's tags.
-#[derive(Debug, Clone, Copy)]
-enum After {
-    /// This package's row is made to fit it ([`fit`]).
-    Fits(Heard),
-    /// It is no category any more: that posts may have lost their only one is written down.
-    LeavesPosts,
-}
-
-impl After {
-    async fn is_done(self, id: i64) -> laravel::Result<()> {
-        match self {
-            Self::Fits(heard) => fit_now(id, heard).await,
-            Self::LeavesPosts => {
-                change_within(FITS_WITHIN, async {
-                    unfiled::hold_the_tree().await?;
-
-                    unfiled::are_left().await
-                })
-                .await
-            }
-        }
-    }
-
-    fn is_not(self, id: i64, error: &laravel::Error) {
-        match self {
-            Self::Fits(_) => not_fitted(id, error),
-            Self::LeavesPosts => tracing::error!(
-                term = %id,
-                error = %error,
-                "Content: the application took a category away, and it couldn't be written down that posts may be left \
-                 without one: `content:file-posts` puts them under the default one"
-            ),
-        }
-    }
-}
-
-/// Does what comes `after` a change of the application's to the tag `id` once that change is kept, and never at its
-/// cost. Done inside it, it would take part in an order of locks nobody here knows: two changes of the application's
+/// Makes this package's row for the tag `id` fit it once the application's change to it is kept, and never at that
+/// one's cost. Done inside it, it would take part in an order of locks nobody here knows: two changes of the application's
 /// own that make the same two tags in opposite orders would stop each other. What can't be written is said in the
 /// log, and is made to fit as what isn't heard of is ([`mending`](crate::mending)): where an earlier listener of the
 /// application's fails after the same change, this isn't come to.
 ///
 /// The application waits for it, for each tag: once one took long, or all of them together, the next are left for a
 /// while ([`Pause`]).
-async fn soon(id: i64, after: After) -> laravel::Result<()> {
+async fn soon(id: i64, heard: Heard) -> laravel::Result<()> {
     db::after_commit(move || async move {
         let pause = match laravel::resolve::<Pause>().await {
             Ok(pause) => pause,
             Err(error) => {
-                after.is_not(id, &error);
+                not_fitted(id, &error);
                 return Ok(());
             }
         };
@@ -897,16 +910,16 @@ async fn soon(id: i64, after: After) -> laravel::Result<()> {
             return Ok(());
         }
         let began = Instant::now();
-        if let Err(error) = after.is_done(id).await {
-            after.is_not(id, &error);
+        if let Err(error) = fit_now(id, heard).await {
+            not_fitted(id, &error);
         }
         if pause.begins_after(began.elapsed()) {
             tracing::error!(
                 term = %id,
                 seconds = %PAUSE_LASTS.as_secs(),
                 "Content: what this package keeps of the categories and tags the application changed took too long to \
-                 write. The application waits for it, so what it makes, changes or deletes in the next seconds is left \
-                 without: run `content:mend-tags` afterwards, and `content:file-posts` where a category was taken away"
+                 write. The application waits for it, so what it makes or changes in the next seconds is left without: \
+                 run `content:mend-tags` afterwards"
             );
         }
 
@@ -1161,18 +1174,27 @@ async fn made_or_marked() -> laravel::Result<(i64, Option<Made>)> {
     #[derive(db::FromRow)]
     struct Left {
         tag_id: i64,
+        id: Option<i64>,
         r#type: Loose<Option<String>>,
     }
 
     let category = TermKind::Category;
-    // One that is gone, deleted by a program that doesn't look after foreign keys, or that a query gave another
-    // type, may have left its row, and no other could be the default beside it.
+    // One that a query gave another type may have left its row, and no other could be the default beside it.
     let left: Vec<Left> = db::table(TERMS)
         .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
         .filter(col("content_terms.default_of").eq(category.name()))
-        .select(["content_terms.tag_id", "tags.type"])
+        .select(["content_terms.tag_id", "tags.id", "tags.type"])
         .get()
         .await?;
+    if let Some(gone) = left.iter().find(|row| row.id.is_none()) {
+        tracing::error!(
+            term = %gone.tag_id,
+            "Content: the default category is gone, and its row is there still, so no other was made. Where no backup is \
+             being put back, `content:mend-tags --forget` takes that away, and the next post that needs one has it made"
+        );
+
+        return Err(LeftBehind.into());
+    }
     // Another has made one since this change looked for it.
     if left.iter().any(|row| row.r#type.0.as_deref() == Some(category.name())) {
         return Err(Again.into());

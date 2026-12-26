@@ -21,7 +21,7 @@ use crate::rules::{Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
-use crate::{bulk, form};
+use crate::{bulk, form, unfiled};
 
 /// The key of the "All dates" filter.
 const MONTH: &str = "month";
@@ -308,6 +308,10 @@ async fn listed<U: AdminUser>(kind: Kind, editing: Editing, query: ListQuery) ->
         Kind::Post => term::filed(&page.iter().map(|listed| listed.id).collect::<Vec<_>>()).await?,
         Kind::Page => BTreeMap::new(),
     };
+    let has_none = |listed: &Listed| filed.get(&listed.id).is_none_or(|filed| filed.categories.is_empty());
+    if kind == Kind::Post && page.iter().any(has_none) {
+        unfiled::are_without().await?;
+    }
     let zone = Zone::of_application();
     let rows = page
         .into_iter()

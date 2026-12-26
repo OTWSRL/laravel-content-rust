@@ -237,6 +237,51 @@ async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application
     Ok(())
 }
 
+/// How many lines about filing posts are written as somebody lists a post without a category, twice.
+async fn said_of_a_post_without_one(app: &Application, unfiled_at: Option<i64>) -> laravel::Result<(usize, usize)> {
+    keep_the_log();
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(app, "Eve").await;
+    let lists = async || {
+        lines_about("");
+        app.get("/admin/posts").with_cookies_from(&eves).await.assert_ok();
+
+        lines_about("content:file-posts").len()
+    };
+    add(app, &eves, "posts", &[("title", "Filed"), ("status", "draft")])
+        .await
+        .assert_redirect();
+    assert_eq!(lists().await, 0);
+    let post = plant(Kind::Post, &eve, "Not filed", Status::Draft, moment(NOW)).await?;
+    db::table("content_state")
+        .update(values! { unfiled_at: unfiled_at })
+        .await?;
+    let said = (lists().await, lists().await);
+    assert!(carried(post.id).await?.is_empty(), "nothing is done by itself");
+
+    Ok(said)
+}
+
+/// Posts that lost their category with nothing written down of it, by a query, or where the application was killed in the
+/// moment after: whoever lists them has the log say so, once a minute, and what files them. Nothing files them by itself,
+/// since a backup that is being put back looks the same.
+#[laravel::test(app = create)]
+async fn the_log_says_when_posts_have_no_category_and_nobody_files_them(app: Application) -> laravel::Result<()> {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    assert_eq!(said_of_a_post_without_one(&app, None).await?, (1, 0), "once a minute");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_log_says_nothing_of_posts_that_somebody_files(app: Application) -> laravel::Result<()> {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let now = laravel::now().timestamp().as_microsecond();
+    assert_eq!(said_of_a_post_without_one(&app, Some(now)).await?, (0, 0));
+
+    Ok(())
+}
+
 /// A query gave the default category another type, or deleted it: its posts are under none, and nothing says so but
 /// them. As soon as a post needs a default again the log names the command that files the others, which does.
 #[laravel::test(app = create)]

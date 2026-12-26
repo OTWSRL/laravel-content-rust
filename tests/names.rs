@@ -53,12 +53,18 @@ async fn nobody_hides_anything_in_a_name(app: Application) -> laravel::Result<()
         // The joiners and the selectors of a form do nothing behind a letter that has no other form.
         (&*String::from_iter(between('\u{200c}')), "Paint", "paint"),
         ("Ro\u{200d}ck", "Rock", "rock"),
-        ("J\u{e0148}a\u{e0149}z\u{fe0f}z\u{fe00}", "Jazz", "jazz"),
+        ("J\u{e0100}a\u{e013f}z\u{fe0f}z\u{fe00}", "Jazz", "jazz"),
+        ("Bl\u{e0148}ue\u{e01ef}s", "Blues", "blues"),
+        // A form its script doesn't have.
+        ("北\u{fe03}京\u{fe0d}", "北京", "bei-jing"),
+        ("က\u{fe01}ခ\u{fe0d}", "ကခ", "kkh"),
+        ("Ta\u{640}ble", "Table", "table"),
         ("Clim\u{34f}ate", "Climate", "climate"),
         ("C\u{fe0f}++", "C++", "c"),
         ("Mu\u{180e}s\u{115f}i\u{1160}c", "Music", "music"),
         ("Far        away", "Far away", "far-away"),
         ("Wide\u{a0}\u{2003} \u{2800}open", "Wide\u{a0}open", "wide-open"),
+        ("Dots\u{2800}", "Dots", "dots"),
     ]
     .into_iter()
     .enumerate()
@@ -99,6 +105,58 @@ async fn nobody_hides_anything_in_a_name(app: Application) -> laravel::Result<()
     Ok(())
 }
 
+/// What has a character written otherwise is kept, and there may be many of them in a name: so few that nothing can be
+/// read out of them, whichever script they stand in.
+#[laravel::test(app = create)]
+async fn a_name_has_no_room_for_a_text_that_nobody_sees(app: Application) -> laravel::Result<()> {
+    account_as("Cy", "contributor").await?;
+    account_as("Eve", "editor").await?;
+    let (cys, eves) = (enter(&app, "Cy").await, enter(&app, "Eve").await);
+    let behind = |of: &str, marks: &[char]| -> String {
+        let marks = marks.iter().cycle();
+        of.chars()
+            .zip(marks)
+            .flat_map(|(letter, mark)| [letter, *mark])
+            .collect()
+    };
+    for (number, (plain, marks, at_most)) in [
+        (
+            "北京旅行攻略北京旅行攻略北京旅行攻略",
+            &['\u{e0125}', '\u{e0100}', '\u{e013f}'][..],
+            2,
+        ),
+        ("北京旅行攻略北京旅行攻略北京旅行攻略二", &['\u{fe00}', '\u{fe01}'], 8),
+        ("ကခဂဃငစဆဇညဋဌဍဎဏတ", &['\u{fe00}'], 8),
+        ("محمدمحمدمحمدمحمد", &['\u{200d}', '\u{200c}'], 8),
+        ("सससससससससससस", &['\u{200c}'], 8),
+        ("🍕🍔🍟🌭🍿🧂🥓🥚🍳🧇🥞🧈", &['\u{fe0f}', '\u{200d}', '\u{fe0e}'], 8),
+        ("سلامسلامسلامسلام", &['\u{640}'], 8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (planted, title) = (behind(plain, marks), format!("Draft {number}"));
+        let draft = [("title", &*title), ("status", "draft"), ("tags", &planted)];
+        add(&app, &cys, "posts", &draft).await.assert_redirect();
+        let title = format!("Post {number}");
+        typed(&app, &eves, &title, plain).await.assert_redirect();
+        let shown = names_on(titled(&title).await?.id).await?;
+        let hidden = shown
+            .concat()
+            .chars()
+            .filter(|character| marks.contains(character))
+            .count();
+        assert_eq!(
+            shown.concat().chars().count(),
+            plain.chars().count() + hidden,
+            "{shown:?}"
+        );
+        assert!((1..=at_most).contains(&hidden), "{plain} has {hidden}");
+    }
+
+    Ok(())
+}
+
 /// Where a character that isn't drawn makes another word or another picture of what is, it stays.
 #[laravel::test(app = create)]
 async fn what_makes_another_picture_makes_another_name(app: Application) -> laravel::Result<()> {
@@ -127,6 +185,9 @@ async fn what_makes_another_picture_makes_another_name(app: Application) -> lara
         ("\u{2600}\u{fe0f}", '\u{fe0f}'),
         ("1\u{fe0f}\u{20e3}", '\u{fe0f}'),
         ("\u{8fbb}\u{e0100}", '\u{e0100}'),
+        // One picture of two, the first of them in colours: a heart on fire, a flag.
+        ("\u{2764}\u{fe0f}\u{200d}\u{1f525}", '\u{200d}'),
+        ("\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}", '\u{200d}'),
         ("\u{1820}\u{180b}\u{182d}", '\u{180b}'),
         // The last letter of a Mongolian word that stands apart from it, and an Old Korean syllable that begins with
         // none.
@@ -211,6 +272,10 @@ async fn a_name_past_the_numbers_has_an_address_of_its_own(app: Application) -> 
     add_it().await;
     let had = slug_of(last).await?;
     assert!(is_its_own(&had), "{had}");
+    // Nobody can tell which one it will be, and have it first.
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(last.to_lowercase().as_bytes());
+    let told: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_ne!(had, format!("zeed-{}", &told[..13]));
     // It is the name's and not the moment's.
     db::table("tags")
         .filter(col("id").eq(term(TAG, last).await?))

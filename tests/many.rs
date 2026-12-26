@@ -150,6 +150,25 @@ async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
     Ok(steps.into_iter().map(|step| step.detail).collect())
 }
 
+/// The page of a tag or a category shows the newest of its entries. With statistics on 50,000 of them and 739,000 links
+/// SQLite read every entry of a wide one first and put them in order, for 75 to 87 ms. The `+` keeps it from beginning
+/// with those: it goes through the entries from the newest on, for 4.5 to 18 ms, and 21 at most where a tag is on few.
+/// So few rows as a test has don't show it, and this holds the statement to it.
+#[laravel::test(app = create)]
+async fn the_newest_entries_of_a_tag_are_read_first(_app: Application) -> laravel::Result<()> {
+    let ran = heard();
+    for of_it in [
+        published(Kind::Post).tagged("rust"),
+        published(Kind::Post).in_category("uncategorized"),
+    ] {
+        of_it.limit(10).get().await?;
+        let sql = ran().swap_remove(0);
+        assert_eq!(sql.contains("+content_entries.id in ("), driver() == "sqlite", "{sql}");
+    }
+
+    Ok(())
+}
+
 /// A site may have a hundred thousand tags and as many posts. Which tags the most posts have, which the box asks for
 /// as it opens and a page of the site's may, and how many posts each of a list has: both go from each link to its
 /// post, once. SQLite went through every tag for each post, and PostgreSQL through every post for each tag, from

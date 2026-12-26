@@ -101,6 +101,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
         app.instance(unfiled::Rounds::default());
+        app.instance(unfiled::Notes::default());
+        app.instance(unfiled::Said::default());
         app.commands().add::<mending::MendTags>();
         app.instance(mending::Said::default());
         app.instance(filing::Pause::default());

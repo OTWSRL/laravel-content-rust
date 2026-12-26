@@ -758,8 +758,10 @@ have neither.
   and a character that nobody sees is left out, since it would break its address in two or carry a text of its own
   (`nobody_hides_anything_in_a_name`). Such a character stays where it has the one before it written otherwise: a letter of
   Persian that isn't joined to the next, a sign in colours, a Chinese character in another of its forms, two pictures that
-  are drawn as one. The name is the same one without it, so a family is found by its three people
-  (`what_makes_another_picture_makes_another_name`). The flags of England, Scotland and Wales are a black flag with letters
+  are drawn as one, an Arabic word that is drawn out. The name is the same one without it, so a family is found by its three
+  people (`what_makes_another_picture_makes_another_name`). A name has room for eight of these, and such a form of a Chinese
+  character takes four: with more of them it would hold a text, so what is beyond is left out
+  (`a_name_has_no_room_for_a_text_that_nobody_sees`). The flags of England, Scotland and Wales are a black flag with letters
   that aren't drawn, and are names of their own; any other such letters are left out. A name of which nothing can be seen is refused. A name in ASCII that no tag has stands
   for the tag in ASCII with the same slug, as in WordPress: `C++` for `C`, until somebody adds `C++` on the Tags screen,
   and from then on each is its own; a slug that had to be cut, at 186 characters, stands for none but its own name's. In
@@ -806,15 +808,29 @@ have neither.
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
   This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
   takes it away, with the links of posts to that number and what was under it: the next one has nothing of it
-  (`a_number_that_is_given_again_brings_nothing_with_it`). What the application makes itself gets the number at once, and nothing of the
+  (`a_number_that_is_given_again_brings_nothing_with_it`, `what_is_forgotten_leaves_nothing_under_its_number`). Links that records
+  of the application's own still have to a number of which this package has no row stay: nobody can tell whose tag that was. The
+  next one with that number is on those records, and isn't deleted while it is. The same goes for
+  the default category: where only its row is there, no other becomes the default, since the backup's would lose its place
+  (`a_default_category_on_its_way_back_keeps_its_place`). So a post without a category, and a deletion that leaves posts without
+  one, are refused in these words until the backup is through or the row is taken away. What the application makes itself gets the number at once, and nothing of the
   row, but what Spatie's own table says is on an entry is on it: posts of the one that is gone, still in `taggables` under
   that number, are under the new one, as in every use of Spatie's package. So run `--forget` after such an import and before
   the application makes any. And keep the application from making any while a backup is being put back: it takes a number
   that the backup's own has, so the restore of `tags` stops there, with this package or without it, and has to be begun again.
+  A category that a query writes into `tags` under such a number looks to `content:mend-tags` like one that a query renamed: it has
+  the address, the posts and what was under the one that is gone. Run `--forget` before such a query too.
 - **A category that the application deletes, or gives another type, through its model** leaves the posts that had no other
-  under none. That is written down, and whoever opens the posts, a post or the categories a minute later or more has them put
-  under the default one (`posts_whose_category_the_application_took_away_are_filed_again`). Nobody hears of a query that does
-  it: run `content:file-posts` after one. Where it was the default category, a post that needs one next makes it again, and the
+  under none. That is written down once its change is kept, as work of its own that the application doesn't wait for, and
+  tried again for a minute where something is in the way (`a_category_that_is_taken_away_is_written_down_whatever_else_goes_on`).
+  Whoever opens the posts, a post or the categories a minute later or more has them put under the default one
+  (`posts_whose_category_the_application_took_away_are_filed_again`). So give the posts their new category first, and delete the
+  old one then: a post that gets it later than that is under both, as in WordPress, which puts posts under the default one in the
+  deletion itself. Nobody hears of a query that takes a category away. Nor is it written down when the application is killed in the
+  moment after its change, or when a listener of its own that waits for the same commit fails, after which the framework runs no
+  other. Run `content:file-posts` after any of these: the log says so, once a minute at most, when a post without a category is
+  listed (`the_log_says_when_posts_have_no_category_and_nobody_files_them`). Nothing files such posts by itself, since a backup
+  that is being put back looks the same. Where it was the default category, a post that needs one next makes it again, and the
   log says then to run that (`the_log_says_when_the_default_category_was_lost`).
 - **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
   no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
@@ -1345,9 +1361,10 @@ reads the admin with exists. The workflow has never run.
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
-(`tests/concurrency.py`) against the small application in `site/` on each of the three servers. The servers are
-containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 33771 and 33772 of
-this machine. No variable names another project or port.
+(`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
+change ask of their server is run on PostgreSQL 11 as well, the oldest version the package was run on. The servers are
+containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771
+and 33772 of this machine. No variable names another project or port.
 
 Twelve of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
@@ -1361,7 +1378,7 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
 
-The script never starts, stops or removes a container. It asks for all three running and healthy, and otherwise
+The script never starts, stops or removes a container. It asks for all of them running and healthy, and otherwise
 prints how to start them and stops:
 
 ```sh

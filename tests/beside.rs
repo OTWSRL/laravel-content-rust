@@ -525,7 +525,7 @@ async fn left(id: i64, kind: &str, slug: &str, default: Option<&str>) -> laravel
 }
 
 /// A program that doesn't look after foreign keys deletes a tag and leaves its row here. What it was called is free, as
-/// long as its number isn't given again.
+/// long as its number isn't given again. The place of the default category isn't: see `left_behind`.
 #[laravel::test(app = create)]
 async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application) -> laravel::Result<()> {
     if driver() != "sqlite" {
@@ -534,7 +534,7 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     without_foreign_keys().await?;
-    left(50, CATEGORY, "uncategorized", Some(CATEGORY)).await?;
+    left(50, CATEGORY, "uncategorized", None).await?;
     left(51, TAG, "rust", None).await?;
     add(
         &app,

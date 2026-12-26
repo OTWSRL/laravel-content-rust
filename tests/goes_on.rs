@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::log::{keep_the_log, logged};
 use common::*;
@@ -201,7 +201,14 @@ async fn posts_whose_category_the_application_took_away_are_filed_again(app: App
             category.update().r#type(Some("colour".to_owned())).await?;
         }
         assert!(unfiled().await?.len() >= 2);
-        assert!(is_written_down().await?, "{name}, deleted: {is_deleted}");
+        let begun = Instant::now();
+        while !is_written_down().await? {
+            assert!(
+                begun.elapsed() < Duration::from_secs(5),
+                "{name}, deleted: {is_deleted}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(visit(&app, &eves, "/admin/posts").await.status().as_u16(), 200);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(unfiled().await?.len() >= 2, "the application may be at them still");

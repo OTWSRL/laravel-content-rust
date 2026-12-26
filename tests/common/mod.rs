@@ -626,3 +626,34 @@ pub async fn refuses_the_number(app: &Application, session: &TestResponse, gone:
 
     again().await
 }
+
+/// Deletes the rows `ids` of `table` as a program does that doesn't look after foreign keys: what refers to them stays.
+/// On MySQL and PostgreSQL that is a session's own to say, so it is done in one transaction.
+pub async fn delete_past_the_keys(table: &str, ids: &[i64]) -> laravel::Result<()> {
+    use laravel::db::{self, col};
+
+    let (off, on) = match driver().as_str() {
+        "sqlite" => ("pragma foreign_keys = off", "pragma foreign_keys = on"),
+        "postgres" => (
+            "set local session_replication_role = replica",
+            "set local session_replication_role = origin",
+        ),
+        _ => ("set foreign_key_checks = 0", "set foreign_key_checks = 1"),
+    };
+    let rows = db::table(table.to_owned())
+        .filter(col(if table == "content_terms" { "tag_id" } else { "id" }).is_in(ids.to_vec()));
+    let say = async |words: &'static str| db::default_connection()?.query(words).unprepared().await.map(drop);
+    if driver() == "sqlite" {
+        // Not inside a transaction, where it is ignored.
+        say(off).await?;
+        rows.delete().await?;
+        return say(on).await;
+    }
+
+    db::transaction(async |_| {
+        say(off).await?;
+        rows.delete().await?;
+        say(on).await
+    })
+    .await
+}

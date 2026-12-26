@@ -14,6 +14,7 @@
 //! ([`term::tree`]). So does `content:file-posts`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,8 @@ use spatie_tags::{Tag, Taggable};
 use crate::actor::{self, Again};
 use crate::bulk::rows_held_by_key;
 use crate::entry::{Kind, TABLE, driver, of_kind};
-use crate::filing::{self, Made};
+use crate::filing::{self, LeftBehind, Made};
+use crate::mending;
 use crate::term::{self, CARRIER, TermKind};
 
 /// How many posts one change files. Whoever saves one of them meanwhile waits for that change, and for
@@ -84,6 +86,86 @@ pub(crate) async fn are_left() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Whether this copy of the application is writing down that something of the application's took a category away.
+#[derive(Debug, Default)]
+pub(crate) struct Notes(Rounds);
+
+/// How long, in seconds, one try to write it may take, how long it is until the next, and how many there are.
+const NOTES_WITHIN: u16 = 5;
+const NEXT_NOTE_AFTER: i64 = 10;
+const NOTE_TRIES: usize = 6;
+
+/// Writes down that posts may be left without a category, since something of the application's took one away. It is work
+/// of its own, which the application doesn't wait for: one task writes it, once a second at most however many are taken
+/// away, always after the last of them, and again where something was in its way.
+pub(crate) async fn may_be_left() {
+    let notes = match laravel::resolve::<Notes>().await {
+        Ok(notes) => notes,
+        Err(error) => return not_noted(&error),
+    };
+    if !notes.0.begin() {
+        return;
+    }
+    let mut running = Running::of(&notes.0);
+    let begun = laravel::task::background(async move {
+        loop {
+            if let Err(error) = is_noted().await {
+                not_noted(&error);
+            }
+            if !running.goes_on() {
+                return Ok(());
+            }
+            laravel::task::sleep(1.second()).await;
+        }
+    });
+    // The application is about to stop, and starts nothing any more.
+    if begun.is_err()
+        && let Err(error) = note().await
+    {
+        not_noted(&error);
+    }
+}
+
+async fn is_noted() -> laravel::Result<()> {
+    let mut tried = 1;
+    while let Err(error) = note().await {
+        if tried == NOTE_TRIES {
+            return Err(error);
+        }
+        tried += 1;
+        for _ in 0..NEXT_NOTE_AFTER {
+            laravel::task::sleep(1.second()).await;
+            if is_stopping() {
+                return Err(error);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn note() -> laravel::Result<()> {
+    change_within(NOTES_WITHIN, async {
+        hold_the_tree().await?;
+
+        are_left().await
+    })
+    .await
+}
+
+fn not_noted(error: &laravel::Error) {
+    tracing::error!(
+        %error,
+        "Content: the application took a category away, and it couldn't be written down that posts may be left without \
+         one: `content:file-posts` puts them under the default one"
+    );
+}
+
+/// Whether the application begins no new work any more.
+fn is_stopping() -> bool {
+    laravel::task::background(std::future::ready(Ok(()))).is_err()
+}
+
 /// Whether posts that were left at `unfiled_at` are nobody's work any more.
 fn is_left(unfiled_at: i64) -> bool {
     // A sign from ahead of now is from a clock that is: by more than a minute, it is nobody's either.
@@ -92,18 +174,39 @@ fn is_left(unfiled_at: i64) -> bool {
 
 /// Has the posts that are left gone on with, if nobody works on them, by a screen that has read when that was beside the
 /// categories. Without a category there is no row to read it beside, and it is asked for by itself: the one that was
-/// deleted may have been the last.
-pub(crate) async fn go_on(read: Option<Option<i64>>) -> laravel::Result<()> {
+/// deleted may have been the last. Says whether any are left that anybody knows of.
+pub(crate) async fn go_on(read: Option<Option<i64>>) -> laravel::Result<bool> {
     let unfiled_at = match read {
         Some(unfiled_at) => unfiled_at,
-        None => db::table(STATE)
-            .filter(the_row())
-            .value::<Option<i64>>("unfiled_at")
-            .await?
-            .flatten(),
+        None => {
+            let read = db::table(STATE)
+                .filter(the_row())
+                .value::<Option<i64>>("unfiled_at")
+                .await?;
+
+            read.flatten()
+        }
     };
     if unfiled_at.is_some_and(is_left) {
         file_later().await;
+    }
+
+    Ok(unfiled_at.is_some())
+}
+
+/// When the log was told last that posts are without a category.
+#[derive(Debug, Default)]
+pub(crate) struct Said(mending::Said);
+
+/// Says in the log that some posts have no category and nobody puts them under the default one, as a list has just seen:
+/// once a minute at most. That is so where a query took the category away, or where the application was killed before it
+/// was written down. Nothing files them by itself: while a backup is being put back it looks the same.
+pub(crate) async fn are_without() -> laravel::Result<()> {
+    if !term::tree().await?.1 && laravel::resolve::<Said>().await?.0.is_due() {
+        tracing::warn!(
+            "Content: some posts have no category, and nothing is written down of why. `content:file-posts` puts them \
+             under the default one. Where a backup is being put back, run it once that is through"
+        );
     }
 
     Ok(())
@@ -161,8 +264,8 @@ impl Sign {
 
 /// Whether this copy of the application is filing posts. One goes through them at a time, with one
 /// connection, however many deletions ask for it.
-#[derive(Debug, Default)]
-pub(crate) struct Rounds(AtomicU8);
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rounds(Arc<AtomicU8>);
 
 const IDLE: u8 = 0;
 const RUNNING: u8 = 1;
@@ -190,11 +293,18 @@ impl Rounds {
 /// The one that goes through them. Where it is cut short, by an error or because the application stops, the
 /// next may begin all the same.
 struct Running {
-    rounds: laravel::container::Inject<Rounds>,
+    rounds: Rounds,
     ended: bool,
 }
 
 impl Running {
+    fn of(rounds: &Rounds) -> Self {
+        Self {
+            rounds: rounds.clone(),
+            ended: false,
+        }
+    }
+
     fn goes_on(&mut self) -> bool {
         self.ended = !self.rounds.goes_on();
 
@@ -222,8 +332,8 @@ pub(crate) async fn file_later() {
     if !rounds.begin() {
         return;
     }
+    let mut running = Running::of(&rounds);
     let begun = laravel::task::background(async move {
-        let mut running = Running { rounds, ended: false };
         let mut filed = Filed::default();
         let ended = loop {
             if let Err(error) = every_round(&mut filed, true).await {
@@ -278,7 +388,8 @@ pub(crate) enum Refusal {
     /// For what stands in its way now, or for a reason nobody here knows: something holds what it needs, the disk is full,
     /// a listener of the application's failed. The next may be let through, or none.
     ForNow,
-    /// For whatever is asked: there is no database to ask, or nobody knows what became of the change.
+    /// For whatever is asked: there is no database to ask, nobody knows what became of the change, or a new default
+    /// category can't be made ([`LeftBehind`]).
     OfAnything,
 }
 
@@ -286,7 +397,7 @@ impl Refusal {
     /// Only what is known to be the change's own is taken for that. What is taken for it is left for good, and a reason
     /// that is the server's, such as a full disk, would be every one's.
     pub(crate) fn of(error: &laravel::Error) -> Self {
-        if error.is::<NotKnown>() {
+        if error.is::<NotKnown>() || error.is::<LeftBehind>() {
             return Self::OfAnything;
         }
         match error.downcast_ref::<db::DatabaseError>() {
@@ -511,7 +622,15 @@ pub(crate) struct FilePosts;
 impl Command for FilePosts {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
         let mut filed = Filed::default();
-        every_round(&mut filed, false).await?;
+        match every_round(&mut filed, false).await {
+            Err(error) if error.is::<LeftBehind>() => {
+                console.error(format!(
+                    "There are posts without a category, and no default one to put them under: {error}. Then run this again."
+                ));
+                return Ok(1);
+            }
+            ended => ended?,
+        }
         match (filed.posts, filed.refused + filed.held) {
             (0, 0) => console.success("Every post has a category."),
             (0, _) => {}

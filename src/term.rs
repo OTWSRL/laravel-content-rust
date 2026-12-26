@@ -219,9 +219,10 @@ struct Leaf {
     unfiled_at: Option<i64>,
 }
 
-/// Every category, each after the one it is under, and those under one category by name.
+/// Every category, each after the one it is under, and those under one category by name; and whether it was written down,
+/// as they were read, that posts are left without one ([`unfiled`]).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Tree(pub(crate) Vec<Category>);
+pub(crate) struct Tree(pub(crate) Vec<Category>, pub(crate) bool);
 
 impl Tree {
     /// Puts the categories in order. Categories that are under one another in a loop, which only
@@ -253,15 +254,12 @@ impl Tree {
             }
         }
 
-        Self(
-            order
-                .into_iter()
-                .map(|(at, depth)| Category {
-                    depth,
-                    ..read[at].clone()
-                })
-                .collect(),
-        )
+        let read = order.into_iter().map(|(at, depth)| Category {
+            depth,
+            ..read[at].clone()
+        });
+
+        Self(read.collect(), false)
     }
 
     pub(crate) fn get(&self, id: i64) -> Option<&Category> {
@@ -349,8 +347,8 @@ async fn read_whole() -> laravel::Result<(Tree, Option<Option<i64>>)> {
 /// works on them any more, and has that go on.
 #[laravel::once]
 pub(crate) async fn tree() -> laravel::Result<Arc<Tree>> {
-    let (tree, unfiled_at) = read_whole().await?;
-    unfiled::go_on(unfiled_at).await?;
+    let (mut tree, unfiled_at) = read_whole().await?;
+    tree.1 = unfiled::go_on(unfiled_at).await?;
 
     Ok(Arc::new(tree))
 }
