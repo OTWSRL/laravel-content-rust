@@ -449,7 +449,7 @@ impl<U: AdminUser> Resource for Entries<U> {
                     if let Some(slug) = listed.public_slug.0 {
                         row = row.public_at(slug);
                     }
-                } else if !standing.in_trash() && !standing.is_odd() {
+                } else if !standing.is_odd() {
                     row = row.previews();
                 }
                 // An entry in the Trash is restored before it is edited, as in WordPress.
