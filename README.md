@@ -754,10 +754,13 @@ have neither.
 - **A name names one tag.** `Rust`, `rust` and ` RUST ` typed on a post are the one tag; two categories of one name are
   allowed under different parents, as "Local" under Sport and under Business. So are two names that look the same: a
   character that nobody sees, a no-break space or two spaces, and an accent that was typed by itself make no other name
-  (`a_name_that_looks_like_another_is_that_one`). It is stored as it was typed, without what nobody sees: such a character
-  would break its address in two, or carry a text of its own (`nobody_hides_anything_in_a_name`). What makes a word or a
-  picture look otherwise stays, so the flags of England and Scotland are two tags, and a family is another than its three
-  people. A name of which nothing can be seen is refused. A name in ASCII that no tag has stands
+  (`a_name_that_looks_like_another_is_that_one`). It is stored as it was typed, but for two things: more spaces than one are one,
+  and a character that nobody sees is left out, since it would break its address in two or carry a text of its own
+  (`nobody_hides_anything_in_a_name`). Such a character stays where it has the one before it written otherwise: a letter of
+  Persian that isn't joined to the next, a sign in colours, a Chinese character in another of its forms, two pictures that
+  are drawn as one. The name is the same one without it, so a family is found by its three people
+  (`what_makes_another_picture_makes_another_name`). The flags of England, Scotland and Wales are a black flag with letters
+  that aren't drawn, and are names of their own; any other such letters are left out. A name of which nothing can be seen is refused. A name in ASCII that no tag has stands
   for the tag in ASCII with the same slug, as in WordPress: `C++` for `C`, until somebody adds `C++` on the Tags screen,
   and from then on each is its own; a slug that had to be cut, at 186 characters, stands for none but its own name's. In
   any other script a name nobody has is a new tag: `北京` and `背景` make one

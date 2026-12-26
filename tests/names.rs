@@ -18,6 +18,12 @@ const ENGLAND: &str = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{
 const SCOTLAND: &str = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
 const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
 const THREE_PEOPLE: &str = "\u{1f468}\u{1f469}\u{1f467}";
+/// "Paint" with one character that isn't drawn behind each letter.
+const fn between(character: char) -> [char; 10] {
+    [
+        'P', character, 'a', character, 'i', character, 'n', character, 't', character,
+    ]
+}
 
 async fn typed(app: &Application, session: &TestResponse, title: &str, names: &str) -> TestResponse {
     let post = [("title", title), ("status", "publish"), ("tags", names)];
@@ -38,13 +44,36 @@ async fn nobody_hides_anything_in_a_name(app: Application) -> laravel::Result<()
         ("News\u{202e}", "News", "news"),
         ("\u{2066}Tra\u{ad}vel", "Travel", "travel"),
         ("Food\u{1f3f4}\u{e0068}\u{e0069}", "Food\u{1f3f4}", "foodblack-flag"),
+        // A flag of nobody's, with a text in place of whose it is.
+        (
+            "Vote\u{1f3f4}\u{e0068}\u{e0069}\u{e0076}\u{e0065}\u{e0073}\u{e007f}",
+            "Vote\u{1f3f4}",
+            "voteblack-flag",
+        ),
+        // The joiners and the selectors of a form do nothing behind a letter that has no other form.
+        (&*String::from_iter(between('\u{200c}')), "Paint", "paint"),
+        ("Ro\u{200d}ck", "Rock", "rock"),
+        ("J\u{e0148}a\u{e0149}z\u{fe0f}z\u{fe00}", "Jazz", "jazz"),
+        ("Clim\u{34f}ate", "Climate", "climate"),
+        ("C\u{fe0f}++", "C++", "c"),
+        ("Far        away", "Far away", "far-away"),
+        ("Wide\u{a0}\u{2003} \u{2800}open", "Wide\u{a0}open", "wide-open"),
     ]
     .into_iter()
     .enumerate()
     {
-        typed(&app, &cys, &format!("Draft {number}"), planted)
-            .await
-            .assert_redirect();
+        let title = format!("Draft {number}");
+        let draft = [("title", &*title), ("status", "draft"), ("tags", planted)];
+        let sent = add(&app, &cys, "posts", &draft).await;
+        let said = errors(&app, &sent, "/admin/posts/new").await;
+        // What turns a text round is no part of any field's.
+        if planted.contains(['\u{202e}', '\u{2066}']) {
+            assert!(said["tags"].is_string(), "{planted:?}: {said}");
+        } else {
+            assert_eq!(said, json!({}), "{planted:?}");
+            let first = names_on(titled(&title).await?.id).await?;
+            assert_eq!(first, [plain], "{planted:?} as it is kept");
+        }
         typed(&app, &eves, &format!("Post {number}"), plain)
             .await
             .assert_redirect();
@@ -74,24 +103,45 @@ async fn nobody_hides_anything_in_a_name(app: Application) -> laravel::Result<()
 async fn what_makes_another_picture_makes_another_name(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
-    for (title, names) in [("Flags", [ENGLAND, SCOTLAND]), ("People", [FAMILY, THREE_PEOPLE])] {
-        for again in ["", " again"] {
-            let title = format!("{title}{again}");
-            typed(&app, &eves, &title, &names.join(", ")).await.assert_redirect();
-            let mut there = names_on(titled(&title).await?.id).await?;
-            let mut names = names.map(str::to_owned).to_vec();
-            there.sort();
-            names.sort();
-            assert_eq!(there, names, "{title}");
-        }
+    for title in ["Flags", "Flags again"] {
+        typed(&app, &eves, title, &[ENGLAND, SCOTLAND].join(", "))
+            .await
+            .assert_redirect();
+        let mut there = names_on(titled(title).await?.id).await?;
+        there.sort();
+        assert_eq!(there, [ENGLAND, SCOTLAND], "{title}");
     }
-    // A letter that isn't joined to the next is written so, and is the same word.
-    let word = "\u{645}\u{6cc}\u{200c}\u{634}\u{648}\u{62f}";
-    typed(&app, &eves, "Persian", word).await.assert_redirect();
-    typed(&app, &eves, "Persian too", &word.replace('\u{200c}', ""))
-        .await
-        .assert_redirect();
-    assert_eq!(names_on(titled("Persian too").await?.id).await?, [word]);
+    let slugs = db::table("content_terms").order_by(col("slug").asc());
+    assert_eq!(
+        slugs.pluck::<String>("slug").await?,
+        ["black-flag", "black-flag-2", "uncategorized"]
+    );
+    // What is only written otherwise stays as it was written, and is the same name: a letter that isn't joined to the next
+    // in Persian and is in Sinhala, a family and its three people, a sign in colours, a character in another of its forms.
+    for (number, (written, without)) in [
+        ("\u{645}\u{6cc}\u{200c}\u{634}\u{648}\u{62f}", '\u{200c}'),
+        ("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}", '\u{200d}'),
+        (FAMILY, '\u{200d}'),
+        ("\u{2600}\u{fe0f}", '\u{fe0f}'),
+        ("1\u{fe0f}\u{20e3}", '\u{fe0f}'),
+        ("\u{8fbb}\u{e0100}", '\u{e0100}'),
+        ("\u{1820}\u{180b}\u{182d}", '\u{180b}'),
+        // Two that nobody draws as one look the same whether or not they are joined.
+        ("\u{26bd}\u{200d}\u{26be}", '\u{200d}'),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let title = format!("Written {number}");
+        typed(&app, &eves, &title, written).await.assert_redirect();
+        assert_eq!(names_on(titled(&title).await?.id).await?, [written]);
+        let title = format!("Written {number} again");
+        typed(&app, &eves, &title, &written.replace(without, ""))
+            .await
+            .assert_redirect();
+        assert_eq!(names_on(titled(&title).await?.id).await?, [written], "{written:?}");
+    }
+    assert_eq!(terms_called(TAG, THREE_PEOPLE).await?, [0_i64; 0]);
 
     Ok(())
 }
@@ -107,6 +157,8 @@ async fn a_name_of_nothing_is_none(app: Application) -> laravel::Result<()> {
         "\u{115f}",
         "\u{200b}\u{200c}\u{200d}",
         "\u{e0068}\u{e007f}",
+        "\u{1d159}",
+        "\u{13441}",
     ]
     .into_iter()
     .enumerate()

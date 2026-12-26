@@ -305,45 +305,46 @@ pub(crate) async fn slugs_taken(
 }
 
 /// `name` as two names are compared: in small letters, each accent on its letter, one space where there are any,
-/// and without what nobody sees. Two names that look the same are one, and whoever writes a post makes a tag by typing.
+/// and of what is drawn alone. Two names that look the same are one, and whoever writes a post makes a tag by typing.
 fn folded(name: &str) -> String {
-    words(name, |part| matches!(part, Part::Drawn | Part::OfAPicture))
-}
-
-/// `name` as its address is made of it: as two names are compared, and without what makes another picture of a few. So
-/// two names that are one make one address, and of two people who type them at once one makes the tag.
-pub(crate) fn as_addressed(name: &str) -> String {
-    words(name, |part| part == Part::Drawn)
-}
-
-fn words(name: &str, is_kept: impl Fn(Part) -> bool) -> String {
-    let kept: String = parts_of(name)
+    let drawn: String = parts_of(name)
         .into_iter()
-        .filter(|(_, part)| is_kept(*part))
+        .filter(|(_, part)| *part == Part::Drawn)
         .map(|(character, _)| character)
         .nfc()
         .collect();
-    let words: Vec<&str> = kept
-        // The blank of Braille is a space to look at, and a symbol to Unicode.
-        .split(|character: char| character.is_whitespace() || character == '\u{2800}')
-        .filter(|word| !word.is_empty())
-        .collect();
+    let words: Vec<&str> = drawn.split(is_space).filter(|word| !word.is_empty()).collect();
 
     words.join(" ").to_lowercase()
 }
 
+/// `name` as its address is made of it: as two names are compared, and without the letters that say whose a flag is. So two
+/// names that are one make one address, and of two people who type them at once one makes the tag.
+pub(crate) fn as_addressed(name: &str) -> String {
+    folded(name)
+        .chars()
+        .filter(|character| !is_unseen(*character))
+        .collect()
+}
+
 /// A name as it is kept of what somebody typed: without what nobody sees, which would put a break in its address or
-/// carry a text of its own. What makes a word or a picture look otherwise stays, and so does a name of nothing else,
-/// which is refused in words.
+/// carry a text of its own, and with one space where there are more. What has a word or a picture written otherwise stays,
+/// and so does a name of nothing else, which is refused in words.
 pub(crate) fn as_kept(typed: &str) -> String {
-    let kept: String = parts_of(typed)
-        .into_iter()
-        .filter(|(_, part)| *part != Part::Unseen)
-        .map(|(character, _)| character)
-        .collect();
+    let mut kept = String::with_capacity(typed.len());
+    for (character, part) in parts_of(typed) {
+        if part != Part::Unseen && !(is_space(character) && kept.ends_with(is_space)) {
+            kept.push(character);
+        }
+    }
     let kept = kept.trim();
 
     if kept.is_empty() { typed.trim() } else { kept }.to_owned()
+}
+
+/// The blank of Braille is a space to look at, and a symbol to Unicode.
+fn is_space(character: char) -> bool {
+    character.is_whitespace() || character == '\u{2800}'
 }
 
 /// Whether anything of `name` can be seen that says something: a letter, a digit, a punctuation mark or a symbol.
@@ -354,14 +355,10 @@ pub(crate) fn says_something(name: &str) -> bool {
 /// What a character is to whoever looks at a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
-    /// It is drawn, or is a space.
+    /// It is drawn, or is a space, or says whose flag a black one is.
     Drawn,
-    /// It isn't, and makes another picture of those beside it: what joins two into one (a family, a rainbow flag), and
-    /// the letters that say whose flag a black one is.
-    OfAPicture,
-    /// It isn't, and has the one before it written otherwise: a letter that isn't joined to the next, as Persian
-    /// has it, or a sign in colours.
-    OfALetter,
+    /// It isn't, and has the one before it written otherwise ([`writes_otherwise`]). The name is the same without it.
+    Form,
     Unseen,
 }
 
@@ -370,79 +367,122 @@ fn parts_of(name: &str) -> Vec<(char, Part)> {
     let mut parts: Vec<(char, Part)> = Vec::with_capacity(characters.len());
     let mut of_a_flag = 0;
     for (at, character) in characters.iter().copied().enumerate() {
-        if character == BLACK_FLAG {
-            of_a_flag = whose_flag(&characters[at + 1..]);
-        }
-        let before = parts.last().map(|(_, part)| *part);
-        let part = if is_whose_flag(character) && of_a_flag > 0 {
+        let after = &characters[at + 1..];
+        let part = if of_a_flag > 0 {
             of_a_flag -= 1;
-            Part::OfAPicture
+            Part::Drawn
         } else if !is_unseen(character) {
             Part::Drawn
-        } else if character == JOINER && joins(&parts, characters.get(at + 1)) {
-            Part::OfAPicture
-        } else if before == Some(Part::Drawn) && shapes(character) {
-            Part::OfALetter
+        } else if writes_otherwise(&parts, character, after.first().copied()) {
+            Part::Form
         } else {
             Part::Unseen
         };
+        if character == BLACK_FLAG {
+            of_a_flag = whose_flag(after);
+        }
         parts.push((character, part));
     }
 
     parts
 }
 
-/// What makes one picture of the two beside it.
-const JOINER: char = '\u{200d}';
 const BLACK_FLAG: char = '\u{1f3f4}';
-const END_OF_A_FLAG: char = '\u{e007f}';
 
-fn is_whose_flag(character: char) -> bool {
-    matches!(character, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}' | END_OF_A_FLAG)
+/// How many characters behind a black flag say whose it is. There are three such flags: England's, Scotland's and
+/// that of Wales. Others would be drawn as a black one, with a text in them that nobody sees.
+fn whose_flag(after: &[char]) -> usize {
+    let theirs = ["gbeng", "gbsct", "gbwls"].iter().any(|flag| {
+        let hidden = flag.bytes().map(|letter| char::from_u32(0xe0000 + u32::from(letter)));
+        let mut end = after.iter().copied();
+
+        hidden.eq(end.by_ref().take(flag.len()).map(Some)) && end.next() == Some('\u{e007f}')
+    });
+
+    if theirs { 6 } else { 0 }
 }
 
-/// How many characters behind a black flag say whose it is: as many as six letters and digits, and their end.
-fn whose_flag(after: &[char]) -> usize {
-    let letters = after
-        .iter()
-        .take_while(|character| is_whose_flag(**character) && **character != END_OF_A_FLAG)
-        .count();
+/// What makes one picture of the two beside it, or joins two letters.
+const JOINER: char = '\u{200d}';
+/// What keeps two letters from being joined.
+const NON_JOINER: char = '\u{200c}';
 
-    if (1..=6).contains(&letters) && after.get(letters) == Some(&END_OF_A_FLAG) {
-        letters + 1
-    } else {
-        0
+/// Whether `character`, which isn't drawn, has what is before it written otherwise: a joiner where letters are joined, as
+/// Persian has it, or between two pictures, and the choice of a form behind a character that has several. Anywhere else it
+/// does nothing, and is only there to be found by nobody.
+fn writes_otherwise(before: &[(char, Part)], character: char, next: Option<char>) -> bool {
+    let is_form = |(_, part): &(char, Part)| *part == Part::Form;
+    let Some((last, _)) = before.last().filter(|last| !is_form(last)) else {
+        // A picture may be drawn in colours and be joined to the next.
+        return character == JOINER
+            && before.last().is_some_and(|(last, _)| *last == IN_COLOURS)
+            && next.is_some_and(is_picture);
+    };
+    let last = *last;
+
+    match character {
+        JOINER if is_picture(last) => next.is_some_and(is_picture),
+        JOINER | NON_JOINER => is_joined(last),
+        '\u{fe0e}' | IN_COLOURS => {
+            is_picture(last)
+                || last.general_category() == GeneralCategory::MathSymbol
+                || matches!(last, '\u{203c}' | '\u{2049}' | '\u{2139}' | '\u{3030}' | '\u{303d}')
+                || (matches!(last, '0'..='9' | '#' | '*') && next == Some('\u{20e3}'))
+        }
+        '\u{fe00}'..='\u{fe0d}' => {
+            is_of_china(last) || matches!(last, '\u{1000}'..='\u{109f}' | '\u{aa60}'..='\u{aa7f}')
+        }
+        '\u{e0100}'..='\u{e013f}' => is_of_china(last),
+        '\u{180b}'..='\u{180d}' | '\u{180f}' => matches!(last, '\u{1820}'..='\u{18aa}'),
+        _ => false,
     }
 }
 
-/// Whether a joiner stands between two pictures: the last of `before`, which may be drawn in colours, and `next`.
-fn joins(before: &[(char, Part)], next: Option<&char>) -> bool {
-    // An arrow and the colours of a skin are no symbols of the rest's kind.
-    let is_picture = |character: char| {
-        matches!(character, '\u{2194}' | '\u{1f3fb}'..='\u{1f3ff}')
-            || character.general_category() == GeneralCategory::OtherSymbol
-    };
-    let last = before.iter().rev().find(|(character, _)| *character != '\u{fe0f}');
+const IN_COLOURS: char = '\u{fe0f}';
 
-    last.is_some_and(|(character, _)| is_picture(*character)) && next.is_some_and(|next| is_picture(*next))
+/// An arrow and the colours of a skin are no symbols of the rest's kind.
+fn is_picture(character: char) -> bool {
+    matches!(character, '\u{2194}'..='\u{2195}' | '\u{1f3fb}'..='\u{1f3ff}')
+        || character.general_category() == GeneralCategory::OtherSymbol
 }
 
-/// Whether a word is written otherwise, or a sign drawn otherwise, with `character` behind one of its own: the two
-/// joiners, and the selectors of a form.
-fn shapes(character: char) -> bool {
+/// Whether it is a letter, or a mark on one, of a script that joins its letters: Arabic, those of India, Burmese, Khmer,
+/// Mongolian and their kin.
+fn is_joined(character: char) -> bool {
+    use GeneralCategory::{LowercaseLetter, ModifierLetter, NonspacingMark, OtherLetter, SpacingMark, UppercaseLetter};
+
     matches!(
         character,
-        '\u{34f}'
-            | '\u{180b}'..='\u{180d}'
-            | '\u{180f}'
-            | '\u{200c}'..='\u{200d}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{e0100}'..='\u{e01ef}'
+        '\u{600}'..='\u{dff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1700}'..='\u{1c7f}'
+            | '\u{1cd0}'..='\u{1cff}'
+            | '\u{a800}'..='\u{aaff}'
+            | '\u{abc0}'..='\u{abff}'
+            | '\u{fb50}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{fefc}'
+            | '\u{10a00}'..='\u{11fff}'
+            | '\u{1e900}'..='\u{1e95f}'
+    ) && matches!(
+        character.general_category(),
+        OtherLetter | ModifierLetter | NonspacingMark | SpacingMark | UppercaseLetter | LowercaseLetter
+    )
+}
+
+/// Whether it is a character of Chinese, as Japanese and others have them too.
+fn is_of_china(character: char) -> bool {
+    matches!(
+        character,
+        '\u{3005}'..='\u{3007}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}'
     )
 }
 
 /// Whether nothing is drawn for `character`: a control character, or one that Unicode has a program not draw, which is
-/// its property `Default_Ignorable_Code_Point` and a few that annotate a text or stand for something that isn't one.
+/// its property `Default_Ignorable_Code_Point` and a few that annotate a text, are a blank or stand for something that isn't one.
 fn is_unseen(character: char) -> bool {
     (character.is_control() && !character.is_whitespace())
         || matches!(
@@ -461,7 +501,11 @@ fn is_unseen(character: char) -> bool {
                 | '\u{feff}'
                 | '\u{ffa0}'
                 | '\u{fff0}'..='\u{fffc}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{13441}'..='\u{13442}'
+                | '\u{16fe4}'
                 | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d159}'
                 | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e0fff}'
         )
