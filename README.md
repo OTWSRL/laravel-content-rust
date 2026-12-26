@@ -809,7 +809,8 @@ have neither.
   (`a_number_that_is_given_again_brings_nothing_with_it`). What the application makes itself gets the number at once, and nothing of the
   row, but what Spatie's own table says is on an entry is on it: posts of the one that is gone, still in `taggables` under
   that number, are under the new one, as in every use of Spatie's package. So run `--forget` after such an import and before
-  the application makes any.
+  the application makes any. And keep the application from making any while a backup is being put back: it takes a number
+  that the backup's own has, so the restore of `tags` stops there, with this package or without it, and has to be begun again.
 - **A category that the application deletes, or gives another type, through its model** leaves the posts that had no other
   under none. That is written down, and whoever opens the posts, a post or the categories a minute later or more has them put
   under the default one (`posts_whose_category_the_application_took_away_are_filed_again`). Nobody hears of a query that does
