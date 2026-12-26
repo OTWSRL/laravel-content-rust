@@ -306,8 +306,8 @@ impl Published {
         // can have left, ends there too.
         let last = MAX_DEPTH as i64;
         let category = TermKind::Category.name();
-        // A tag that a query gave another type is no category any more, whatever this package's row still says. A type in
-        // other capitals is another one, and MySQL and MariaDB have to be told so (`term::is_a`).
+        // A tag that a query gave another type is no category any more, whatever this package's row still says. A type
+        // in other capitals is another one, and MySQL and MariaDB have to be told so (`term::is_a`).
         let branch = if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
             db::raw!(
                 "(with recursive branch (tag_id, step) as (\
@@ -355,13 +355,18 @@ impl Published {
     /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
     fn under(self, terms: Builder) -> Self {
         let pivot = term::pivot();
-        let links = if driver() == Some(Driver::Sqlite) {
-            // Without statistics it would begin with the index that names the type, and read what every entry carries.
-            pivot.of_anything().filter(pivot.is_an_entrys_link())
-        } else {
-            pivot.of_entries()
-        };
-        let carriers = links.filter(col(pivot.tag()).is_in(terms)).select([pivot.entry()]);
+        if driver() == Some(Driver::Sqlite) {
+            // Asked of each entry, the newest first. Told of a list of keys it makes the whole of it, and which index
+            // it makes it with depends on whether anybody has run `analyze`.
+            let is_this = col(pivot.entry()).eq(col("content_entries.id"));
+            let link = pivot.of_entries().filter(is_this & col(pivot.tag()).is_in(terms));
+
+            return self.filter(db::exists(link));
+        }
+        let carriers = pivot
+            .of_entries()
+            .filter(col(pivot.tag()).is_in(terms))
+            .select([pivot.entry()]);
 
         self.filter(Entry::id.is_in(carriers))
     }
