@@ -364,3 +364,58 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
 
     Ok(())
 }
+
+/// What somebody typed who may not write any HTML runs in nobody's browser by a preview: of an Editor who looks at what
+/// a Contributor hands in, that is, with the scripts in every text there is.
+#[laravel::test(app = create)]
+async fn a_preview_runs_nothing_that_a_contributor_typed(app: Application) -> laravel::Result<()> {
+    otwdesign_admin::install().await?;
+    let enter = async |role: &str| {
+        let email = format!("{role}@example.test");
+        let account = create!(Account {
+            name: role,
+            email: email.as_str(),
+            password: "only-for-this-test-1",
+            staff: false,
+        })
+        .await?;
+        account.assign_role(role).await?;
+        let session = app
+            .post("/admin/login")
+            .form([("email", email.as_str()), ("password", "only-for-this-test-1")])
+            .await;
+
+        Ok::<_, laravel::Error>(session)
+    };
+    let (contributor, editor) = (enter("contributor").await?, enter("editor").await?);
+    let script = "</p><script>steal()</script><img src=x onerror=steal()><a href=\"javascript:steal()\">x</a>";
+    app.post("/admin/posts")
+        .form([
+            ("values[title]", script),
+            ("values[body]", script),
+            ("values[excerpt]", script),
+            ("values[tags]", script),
+            ("values[status]", "pending"),
+        ])
+        .with_cookies_from(&contributor)
+        .await
+        .assert_redirect_to("/admin/posts");
+    let id = Entry::query().first().await?.expect("handed in").id;
+
+    let preview = app
+        .get(format!("/admin/posts/{id}/preview"))
+        .with_cookies_from(&editor)
+        .await;
+    preview.assert_ok();
+    let page = preview.text();
+    assert_eq!(
+        page.matches("&lt;script&gt;").count(),
+        3,
+        "as text, three times: {page}"
+    );
+    for runs in ["<script", "onerror=steal()>", "href=\"javascript:"] {
+        assert!(!page.contains(runs), "{runs}: {page}");
+    }
+
+    Ok(())
+}
