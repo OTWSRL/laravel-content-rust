@@ -375,8 +375,8 @@ where
     }
 }
 
-/// How long a change may take, in seconds, the wait for what others hold included: shorter than a writer on SQLite waits
-/// for its turn. The largest there are take less than one.
+/// How long a change may take, in seconds, the wait for what others hold included: shorter than a writer on SQLite
+/// waits for its turn. The largest there are take less than one.
 const TAKES: u16 = 8;
 
 /// Whether `error` says that another change took what this one needed, so that a new try may well be let through: a

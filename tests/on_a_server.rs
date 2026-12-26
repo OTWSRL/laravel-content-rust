@@ -1,6 +1,6 @@
-//! What only a server shows, with sessions and a database of a test's own: what the application does in a transaction keeps
-//! nobody from their work, what somebody else holds keeps the application no longer than one wait, and neither the
-//! filing nor the command goes on and on where the database takes nothing.
+//! What only a server shows, with sessions and a database of a test's own: what the application does in a transaction
+//! keeps nobody from their work, what somebody else holds keeps the application no longer than one wait, and neither
+//! the filing nor the command goes on and on where the database takes nothing.
 
 mod common;
 
@@ -24,11 +24,11 @@ use tokio::task::JoinHandle;
 const TAG: &str = "content_tag";
 const NOW: &str = "2026-12-22T10:00:00Z";
 
-/// Something of the application's deletes the newest posts, those with tags and those without, in a transaction that then
-/// goes on: posts are added and saved beside it, and it does what it set out to do.
+/// Something of the application's deletes the newest posts, those with tags and those without, in a transaction that
+/// then goes on: posts are added and saved beside it, and it does what it set out to do.
 ///
-/// MySQL and MariaDB lock what is behind the last row where they look for the links of an entry, and that is where every new
-/// post's links go. In a small table they read all there is for a statement that names many of them.
+/// MySQL and MariaDB lock what is behind the last row where they look for the links of an entry, and that is where
+/// every new post's links go. In a small table they read all there is for a statement that names many of them.
 #[laravel::test]
 async fn a_post_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
     with_a_database("content_long_transaction", str::to_owned, deletes_and_goes_on).await
@@ -154,8 +154,8 @@ async fn makes_tags_beside_it(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Whoever deletes a category holds the note that posts are left while it does. The filing waits for that no longer than its
-/// signs may take, and says so: otherwise it would be nobody's work for as long as something holds it.
+/// Whoever deletes a category holds the note that posts are left while it does. The filing waits for that no longer
+/// than its signs may take, and says so: otherwise it would be nobody's work for as long as something holds it.
 #[laravel::test]
 async fn a_note_that_is_held_is_not_waited_for_for_long() -> laravel::Result<()> {
     keep_the_log();
@@ -186,8 +186,8 @@ async fn a_note_that_is_held_is_not_waited_for_for_long() -> laravel::Result<()>
     .await
 }
 
-/// Eight searches at once through all the tags there are, by four people, which the database takes long over: here it doesn't
-/// answer one of them. Three are at it, and everybody else still gets in and is shown what needs none of it.
+/// Eight searches at once through all the tags there are, by four people, which the database takes long over: here it
+/// doesn't answer one of them. Three are at it, and everybody else still gets in and is shown what needs none of it.
 #[laravel::test]
 async fn searches_that_take_long_keep_nobody_out() -> laravel::Result<()> {
     with_a_database("content_searches", str::to_owned, searches_beside_a_guest).await
@@ -364,8 +364,8 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
     .await
 }
 
-/// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`, but for the first
-/// `lets_through`.
+/// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`, but for the
+/// first `lets_through`.
 #[derive(Debug, Clone, Default)]
 struct Begun {
     how_many: Arc<AtomicUsize>,
@@ -493,8 +493,8 @@ async fn run(sql: String) -> laravel::Result<()> {
 
 const LEFT_FOR_NOW: &str = "posts of a deleted category are left without one";
 
-/// A database that takes nothing for a while, or is gone, is no reason of a post's own: the filing stops after a few, and all
-/// that is left is gone on with later. So it is with the tags and the command.
+/// A database that takes nothing for a while, or is gone, is no reason of a post's own: the filing stops after a few,
+/// and all that is left is gone on with later. So it is with the tags and the command.
 #[laravel::test]
 async fn what_the_database_refuses_everybody_is_tried_a_few_times_and_gone_on_with() -> laravel::Result<()> {
     let begun = Begun::default();
@@ -551,8 +551,8 @@ async fn posts_are_left_for_later(
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
 
-    // Gone altogether: one try, which the framework makes twice. So it is where it goes once the first sign is given, with the
-    // posts themselves: none of them is asked for alone.
+    // Gone altogether: one try, which the framework makes twice. So it is where it goes once the first sign is given,
+    // with the posts themselves: none of them is asked for alone.
     takes_again("taggables").await?;
     visit(app, eves, "/admin/tags").await.assert_ok();
     for signs in [0, 1] {

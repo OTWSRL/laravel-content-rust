@@ -214,7 +214,8 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     Ok(())
 }
 
-/// The table of one row is made where it is missing, and filled where it has none: a run that was cut short leaves both.
+/// The table of one row is made where it is missing, and filled where it has none: a run that was cut short leaves
+/// both.
 async fn the_table_of_the_state_is_made_or_filled() -> laravel::Result<()> {
     for is_filled in [false, true] {
         migrated(async |tx| {
@@ -336,8 +337,8 @@ async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<(
     Ok(())
 }
 
-/// Tables of the application's own that have the names of the ones that are made, some with the very indexes the new ones
-/// get: whoever does what `migrate` says, as it is printed, has both, and every row of theirs.
+/// Tables of the application's own that have the names of the ones that are made, some with the very indexes the new
+/// ones get: whoever does what `migrate` says, as it is printed, has both, and every row of theirs.
 #[laravel::test]
 async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Result<()> {
     type Makes = fn(&mut Blueprint);

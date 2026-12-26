@@ -232,10 +232,10 @@ pub(crate) async fn keep(id: i64, kind: TermKind, name: &str, kept: Kept<'_>) ->
     taken_meanwhile(row.map(|_| ()))
 }
 
-/// The error of a change that would make a category or a tag under the number of one that is gone and whose row is there
-/// still: a program that doesn't look after foreign keys deleted that one, and the database gives its number again. Or
-/// that one is on its way back: a backup that is put back table by table has this package's rows before Spatie's.
-/// Made now, the new one would be in the way of it, so nothing is made until somebody says which it is.
+/// The error of a change that would make a category or a tag under the number of one that is gone and whose row is
+/// there still: a program that doesn't look after foreign keys deleted that one, and the database gives its number
+/// again. Or that one is on its way back: a backup that is put back table by table has this package's rows before
+/// Spatie's. Made now, the new one would be in the way of it, so nothing is made until somebody says which it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LeftBehind;
 
@@ -340,8 +340,8 @@ fn folded(name: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
-/// `name` as its address is made of it: as two names are compared, and without the letters that say whose a flag is. So two
-/// names that are one make one address, and of two people who type them at once one makes the tag.
+/// `name` as its address is made of it: as two names are compared, and without the letters that say whose a flag is.
+/// So two names that are one make one address, and of two people who type them at once one makes the tag.
 pub(crate) fn as_addressed(name: &str) -> String {
     folded(name)
         .chars()
@@ -350,8 +350,8 @@ pub(crate) fn as_addressed(name: &str) -> String {
 }
 
 /// A name as it is kept of what somebody typed: without what nobody sees, which would put a break in its address or
-/// carry a text of its own, and with one space where there are more. What has a word or a picture written otherwise stays,
-/// and so does a name of nothing else, which is refused in words.
+/// carry a text of its own, and with one space where there are more. What has a word or a picture written otherwise
+/// stays, and so does a name of nothing else, which is refused in words.
 pub(crate) fn as_kept(typed: &str) -> String {
     let mut kept = String::with_capacity(typed.len());
     for (character, part) in parts_of(typed) {
@@ -429,9 +429,9 @@ const JOINER: char = '\u{200d}';
 /// What keeps two letters from being joined.
 const NON_JOINER: char = '\u{200c}';
 
-/// Whether `character`, which isn't drawn, has what is before it written otherwise: a joiner where letters are joined, as
-/// Persian has it, or between two pictures, and the choice of a form behind a character that has several. Anywhere else it
-/// does nothing, and is only there to be found by nobody.
+/// Whether `character`, which isn't drawn, has what is before it written otherwise: a joiner where letters are joined,
+/// as Persian has it, or between two pictures, and the choice of a form behind a character that has several. Anywhere
+/// else it does nothing, and is only there to be found by nobody.
 fn writes_otherwise(before: &[(char, Part)], character: char, next: Option<char>) -> bool {
     let is_form = |(_, part): &(char, Part)| *part == Part::Form;
     let Some((last, _)) = before.last().filter(|last| !is_form(last)) else {
@@ -468,8 +468,8 @@ fn is_picture(character: char) -> bool {
         || character.general_category() == GeneralCategory::OtherSymbol
 }
 
-/// Whether it is a letter, or a mark on one, of a script that joins its letters: Arabic, those of India, Burmese, Khmer,
-/// Mongolian and their kin.
+/// Whether it is a letter, or a mark on one, of a script that joins its letters: Arabic, those of India, Burmese,
+/// Khmer, Mongolian and their kin.
 fn is_joined(character: char) -> bool {
     use GeneralCategory::{LowercaseLetter, ModifierLetter, NonspacingMark, OtherLetter, SpacingMark, UppercaseLetter};
 
@@ -504,7 +504,8 @@ fn is_of_china(character: char) -> bool {
 }
 
 /// Whether nothing is drawn for `character`: a control character, or one that Unicode has a program not draw, which is
-/// its property `Default_Ignorable_Code_Point` and a few that annotate a text, are a blank or stand for something that isn't one.
+/// its property `Default_Ignorable_Code_Point` and a few that annotate a text, are a blank or stand for something that
+/// isn't one.
 fn is_unseen(character: char) -> bool {
     (character.is_control() && !character.is_whitespace())
         || matches!(
@@ -566,9 +567,9 @@ pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<b
         .any(|tag| Some(tag.id) != own && same_name(&tag.name, name)))
 }
 
-/// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a
-/// number behind it where another than `own` has it. Past the last number it has a piece of the name's own key behind it:
-/// two changes that make the same name at once ask for the same slug still, so the index lets one of them make it.
+/// The slug one of `kind` that is called `name` is given: the one its name makes, or that with a number behind it
+/// where another than `own` has it. Past the last number it has a piece of the name's own key behind it: two changes
+/// that make the same name at once ask for the same slug still, so the index lets one of them make it.
 pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
     let base = term::slug_of(kind, name).await?.text;
     let candidates = slug::candidates(&base);
@@ -775,8 +776,8 @@ impl Beside {
 /// ([`mending`](crate::mending)): where an earlier listener of the application's fails after the same change, this
 /// isn't come to.
 ///
-/// The application waits for it, for each tag it made: once one took long, or all of them together, the next are left for a
-/// while ([`Pause`]).
+/// The application waits for it, for each tag it made: once one took long, or all of them together, the next are left
+/// for a while ([`Pause`]).
 async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
     db::after_commit(move || async move {
         let pause = match laravel::resolve::<Pause>().await {
@@ -1267,10 +1268,10 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     Ok(resolved)
 }
 
-/// Those of `names` that one of `kind` has which has no row of this package's, or one of the other kind: a query of the
-/// application's own made it, or a model nobody told this package about. It is given its row, and is found by its name from
-/// now on. Of several with one name that is one: the first with the very name, or else the first. An import may have made
-/// thousands, and whoever types the name waits for it.
+/// Those of `names` that one of `kind` has which has no row of this package's, or one of the other kind: a query of
+/// the application's own made it, or a model nobody told this package about. It is given its row, and is found by its
+/// name from now on. Of several with one name that is one: the first with the very name, or else the first. An import
+/// may have made thousands, and whoever types the name waits for it.
 ///
 /// Spatie's table has no index on the names, nor on the type, so every tag is passed: by its key, and without a
 /// name being read where all have a row. It is asked where a save makes a tag alone, which looks for the last place
@@ -1488,9 +1489,9 @@ async fn stand(had: &Terms, wanted: &Terms, unfiled: bool) -> laravel::Result<Re
 /// call for more than one of them, so it is a statement for each, and a bulk action takes two
 /// hundred at most.
 ///
-/// What they carry is held first. A category that is being deleted in the same moment is giving
-/// its posts another, and would give it to a post that is no longer there. So all of it is taken off then, what came while
-/// this waited included.
+/// What they carry is held first. A category that is being deleted in the same moment is giving its posts another, and
+/// would give it to a post that is no longer there. So all of it is taken off then, what came while this waited
+/// included.
 pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
     let carried: BTreeSet<i64> = carried_by(entries).await?.into_values().flatten().collect();
     if !carried.is_empty() {
@@ -1508,15 +1509,16 @@ pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
 /// fails. The admin's own deletion takes them itself ([`take_off`]).
 ///
 /// That change is the application's, and may go on for as long as it likes. So they are taken by their keys: MySQL and
-/// MariaDB hold every row a statement passes, and where the entry is the newest one, "all of its rows" ends at the end of
-/// the table, where the rows of every new post go. A tag that somebody put on the entry since that change first looked at the
-/// database isn't seen by it there, and its link is left, of an entry that is gone: `content:mend-tags --forget`.
+/// MariaDB hold every row a statement passes, and where the entry is the newest one, "all of its rows" ends at the end
+/// of the table, where the rows of every new post go. A tag that somebody put on the entry since that change first
+/// looked at the database isn't seen by it there, and its link is left, of an entry that is gone: `content:mend-tags
+/// --forget`.
 pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
     take_all_off(event.model.id).await.map(|_| ())
 }
 
-/// Takes what the entry `id` carries off it, and says how many there were. A statement for each, by its key: for one that
-/// names many MySQL and MariaDB read the whole of a small table, and hold its end as well.
+/// Takes what the entry `id` carries off it, and says how many there were. A statement for each, by its key: for one
+/// that names many MySQL and MariaDB read the whole of a small table, and hold its end as well.
 pub(crate) async fn take_all_off(id: i64) -> laravel::Result<u64> {
     let entry = Taggable::<Tag>::for_model(CARRIER, id);
     let mut taken = 0;

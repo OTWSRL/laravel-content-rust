@@ -29,8 +29,8 @@ async fn slug_of(id: i64) -> laravel::Result<Option<String>> {
         .await
 }
 
-/// Types `name` in the Tags box of a new post called `title`, and returns the tags that post carries then, no two of which,
-/// of all there are, go by one name.
+/// Types `name` in the Tags box of a new post called `title`, and returns the tags that post carries then, no two of
+/// which, of all there are, go by one name.
 async fn typed(app: &Application, session: &TestResponse, title: &str, name: &str) -> laravel::Result<Vec<i64>> {
     let sent = add(
         app,
@@ -149,9 +149,9 @@ async fn a_failing_listener_leaves_no_tag_unknown_for_good(app: Application) -> 
     Ok(())
 }
 
-/// What a query wrote, or changed, is put right by the command: the row of a tag that has none, and the name of one that
-/// has another now. What is left of one that is none of this package's any more, and what a deleted post carried, it
-/// counts, and takes away when it is told to.
+/// What a query wrote, or changed, is put right by the command: the row of a tag that has none, and the name of one
+/// that has another now. What is left of one that is none of this package's any more, and what a deleted post carried,
+/// it counts, and takes away when it is told to.
 #[laravel::test(app = create)]
 async fn the_command_puts_right_what_queries_did(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -227,8 +227,8 @@ fn that_files_every_post_under_news() -> Application {
         .create()
 }
 
-/// A listener of the application's that tags every new post, in the change that makes it, and the same name typed in the
-/// box: one tag, which the post carries.
+/// A listener of the application's that tags every new post, in the change that makes it, and the same name typed in
+/// the box: one tag, which the post carries.
 #[laravel::test(app = that_files_every_post_under_news)]
 async fn a_tag_that_a_listener_makes_is_the_one_that_was_typed(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;

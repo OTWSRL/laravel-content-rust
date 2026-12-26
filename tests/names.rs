@@ -1,5 +1,5 @@
-//! What a name is: what somebody typed, without what nobody sees of it. Two people who write what looks the same write the
-//! same, and nobody chooses for another how a name is written or where its page is.
+//! What a name is: what somebody typed, without what nobody sees of it. Two people who write what looks the same write
+//! the same, and nobody chooses for another how a name is written or where its page is.
 
 mod common;
 
@@ -116,8 +116,9 @@ async fn what_makes_another_picture_makes_another_name(app: Application) -> lara
         slugs.pluck::<String>("slug").await?,
         ["black-flag", "black-flag-2", "uncategorized"]
     );
-    // What is only written otherwise stays as it was written, and is the same name: a letter that isn't joined to the next
-    // in Persian and is in Sinhala, a family and its three people, a sign in colours, a character in another of its forms.
+    // What is only written otherwise stays as it was written, and is the same name: a letter that isn't joined to the
+    // next in Persian and is in Sinhala, a family and its three people, a sign in colours, a character in another of
+    // its forms.
     for (number, (written, without)) in [
         ("\u{645}\u{6cc}\u{200c}\u{634}\u{648}\u{62f}", '\u{200c}'),
         ("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}", '\u{200d}'),
@@ -179,8 +180,8 @@ async fn a_name_of_nothing_is_none(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Names that make one address have it with a number behind it. Past the last number a name has one that only it can have, so
-/// two people who type it in the same moment are held apart by the index as before.
+/// Names that make one address have it with a number behind it. Past the last number a name has one that only it can
+/// have, so two people who type it in the same moment are held apart by the index as before.
 #[laravel::test(app = create)]
 async fn a_name_past_the_numbers_has_an_address_of_its_own(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
@@ -224,9 +225,9 @@ async fn a_name_past_the_numbers_has_an_address_of_its_own(app: Application) -> 
     Ok(())
 }
 
-/// An import deletes a category without looking after foreign keys and begins the numbers anew. The next one the application
-/// makes has that number, and nothing else of the one that is gone. This package makes none with such a number: a backup
-/// that is being put back looks the same.
+/// An import deletes a category without looking after foreign keys and begins the numbers anew. The next one the
+/// application makes has that number, and nothing else of the one that is gone. This package makes none with such a
+/// number: a backup that is being put back looks the same.
 #[laravel::test(app = create)]
 async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -> laravel::Result<()> {
     if driver() != "sqlite" {
@@ -283,8 +284,8 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
     Ok(())
 }
 
-/// The default category has lost its mark, to a backup put back by half or to a query. It is that one again, whatever its
-/// address or its name is by now, and no second is made beside it.
+/// The default category has lost its mark, to a backup put back by half or to a query. It is that one again, whatever
+/// its address or its name is by now, and no second is made beside it.
 #[laravel::test(app = create)]
 async fn a_default_category_without_its_mark_is_found_by_its_name(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;

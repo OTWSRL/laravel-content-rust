@@ -13,9 +13,10 @@ use laravel::db::Transaction;
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
 
-/// Makes the indexes Spatie's second table lacks. That package makes two after the table, and on MySQL and MariaDB a run
-/// that was cut short has kept the table without them: a tag could be on one record twice, and each look at what one
-/// carries would read all there is. An index with the same columns in another order is the application's own, and does.
+/// Makes the indexes Spatie's second table lacks. That package makes two after the table, and on MySQL and MariaDB a
+/// run that was cut short has kept the table without them: a tag could be on one record twice, and each look at what
+/// one carries would read all there is. An index with the same columns in another order is the application's own, and
+/// does.
 async fn with_their_indexes(tx: &mut Transaction<'_>, config: &spatie_tags::Config) -> laravel::Result<()> {
     let table = &config.table;
     let (id, of) = (
@@ -105,8 +106,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             )));
         }
     }
-    // Before any is made: MySQL and MariaDB keep each as it is made. A run that was cut short there has left the first of
-    // these, and perhaps the second, which is taken as it is. Another `content_state` is the application's own.
+    // Before any is made: MySQL and MariaDB keep each as it is made. A run that was cut short there has left the first
+    // of these, and perhaps the second, which is taken as it is. Another `content_state` is the application's own.
     let has_the_state = tx.schema().has_column("content_state", "unfiled_at").await?;
     let made = ["content_terms", "content_state"];
     crate::begin_again(tx, if has_the_state { &made[..1] } else { &made }).await?;

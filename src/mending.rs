@@ -1,20 +1,20 @@
 //! What this package keeps of categories and tags, made to fit the tags that are there.
 //!
 //! A tag that the application makes through a model this package hears of is given its row at once
-//! (`filing::tag_made`). Three things leave one without, or with a row that says what the tag no longer is: a query of the
-//! application's own, a model that nobody told this package about ([`listen`](crate::listen)), and a listener of the
-//! application's that fails after the same change, before this package's turn. Such a tag has no address and isn't
-//! offered, and `content:mend-tags` gives each its row. Until then one is given its row as soon as somebody saves it on
-//! its screen, or types its name on a post.
+//! (`filing::tag_made`). Three things leave one without, or with a row that says what the tag no longer is: a query of
+//! the application's own, a model that nobody told this package about ([`listen`](crate::listen)), and a listener of
+//! the application's that fails after the same change, before this package's turn. Such a tag has no address and isn't
+//! offered, and `content:mend-tags` gives each its row. Until then one is given its row as soon as somebody saves it
+//! on its screen, or types its name on a post.
 //!
 //! Nothing of this begins by itself. A backup that is being put back while the site runs looks the same for as long as
 //! it takes, and rows made meanwhile would be in the way of those that are on their way back, with every address,
 //! parent and description somebody wrote. The screens say in the log that some are without ([`are_without`]), and
 //! whoever runs the site knows when it is time.
 //!
-//! What is left of a tag or an entry that is gone, or of a tag that is the application's own now, is counted by the command and
-//! taken away by it only when it is told to (`--forget`), for the same reason. Where most of what there is would go, that is
-//! what half a backup looks like, and it has to be told so as well (`--most`).
+//! What is left of a tag or an entry that is gone, or of a tag that is the application's own now, is counted by the
+//! command and taken away by it only when it is told to (`--forget`), for the same reason. Where most of what there is
+//! would go, that is what half a backup looks like, and it has to be told so as well (`--most`).
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -115,8 +115,8 @@ impl Mended {
         }
     }
 
-    /// What a change of the command's made, or nothing where the database refused it, which is said. It is an error where
-    /// going on is of no use: without a database, or where one after another is refused for what isn't its own.
+    /// What a change of the command's made, or nothing where the database refused it, which is said. It is an error
+    /// where going on is of no use: without a database, or where one after another is refused for what isn't its own.
     fn made<T>(&mut self, made: laravel::Result<T>, say: impl Fn(&laravel::Error)) -> laravel::Result<Option<T>> {
         let error = match made {
             Ok(made) => {
@@ -295,9 +295,9 @@ fn page_of(query: Builder, key: &str) -> Builder {
     query.order_by(col(key).asc()).limit(LOOKED_AT)
 }
 
-/// Gives every category and tag that something else made or changed its address, and has it found by its name. It takes
-/// nothing away, and says what is left of those that are gone. It can be run while the site is, and any number of times,
-/// but not while a backup is being put back: rows made meanwhile would be in the way of the backup's.
+/// Gives every category and tag that something else made or changed its address, and has it found by its name. It
+/// takes nothing away, and says what is left of those that are gone. It can be run while the site is, and any number
+/// of times, but not while a backup is being put back: rows made meanwhile would be in the way of the backup's.
 #[derive(clap::Parser)]
 #[command(name = "content:mend-tags")]
 pub(crate) struct MendTags {

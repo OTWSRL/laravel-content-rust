@@ -237,8 +237,8 @@ async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application
     Ok(())
 }
 
-/// A query gave the default category another type, or deleted it: its posts are under none, and nothing says so but them. As
-/// soon as a post needs a default again the log names the command that files the others, which does.
+/// A query gave the default category another type, or deleted it: its posts are under none, and nothing says so but
+/// them. As soon as a post needs a default again the log names the command that files the others, which does.
 #[laravel::test(app = create)]
 async fn the_log_says_when_the_default_category_was_lost(app: Application) -> laravel::Result<()> {
     let _alone = ONE_AT_A_TIME.lock().await;
