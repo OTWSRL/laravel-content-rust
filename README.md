@@ -1541,7 +1541,9 @@ there is (see "Pages"):
 
 An entry keeps its author's key: a deleted user's entries stay, with a dash for the author, and are still an editor's
 to open. So do the versions they wrote, with a dash for the name. What they typed and didn't save goes with them, in the
-same transaction: the package listens for `Deleted` of the application's user model. A user who is deleted without that
+same transaction: the package listens for `Deleted` of the application's user model. On MySQL and MariaDB words that were
+kept after that transaction first read something go right after it. Nobody else's words wait for it, however long it takes
+(`a_user_deleted_in_a_long_transaction_stops_nobody`). A user who is deleted without that
 event (raw SQL, a `delete` on a query) leaves what they typed, which nobody can open: `delete from content_autosaves
 where user_id = …` takes it away.
 

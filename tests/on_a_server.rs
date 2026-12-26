@@ -213,17 +213,7 @@ async fn deletes_beside(app: &Application, versions: &[&str], wait: &[&str], go:
         assert_eq!(said, Value::Null, "{title}");
         assert!(after < at_once, "{title} waited: {after:?}");
     }
-    let types = async |session: &TestResponse| {
-        let begun = Instant::now();
-        let kept = app
-            .post(format!("/admin/posts/{}/autosave", posts["First"].id))
-            .json(json!({ "values": { "title": "Typed", "body": "", "excerpt": "" } }))
-            .header("accept", "application/json")
-            .with_cookies_from(session)
-            .await;
-
-        (kept.status().as_u16(), kept.text().to_string(), begun.elapsed())
-    };
+    let types = async |session: &TestResponse| types(app, session, posts["First"].id).await;
     // At once, each by somebody else: a person has two places, and each may wait eight seconds.
     let one = async |number: usize| match wait.get(number) {
         Some(title) => Some(says(&sessions[number], title).await),
@@ -258,6 +248,101 @@ async fn deletes_beside(app: &Application, versions: &[&str], wait: &[&str], go:
     }
 
     Ok(())
+}
+
+/// Something is typed into the post `id` and not saved: what the answer is, and after how long.
+async fn types(app: &Application, session: &TestResponse, id: i64) -> (u16, String, Duration) {
+    let begun = Instant::now();
+    let kept = app
+        .post(format!("/admin/posts/{id}/autosave"))
+        .json(json!({ "values": { "title": "Typed", "body": "", "excerpt": "" } }))
+        .header("accept", "application/json")
+        .with_cookies_from(session)
+        .await;
+
+    (kept.status().as_u16(), kept.text().to_string(), begun.elapsed())
+}
+
+/// The application deletes a user in a transaction that goes on: whoever types meanwhile has it kept at once, and typed
+/// on it is kept too. What the deleted one had typed goes with them, and where they had nothing the place of it is
+/// nobody's to wait for. Neither are a few words of others among many of theirs: for a statement that names many keys
+/// MySQL reads a small table whole.
+#[laravel::test]
+async fn a_user_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
+    for (database, has_typed) in [("content_long_farewell", false), ("content_long_farewell_2", true)] {
+        with_a_database(database, str::to_owned, async |app| {
+            let before = account_as("Before", "editor").await?;
+            let goes = account_as("Goes", "editor").await?;
+            account_as("After", "editor").await?;
+            let post = plant(Kind::Post, &before, "Stays", Status::Draft, moment(NOW))
+                .await?
+                .id;
+            let others = [enter(app, "Before").await, enter(app, "After").await];
+            if has_typed {
+                for session in &others {
+                    assert_eq!(types(app, session, post).await.0, 200);
+                }
+                for number in 0..40 {
+                    let title = format!("Typed into {number}");
+                    let post = plant(Kind::Post, &before, &title, Status::Draft, moment(NOW)).await?.id;
+                    db::table("content_autosaves")
+                        .insert(values! {
+                            id: format!("{post}-{}", goes.id), entry_id: post, user_id: goes.id, title: "Typed",
+                            body: "", excerpt: "", saved_at: moment(NOW), written_mark: 0, mark: "0123456789abcdef"
+                        })
+                        .await?;
+                }
+            }
+            let (let_go, waits) = oneshot::channel::<()>();
+            let holds = laravel::task::spawn(async move {
+                db::transaction(async move |_| {
+                    goes.delete().await?;
+                    let _ = waits.await;
+                    Ok(())
+                })
+                .await
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            for session in &others {
+                let typed = types(app, session, post).await;
+                assert_eq!(typed.0, 200, "{typed:?}");
+                assert!(typed.2 < Duration::from_secs(3), "it waited: {typed:?}");
+            }
+            let _ = let_go.send(());
+            holds.await??;
+            assert_eq!(db::table("content_autosaves").count().await?, 2);
+
+            Ok(())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// What a person typed is kept while a transaction is on its way that deletes them and has read before: it doesn't see
+/// the words on MySQL and MariaDB, and they go all the same.
+#[laravel::test]
+async fn what_is_typed_as_its_person_is_deleted_goes_with_them() -> laravel::Result<()> {
+    with_a_database("content_last_words", str::to_owned, async |app| {
+        let stays = account_as("Stays", "editor").await?;
+        let goes = account_as("Goes", "editor").await?;
+        let post = plant(Kind::Post, &stays, "Stays", Status::Draft, moment(NOW)).await?.id;
+        let there = db::table("content_autosaves");
+        db::transaction(async |_| {
+            assert_eq!(there.count().await?, 0);
+            let app = app.clone();
+            let typed = laravel::task::spawn(async move { types(&app, &enter(&app, "Goes").await, post).await });
+            let typed = typed.await?;
+            assert_eq!(typed.0, 200, "{typed:?}");
+            goes.delete().await
+        })
+        .await?;
+        assert_eq!(there.count().await?, 0);
+
+        Ok(())
+    })
+    .await
 }
 
 const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";

@@ -18,6 +18,7 @@ use otwdesign_admin::{AdminUser, Autosaved, Invalid, KeptBeside, Values, Version
 use sha2::{Digest, Sha256};
 
 use crate::actor::{self, Actor, Door, Entered};
+use crate::bulk::holds_what_it_passes;
 use crate::entry::{Kind, Loose, TABLE, driver};
 use crate::form::{self, BODY, BODY_LABEL, EXCERPT, Stored, TITLE, entry_id, value};
 use crate::prune::Limit;
@@ -511,11 +512,24 @@ pub(crate) async fn forget(request: &Request, id: &str, mark: &str) -> laravel::
     Ok(())
 }
 
-/// A user who is deleted leaves none of what they typed and didn't save. It runs inside the transaction that deletes
-/// them. What they saved stays, and so does their key on it.
+/// A user who is deleted leaves none of what they typed and didn't save. What they saved stays, and so does their key on
+/// it. It runs inside the transaction that deletes them, and once more when that is through.
+///
+/// That transaction is the application's, and may go on for as long as it likes. Where MySQL and MariaDB look for the
+/// rows to delete they lock the place of what others type, so there the rows are looked for with nothing locked and
+/// deleted by their keys. What was kept since the transaction first looked at the database isn't seen by it then: that
+/// is what the second time is for.
 pub(crate) async fn goes_with<U: AdminUser>(event: Event<Deleted<U>>) -> laravel::Result<()> {
-    if let Some(user) = actor::spelled(&event.model.auth_id().to_string()) {
-        db::table(AUTOSAVES).filter(col("user_id").eq(user)).delete().await?;
+    let Some(user) = actor::spelled(&event.model.auth_id().to_string()) else {
+        return Ok(());
+    };
+    let typed = db::table(AUTOSAVES).filter(col("user_id").eq(user));
+    if !holds_what_it_passes() {
+        return typed.delete().await.map(drop);
+    }
+    for id in typed.use_write_connection().pluck::<String>("id").await? {
+        // A statement for each: for one that names many, MySQL reads the whole of a small table and holds its end too.
+        db::table(AUTOSAVES).filter(col("id").eq(id)).delete().await?;
     }
 
     Ok(())
