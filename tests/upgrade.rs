@@ -66,6 +66,17 @@ async fn the_entries_of_before_have_no_featured_image_and_none_is_written(app: A
 
     let _ = db::transaction(async |tx| featured_media::migrate(tx).await).await;
     assert!(has_the_column(2).await?);
+    if ["mysql", "mariadb"].contains(&driver().as_str()) {
+        // A run that was cut short behind the column: it is there, and nothing says so. The next one makes it good.
+        let asked = db::connection(&driver())?
+            .query("select database()")
+            .scalar::<String>()
+            .await?;
+        assert!(asked.is_some());
+        let mut tx = db::begin().await?;
+        featured_media::migrate(&mut tx).await?;
+        tx.commit().await?;
+    }
     // The table was not written anew: what the migration takes doesn't grow with the entries.
     assert_eq!(identity().await?, before);
 

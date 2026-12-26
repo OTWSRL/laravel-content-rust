@@ -185,7 +185,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .expect_err("somebody's rows")
     .to_string();
     assert!(
-        refused.contains("If the application has a table of that name for itself, give it another name"),
+        refused.contains("If the application has a table or a view of that name for itself, give it another name"),
         "{refused}"
     );
     migrated(async |_| Ok(())).await?;
@@ -356,7 +356,7 @@ async fn gives_way(says: &str, tables: impl Iterator<Item = &str>) -> laravel::R
             .map(drop)
     };
     assert!(
-        says.contains("If the application has a table of that name for itself"),
+        says.contains("If the application has a table or a view of that name for itself"),
         "{says}"
     );
     let indexes = says.split_once("They are ").map_or("", |(_, named)| named);
