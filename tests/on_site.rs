@@ -630,7 +630,8 @@ async fn a_visitor_is_answered_as_without_previews() -> laravel::Result<()> {
 
 /// Lists and forms run the statements they ran, wherever the entries are seen. A preview runs those that say who may see
 /// it and what it says, as its form does, and one that reads the entry for the page, whose own come on top: this one's
-/// has none. The words typed are one more, and a look at whether what is kept is news is another.
+/// has none. The words typed are one more, and a look at whether what is kept is news is another. There is no category
+/// here, so a post asks by itself whether posts were left without one: that comes with the categories where there are any.
 #[laravel::test]
 async fn links_cost_no_statement_and_a_preview_about_what_its_form_costs() -> laravel::Result<()> {
     let mut ran = Vec::new();
@@ -679,7 +680,7 @@ async fn links_cost_no_statement_and_a_preview_about_what_its_form_costs() -> la
     assert_eq!(ran[0][..5], ran[1][..5], "with links and without");
     assert_eq!(
         ran[1][5..],
-        [7, 5, 8, 9, 6],
+        [8, 5, 9, 10, 6],
         "a post, a page, a post with the words typed and by a mark that isn't there any more, a page with the words typed"
     );
 
