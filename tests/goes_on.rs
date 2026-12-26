@@ -209,6 +209,14 @@ async fn posts_whose_category_the_application_took_away_are_filed_again(app: App
         assert_eq!(visit(&app, &eves, "/admin/posts").await.status().as_u16(), 200);
         until_it_has_ended(0).await?;
     }
+    // Deleted on its screen, it is this package that sees to its posts, in the change itself.
+    let local = add_category(&app, &eves, "Local", None).await?;
+    let post = Taggable::<Tag>::for_model("content_entry", titled("One 0").await?.id);
+    post.sync_with_type(&[local], Some("content_category")).await?;
+    bulk(&app, &eves, "categories", "delete", &[local])
+        .await
+        .assert_redirect();
+    assert_eq!((unfiled().await?.len(), is_written_down().await?), (0, false));
 
     Ok(())
 }
