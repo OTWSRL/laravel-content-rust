@@ -298,11 +298,13 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
     .await
 }
 
-/// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`.
+/// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`, but for the first
+/// `lets_through`.
 #[derive(Debug, Clone, Default)]
 struct Begun {
     how_many: Arc<AtomicUsize>,
     is_away: Arc<AtomicBool>,
+    lets_through: Arc<AtomicUsize>,
 }
 
 impl Begun {
@@ -310,9 +312,9 @@ impl Begun {
         if !holds(sent, &["BEGIN", "START TRANSACTION"]) {
             return Does::Passes;
         }
-        self.how_many.fetch_add(1, Ordering::SeqCst);
+        let before = self.how_many.fetch_add(1, Ordering::SeqCst);
 
-        if self.is_away.load(Ordering::SeqCst) {
+        if self.is_away.load(Ordering::SeqCst) && before >= self.lets_through.load(Ordering::SeqCst) {
             Does::Cuts
         } else {
             Does::Passes
@@ -483,16 +485,21 @@ async fn posts_are_left_for_later(
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
 
-    // Gone altogether: one try, which the framework makes twice.
+    // Gone altogether: one try, which the framework makes twice. So it is where it goes once the first sign is given, with the
+    // posts themselves: none of them is asked for alone.
     takes_again("taggables").await?;
     visit(app, eves, "/admin/tags").await.assert_ok();
-    begun.is_away.store(true, Ordering::SeqCst);
-    begun.since();
-    has_them_filed(app, eves).await?;
-    line_of(LEFT_FOR_NOW).await;
-    assert_eq!(begun.since(), 2);
-    begun.is_away.store(false, Ordering::SeqCst);
-    assert!(is_noted().await?);
+    for signs in [0, 1] {
+        begun.lets_through.store(signs, Ordering::SeqCst);
+        begun.since();
+        begun.is_away.store(true, Ordering::SeqCst);
+        has_them_filed(app, eves).await?;
+        line_of(LEFT_FOR_NOW).await;
+        begun.is_away.store(false, Ordering::SeqCst);
+        assert_eq!(begun.since(), signs + 2);
+        assert!(is_noted().await?);
+    }
+    begun.lets_through.store(0, Ordering::SeqCst);
 
     has_them_filed(app, eves).await?;
     until_all_are_filed().await
