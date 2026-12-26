@@ -34,9 +34,18 @@ async fn get(app: &Application, session: &TestResponse, path: &str) -> TestRespo
 }
 
 /// Keeps what was typed into the form of the entry `id`, and answers its mark.
-async fn typed(app: &Application, session: &TestResponse, id: i64, [title, body, excerpt]: [&str; 3]) -> String {
+async fn typed(app: &Application, session: &TestResponse, id: i64, words: [&str; 3]) -> String {
+    typed_into(app, session, &format!("/admin/posts/{id}"), words).await
+}
+
+async fn typed_into(
+    app: &Application,
+    session: &TestResponse,
+    entry: &str,
+    [title, body, excerpt]: [&str; 3],
+) -> String {
     let kept = app
-        .post(format!("/admin/posts/{id}/autosave"))
+        .post(format!("{entry}/autosave"))
         .json(json!({ "values": { "title": title, "body": body, "excerpt": excerpt } }))
         .header("accept", "application/json")
         .with_cookies_from(session)
@@ -584,6 +593,11 @@ async fn links_cost_no_statement_and_a_preview_about_what_its_form_costs() -> la
                     get(&app, &eves, &format!("/admin/posts/{id}/preview{path}")).await;
                     counted.push(statements().len());
                 }
+                let page = format!("/admin/pages/{page}");
+                let mark = typed_into(&app, &eves, &page, ["Typed", "<p>Typed</p>", ""]).await;
+                statements();
+                get(&app, &eves, &format!("{page}/preview/{mark}")).await;
+                counted.push(statements().len());
 
                 Ok::<_, laravel::Error>(counted)
             })
@@ -593,8 +607,8 @@ async fn links_cost_no_statement_and_a_preview_about_what_its_form_costs() -> la
     assert_eq!(ran[0][..5], ran[1][..5], "with links and without");
     assert_eq!(
         ran[1][5..],
-        [7, 5, 8, 9],
-        "a post, a page, with the words typed, and by a mark that is another's"
+        [7, 5, 8, 9, 6],
+        "a post, a page, a post with the words typed and by a mark that isn't there any more, a page with the words typed"
     );
 
     Ok(())

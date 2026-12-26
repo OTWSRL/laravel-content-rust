@@ -132,6 +132,8 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | `CONTENT_TIMEZONE` | `UTC` | The time zone a publish date is typed and shown in, such as `Europe/Rome`. |
 | `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
 | `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
+| `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
+| `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`. |
 
 Laravel has no time zone setting of its own. Entries are stored with a moment in time, so changing this later
 changes how each date reads and moves none; the month an entry is filed under in the list is set when the entry is
@@ -219,8 +221,7 @@ with nothing stored.
 author and an editor add and save a body that fits: stored, and read back once each; a save that leaves the body
 alone reads nothing. In `a_body_the_row_does_not_hold_as_written_is_not_kept` the connections say they speak
 `latin1`, in strict mode, and the server stores other characters for an accented letter without an error: refused
-for the author and for the editor, nothing stored, the entry as it was, on MySQL (MariaDB refuses the package's
-own comparisons on such a connection, and nothing of it works there). In
+for the author and for the editor, nothing stored, the entry as it was, on MySQL and on MariaDB. In
 `a_body_the_connection_cannot_carry_is_not_kept` they speak `utf8mb3` outside strict mode: MariaDB would store
 `????` where an emoji stood, and an author's and an editor's add are refused; MySQL refuses the statement. And in
 `an_editors_change_to_an_authors_body_is_read_back_too` the connections read their statements as `utf8mb3`: an
@@ -257,6 +258,8 @@ unfinished. Look at its end and leave it.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Everything else costs what it did ("What a page costs").
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
+- **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has two more to fill in.
+- **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 
 ## Upgrading from 0.1
 
@@ -868,6 +871,72 @@ database outside strict mode can cut what is copied, and a text cut inside a tag
 tables has the mark of its three texts, and one that doesn't fit is an error, and nobody is shown or restores it
 (`words_that_were_changed_on_their_way_are_shown_to_nobody`).
 
+## Where the site shows an entry, and previews
+
+The site's pages are the application's own, so this package doesn't know where they are until it is told, once for
+posts and once for pages:
+
+```sh
+CONTENT_POST_ADDRESS="/blog/{slug}"
+CONTENT_PAGE_ADDRESS="/{slug}"
+```
+
+(or in code: `.with_config(|config, _| config.section_mut::<ContentConfig>().post_address = Some("/blog/{slug}".into()))`.)
+From then on an entry that a visitor finds at that moment has "View" on the list, a permalink under its title and "View
+post" in the message after a save. One that isn't public has none of them: a draft, one waiting for review, a scheduled
+one, one in the Trash.
+
+`{slug}` is the only thing filled in, and it is the entry's `public_slug`, encoded as one part of the path. A page is
+linked to by its own slug alone, without those of the pages above it, as `find_published` finds it. An address that a
+browser would write otherwise, or that has no `{slug}`, stops the application when it starts, with what to write.
+
+**Previews.** Take the page apart where it has found its entry, and hand the second part over:
+
+```rust
+/// `GET /blog/{slug}`: what the public reaches. It stays as it is.
+pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
+    let Some(post) = find_published(Kind::Post, &slug).await? else {
+        laravel::abort!(404);
+    };
+
+    show(post).await
+}
+
+/// The page itself, of a post that is published or of one that isn't yet.
+pub async fn show(post: Entry) -> laravel::Result<Html> { /* … */ }
+```
+
+```rust
+providers.add(
+    otwdesign_content::service_provider::<User>()
+        .previews(Kind::Post, pages::show)
+        .previews(Kind::Page, pages::show_page),
+);
+```
+
+Then the Publish box has "Preview", and "Preview Changes" for what is public already, and an entry that isn't public has
+"Preview" on the list. The button keeps what is typed (the autosave above) and opens the site's own page with it, in a
+tab of its own. The address is one of the admin's, `{admin}/posts/7/preview`, and what is true of every preview is in
+the admin's README ("Where a record is seen on the site, and its preview"): it is asked at each request who may edit the
+entry, each person sees their own unsaved words and nobody else's, and no cache and no search engine keeps it. The
+site's own addresses show no draft, whatever is written behind them.
+
+- **The entry handed over** has the title, the text and the excerpt as they were typed, judged as a save judges them, and
+  everything else as it was last saved. It may be a draft: with no title, no slug and a date that means nothing yet. The
+  categories and the tags are read by its id as for any entry, `filed(&[post])`, and are the saved ones; the featured
+  image is too. The line beside the button says which of these somebody has changed since.
+- **It can't be saved.** It holds words that nobody has saved, so `update!` on it, or on any entry while the page is
+  drawn, is an error and changes nothing. Count visitors in the route that finds the entry, by a statement
+  of its own. (A task that the page starts and leaves behind, `spawn`, isn't seen by this: let it save no entry.)
+- **What the pages are drawn behind**, where they can't do without it, goes to `previews_behind(middleware)`: the site's
+  Inertia, its content security policy, its language. Not a cache.
+- **On another host than the admin's** (`https://www.example.com/blog/{slug}`) there is View and no preview: the page would
+  run on the admin's host, which such a site was set apart from.
+- **A row this version doesn't know** ("Rows this version doesn't know") has no preview until it has been saved.
+
+`site/` in this repository does it for posts and for pages, with the title, the picture, the excerpt, the text, the
+categories and the tags.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -1012,6 +1081,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |
 | A page's add screen | 3 | one page of parents to choose from |
 | A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history |
+| A preview of a post, of a page | 7, 5 | the entry as its edit screen reads it, and once more as the page is given it. With somebody's own unsaved words 8, 6, and one more once those have been replaced or saved. The page's own come on top |
 | The compare screen of a post, of a page | 9, 8 | what the edit screen reads, with three for the history in place of its one: at most a hundred versions without their words, the autosave, the names |
 | The words of a version there | 7 | what the edit screen reads, and the words in place of its one for the history. Those the entry has: 6 |
 | A search in the parent picker | as the form it is asked of | the same statement, narrowed by what was typed |
@@ -1370,8 +1440,8 @@ Categories and tags of pages; quick edit; the most used categories; choosing
 which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
 version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
 for when there is no connection; "somebody else is editing this"; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
-a "Mine" view; previews and "View post" links (the package knows no address of the site's); sticky posts; page
-templates.
+a "Mine" view; the pages above a page in its address; a preview of categories, tags or an image that aren't saved yet;
+sticky posts; page templates.
 
 ## Developing
 
