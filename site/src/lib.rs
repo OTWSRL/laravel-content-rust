@@ -5,5 +5,6 @@ mod app;
 mod console;
 pub mod models;
 pub mod pages;
+mod pictures;
 
 pub use app::configure;

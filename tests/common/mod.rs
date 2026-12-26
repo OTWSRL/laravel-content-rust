@@ -13,8 +13,9 @@ use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use laravel::view::Html;
 use otwdesign_admin::{AdminUser, NewUser, RegistersAdmin, Resource, UserChanges, UserColumn, Values};
-use otwdesign_content::{Entries, Entry, Kind, Status, Terms};
+use otwdesign_content::{ContentServiceProvider, Entries, Entry, Kind, Status, Terms, find_published};
 use serde_json::Value;
 use spatie_permission::{HasRoles, PermissionRegistrar};
 
@@ -277,16 +278,62 @@ async fn direct_bulk(Params(slug): Params<String>, request: Request) -> laravel:
 
 /// A host with a database, its users, the admin and this package.
 pub fn bare() -> ApplicationBuilder {
-    host(None)
+    host(None, otwdesign_content::service_provider())
 }
 
 /// The same host, whose admin reads requests of up to eight megabytes where the framework
 /// reads two: room for a body of half a million characters in any script.
 pub fn roomy() -> Application {
-    host(Some(8)).create()
+    host(Some(8), otwdesign_content::service_provider()).create()
 }
 
-fn host(megabytes: Option<usize>) -> ApplicationBuilder {
+/// The site's page of a post, as an application writes one: what the public reaches, and what draws it.
+pub async fn blog(Params(slug): Params<String>) -> laravel::Result<Html> {
+    match find_published(Kind::Post, &slug).await? {
+        Some(post) => show(post).await,
+        None => laravel::abort!(404),
+    }
+}
+
+pub async fn about(Params(slug): Params<String>) -> laravel::Result<Html> {
+    match find_published(Kind::Page, &slug).await? {
+        Some(page) => show(page).await,
+        None => laravel::abort!(404),
+    }
+}
+
+pub async fn show(entry: Entry) -> laravel::Result<Html> {
+    Ok(Html::raw(format!(
+        "<h1>{}</h1><p>{}</p>{}",
+        entry.title, entry.excerpt, entry.body
+    )))
+}
+
+/// The host whose site shows its posts and its pages, and hands `content` over. A blank address is none.
+pub fn seen_at(post: &str, page: &str, content: ContentServiceProvider<Account>) -> ApplicationBuilder {
+    host(None, content)
+        .with_env("CONTENT_POST_ADDRESS", post)
+        .with_env("CONTENT_PAGE_ADDRESS", page)
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/blog/{slug}", blog);
+                route.get("/{slug}", about);
+            });
+        })
+}
+
+/// The same with both pages handed over, on the host the admin is on.
+pub fn on_site() -> ApplicationBuilder {
+    seen_at(
+        "/blog/{slug}",
+        "/{slug}",
+        otwdesign_content::service_provider()
+            .previews(Kind::Post, show)
+            .previews(Kind::Page, show),
+    )
+}
+
+fn host(megabytes: Option<usize>, content: ContentServiceProvider<Account>) -> ApplicationBuilder {
     let (connection, url) = database();
 
     Application::configure()
@@ -304,7 +351,7 @@ fn host(megabytes: Option<usize>) -> ApplicationBuilder {
                 Some(megabytes) => providers.add(admin.middleware(LimitBody::megabytes(megabytes))),
                 None => providers.add(admin),
             };
-            providers.add(otwdesign_content::service_provider::<Account>());
+            providers.add(content);
         })
         .with_services(|app| {
             app.admin().routes(|route| {

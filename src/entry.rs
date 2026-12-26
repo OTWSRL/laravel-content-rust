@@ -6,6 +6,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::on_site::refuse_to_save;
 use crate::rules::{Sight, Standing};
 use crate::when::Zone;
 
@@ -172,6 +173,7 @@ impl Hooks for Entry {
     }
 
     async fn updating(&mut self, _: &Changes<Self>) -> laravel::Result<()> {
+        refuse_to_save()?;
         self.month = Zone::of_application().month(self.published_at);
         self.public_slug = public_slug(self.status, &self.slug);
 
@@ -203,7 +205,7 @@ impl Entry {
         standing.status == Status::Publish && !standing.is_public(laravel::now().timestamp())
     }
 
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         let dated = [self.published_at, self.created_at, self.updated_at]
             .into_iter()
             .all(|date| (earliest()..=latest()).contains(&date));

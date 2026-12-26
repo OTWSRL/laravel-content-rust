@@ -22,6 +22,7 @@ mod entry;
 mod filing;
 mod form;
 mod history;
+mod on_site;
 mod prune;
 mod reading;
 mod rules;
@@ -38,7 +39,11 @@ use std::marker::PhantomData;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::{Providers, ServiceProvider};
+use laravel::http::{IntoMiddleware, MiddlewareGroup};
+use laravel::prelude::IntoResponse;
 use otwdesign_admin::{AdminUser, RegistersAdmin};
+
+use on_site::{Page, Site};
 
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
@@ -50,7 +55,12 @@ pub use terms::Terms;
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 /// The package's service provider, for an application whose users are `U`.
-pub struct ContentServiceProvider<U>(PhantomData<fn() -> U>);
+pub struct ContentServiceProvider<U> {
+    post: Option<Page>,
+    page: Option<Page>,
+    behind: Option<MiddlewareGroup>,
+    user: PhantomData<fn() -> U>,
+}
 
 impl<U> std::fmt::Debug for ContentServiceProvider<U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,7 +72,81 @@ impl<U> std::fmt::Debug for ContentServiceProvider<U> {
 /// admin's provider is given.
 #[must_use]
 pub const fn service_provider<U: AdminUser>() -> ContentServiceProvider<U> {
-    ContentServiceProvider(PhantomData)
+    ContentServiceProvider {
+        post: None,
+        page: None,
+        behind: None,
+        user: PhantomData,
+    }
+}
+
+impl<U: AdminUser> ContentServiceProvider<U> {
+    /// Hands over the function the site's page draws a post or a page with, and the entry's form and its row on
+    /// the list have a Preview: the site's own page, with what is typed in it, for whoever may edit the entry and
+    /// for nobody else.
+    ///
+    /// Take the page apart where it has found its entry. What the public reaches is the first part, and it stays
+    /// as it is:
+    ///
+    /// ```ignore
+    /// // GET /blog/{slug}
+    /// pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
+    ///     let Some(post) = find_published(Kind::Post, &slug).await? else {
+    ///         laravel::abort!(404);
+    ///     };
+    ///     show(post).await
+    /// }
+    ///
+    /// pub async fn show(post: Entry) -> laravel::Result<Html> {
+    ///     // …
+    /// }
+    /// ```
+    ///
+    /// ```ignore
+    /// providers.add(otwdesign_content::service_provider::<User>().previews(Kind::Post, pages::show));
+    /// ```
+    ///
+    /// The entry may be a draft, and may have no title, no slug and no date to come. Its title, body and excerpt
+    /// are what the person typed, judged as a save judges them; the rest is as it was last saved. Print them as
+    /// the page always does. An entry can't be saved while its preview is drawn: that is an error.
+    ///
+    /// There are no previews until the address of such entries is set (`CONTENT_POST_ADDRESS`,
+    /// `CONTENT_PAGE_ADDRESS`), and none where it is on another host than the admin.
+    #[must_use]
+    pub fn previews<F, Drawn, Answer>(mut self, kind: Kind, page: F) -> Self
+    where
+        F: Fn(Entry) -> Drawn + Send + Sync + 'static,
+        Drawn: Future<Output = laravel::Result<Answer>> + Send + 'static,
+        Answer: IntoResponse,
+    {
+        let page = Some(Page::of(page));
+        match kind {
+            Kind::Post => self.post = page,
+            Kind::Page => self.page = page,
+        }
+        self
+    }
+
+    /// What the site's pages are drawn behind, when that is anything a page can't do without: the middleware
+    /// that draws its Inertia pages, its content security policy, its language. A preview is drawn behind it
+    /// too. Give it nothing that keeps an answer to give it out again: a preview is one person's.
+    #[must_use]
+    pub fn previews_behind(mut self, middleware: impl IntoMiddleware) -> Self {
+        self.behind = Some(middleware.into_group());
+        self
+    }
+
+    /// What the site says of its entries of `kind`. An address that is none is refused by [`boot`](Self::boot).
+    fn site(&self, kind: Kind, settings: &ContentConfig) -> Site {
+        Site {
+            address: settings.seen_at(kind).ok().flatten(),
+            page: match kind {
+                Kind::Post => self.post.clone(),
+                Kind::Page => self.page.clone(),
+            },
+            behind: self.behind.clone(),
+        }
+    }
 }
 
 impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
@@ -80,9 +164,12 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
     }
 
     fn register(&self, app: &mut Registrar) {
+        let settings = app.config().section::<ContentConfig>();
+        let posts = Entries::<U>::posts().seen(self.site(Kind::Post, settings));
+        let pages = Entries::<U>::pages().seen(self.site(Kind::Page, settings));
         let admin = app.admin();
         capability::register(admin);
-        admin.resource(Entries::<U>::posts()).icon("post").order(5);
+        admin.resource(posts).icon("post").order(5);
         // What stands under Posts in WordPress's own menu.
         let edit_posts = Kind::Post.capabilities().edit;
         admin.menu("All Posts", "posts").under("posts").capability(edit_posts);
@@ -96,7 +183,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.routes(|route| {
             route.get(&format!("/{}", form::SUGGESTED), suggest::names);
         });
-        admin.resource(Entries::<U>::pages()).icon("page").order(20);
+        admin.resource(pages).icon("page").order(20);
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
@@ -135,6 +222,19 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
                 "CONTENT_REVISIONS is `{revisions}`, which doesn't say how many earlier versions of a post or a page \
                  are kept. Write a number such as `10`, `none` or `all`, or leave it unset for 25."
             )));
+        }
+
+        for (kind, page) in [(Kind::Post, &self.post), (Kind::Page, &self.page)] {
+            let settings = app.config().section::<ContentConfig>();
+            let address = settings.seen_at(kind).map_err(laravel::Error::msg)?;
+            if page.is_some() && address.is_none() {
+                tracing::warn!(
+                    "Content: the site's {} was handed over for previews, and there are none until {} says where \
+                     it is",
+                    kind.name(),
+                    settings.address(kind).0,
+                );
+            }
         }
 
         Ok(())

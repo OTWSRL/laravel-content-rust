@@ -1,11 +1,17 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, model};
 use otwdesign_admin::RegistersAdmin;
+use otwdesign_content::{ContentConfig, Kind};
 
 use crate::models::Account;
 use crate::pages;
+use crate::pictures::{self, Pictures};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
+
+/// Where a post is seen, and a page.
+const POST: &str = "/blog/{slug}";
+const PAGE: &str = "/{slug}";
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -15,18 +21,33 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_providers(|providers| {
             providers.add(otwdesign_admin::service_provider::<Account>());
-            providers.add(otwdesign_content::service_provider::<Account>());
+            // The admin's preview of a post or a page is the site's own page of it.
+            providers.add(
+                otwdesign_content::service_provider::<Account>()
+                    .previews(Kind::Post, pages::show_post)
+                    .previews(Kind::Page, pages::show_page),
+            );
+        })
+        // Where the site shows a post and a page: what the admin links to. It is the routes below again.
+        .with_config(|config, _| {
+            let content = config.section_mut::<ContentConfig>();
+            content.post_address = Some(POST.to_owned());
+            content.page_address = Some(PAGE.to_owned());
         })
         .with_services(|app| {
             // This application is a member of the package's workspace, so the lock file is one up.
             app.admin().packages(otwdesign_admin::packages!("../Cargo.lock"));
+            app.admin().resource(Pictures).icon("media").order(10);
+            app.admin().library("pictures");
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/", pages::home);
-                route.get("/blog/{slug}", pages::post);
+                route.get(POST, pages::post);
                 route.get("/category/{slug}", pages::category);
                 route.get("/tag/{slug}", pages::tag);
+                route.get("/pictures/{name}", pictures::drawing);
+                route.get(PAGE, pages::page);
             });
         })
 }

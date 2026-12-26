@@ -8,8 +8,8 @@ use laravel::db::{self, Condition};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
-    Action, AdminUser, AnyHistory, Autosaved, BulkAction, Column, Field, Filter, History, Invalid, KeptBeside,
-    ListQuery, Listing, Notice, Resource, Row, Values, Version, Versions, View, Which,
+    Action, AdminUser, AnyHistory, AnyOnSite, Autosaved, BulkAction, Column, Field, Filter, History, Invalid,
+    KeptBeside, ListQuery, Listing, Notice, Resource, Row, Values, Version, Versions, View, Which,
 };
 
 use crate::actor::{self, Actor};
@@ -17,6 +17,7 @@ use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, known, known_as, not_in_the_column, of_kind, public_at, shown_to, stands,
 };
 use crate::filing::{CATEGORIES, TAG_NAMES};
+use crate::on_site::Site;
 use crate::rules::{Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
@@ -50,7 +51,8 @@ const VIEWS: [(&str, &str); 5] = [
 /// The package's service provider registers both. Each acts on entries of its own kind and on
 /// no other: a page's id sent to the Posts screen names nothing there.
 pub struct Entries<U> {
-    kind: Kind,
+    pub(crate) kind: Kind,
+    pub(crate) site: Site,
     user: PhantomData<fn() -> U>,
 }
 
@@ -76,8 +78,18 @@ impl<U> Entries<U> {
     const fn of(kind: Kind) -> Self {
         Self {
             kind,
+            site: Site {
+                address: None,
+                page: None,
+                behind: None,
+            },
             user: PhantomData,
         }
+    }
+
+    /// The same screen, for entries that are seen on the site as `site` says.
+    pub(crate) fn seen(self, site: Site) -> Self {
+        Self { site, ..self }
     }
 }
 
@@ -202,6 +214,7 @@ struct Listed {
     author_id: Loose<i64>,
     published_at: Loose<Option<Timestamp>>,
     updated_at: Loose<Option<Timestamp>>,
+    public_slug: Loose<Option<String>>,
     known: Loose<bool>,
 }
 
@@ -398,6 +411,7 @@ impl<U: AdminUser> Resource for Entries<U> {
                 "author_id",
                 "published_at",
                 "updated_at",
+                "public_slug",
             ])
             .add_select([known_as()])
             .for_page(query.page, query.per_page)
@@ -428,6 +442,15 @@ impl<U: AdminUser> Resource for Entries<U> {
                     row = row
                         .cell(CATEGORIES, names_of(&filed.categories))
                         .cell(TAG_NAMES, names_of(&filed.tags));
+                }
+                // What a visitor finds is linked to, and what they don't find yet is previewed. A row this version
+                // doesn't know is neither until it is saved.
+                if standing.is_public(now) {
+                    if let Some(slug) = listed.public_slug.0 {
+                        row = row.public_at(slug);
+                    }
+                } else if !standing.in_trash() && !standing.is_odd() {
+                    row = row.previews();
                 }
                 // An entry in the Trash is restored before it is edited, as in WordPress.
                 let open = editing.may_edit(&standing) && !standing.in_trash();
@@ -484,6 +507,10 @@ impl<U: AdminUser> Resource for Entries<U> {
 
     fn history(&self) -> Option<&dyn AnyHistory> {
         Some(self)
+    }
+
+    fn on_site(&self) -> Option<&dyn AnyOnSite> {
+        self.site.address.is_some().then_some(self as &dyn AnyOnSite)
     }
 }
 

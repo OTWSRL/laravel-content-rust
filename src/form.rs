@@ -22,6 +22,7 @@ use crate::entry::{
 };
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::history::{self, Written};
+use crate::on_site::PUBLIC;
 use crate::prune::{self, Limit};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
@@ -1059,14 +1060,42 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let parent = shown_parent(kind, request, sight, &entry).await?;
     let filed = shown_filing(kind, entry.id).await?;
 
-    Ok(Some(values_of(
-        kind,
-        &entry,
-        author.as_deref(),
-        &Zone::of_application(),
-        parent,
-        &filed,
-    )))
+    let mut values = values_of(kind, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
+    if entry.standing().is_public(laravel::now().timestamp()) {
+        values.extend(entry.public_slug.0.clone().map(|slug| (PUBLIC.to_owned(), slug)));
+    }
+
+    Ok(Some(values))
+}
+
+/// The entry `id` as the site's page draws it for somebody who has opened it, with the words of `values` in it. It is
+/// read through the model: a statement of its own, since what a form reads may be nothing the model can hold.
+pub(crate) async fn previewed(
+    kind: Kind,
+    request: &Request,
+    id: &str,
+    values: &Values,
+) -> laravel::Result<Option<Entry>> {
+    let Some(stored) = opened(kind, request, id).await? else {
+        return Ok(None);
+    };
+    let mut entry = match Entry::query().filter(one_entry(kind, stored.id)).first().await {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return Ok(None),
+        // Something else wrote it, with a date there isn't, say. Its form opens, and a save makes it one that is read.
+        Err(_) if stored.standing().is_odd() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // As it is by now, and whose.
+    let editing = Actor::of(request)?.editing(kind).await?;
+    if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
+        return Ok(None);
+    }
+    entry.title = value(values, TITLE).to_owned();
+    entry.body = value(values, BODY).to_owned();
+    entry.excerpt = value(values, EXCERPT).to_owned();
+
+    Ok(Some(entry))
 }
 
 pub(crate) fn value<'a>(values: &'a Values, key: &str) -> &'a str {
