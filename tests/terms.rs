@@ -613,20 +613,11 @@ async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Ap
     let listed = page(&app, &eves, "/admin/categories").await;
     assert_eq!(
         (column(&listed, "name"), column(&listed, "slug")),
-        (vec!["Shop".into()], vec!["shop".into()])
+        (vec!["Shop".into()], vec!["None yet: open it and save".into()])
     );
-    // From then on another can be put under it: this package keeps what is under what, and has its row now.
-    let mut offered = Vec::new();
-    for _ in 0..100 {
-        offered = choices(&app, &eves, "/admin/categories", "parent").await;
-        if !offered.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert_eq!(offered, ["Shop"]);
-    // Not at every page that is opened: one that comes to have none in the same minute waits.
-    db::table("content_terms").delete().await?;
+    // Another can be put under it once this package has its row, and no page that is opened writes one.
+    let nothing: [&str; 0] = [];
+    assert_eq!(choices(&app, &eves, "/admin/categories", "parent").await, nothing);
     // A tag with no name in the application's language goes by the first it has.
     let mut listed = column(&page(&app, &eves, "/admin/tags").await, "name");
     listed.sort();

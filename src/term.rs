@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::entry::{Entry, Loose, driver};
+use crate::filing;
 use crate::slug::{self, Slug};
 use crate::unfiled;
 
@@ -175,11 +176,15 @@ pub(crate) fn name_holds(typed: &str) -> Condition {
 
 /// The slug `name` makes. A name that leaves nothing of itself in Latin letters (three
 /// exclamation marks) makes one of its characters' numbers, so that two such names are two tags.
+///
+/// What nobody sees of a name is no part of its address, and two names that are one make one slug.
 pub(crate) async fn slug_of(kind: TermKind, name: &str) -> laravel::Result<Slug> {
-    let made = slug::made_from(name, "", db::table(TERMS)).await?;
+    let seen = filing::as_addressed(name);
+    let made = slug::made_from(&seen, "", db::table(TERMS)).await?;
     if !made.is_empty() {
         return Ok(Slug::of(&made));
     }
+    let name = if seen.is_empty() { name } else { &seen };
     let numbers: Vec<String> = name
         .chars()
         .filter(|character| !character.is_whitespace())
@@ -304,7 +309,8 @@ pub(crate) async fn read_tree() -> laravel::Result<Tree> {
 }
 
 /// The same, and what is written down of posts that a deletion left without a category ([`unfiled`]).
-async fn read_whole() -> laravel::Result<(Tree, Option<i64>)> {
+/// Nothing says that where there is no category at all.
+async fn read_whole() -> laravel::Result<(Tree, Option<Option<i64>>)> {
     let locale = locale();
     let rows: Vec<Leaf> = db::table(TERMS)
         .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
@@ -320,7 +326,7 @@ async fn read_whole() -> laravel::Result<(Tree, Option<i64>)> {
         ])
         .get()
         .await?;
-    let unfiled_at = rows.first().and_then(|row| row.unfiled_at);
+    let unfiled_at = rows.first().map(|row| row.unfiled_at);
     let tree = Tree::of(
         rows.into_iter()
             .map(|row| Category {
@@ -344,9 +350,7 @@ async fn read_whole() -> laravel::Result<(Tree, Option<i64>)> {
 #[laravel::once]
 pub(crate) async fn tree() -> laravel::Result<Arc<Tree>> {
     let (tree, unfiled_at) = read_whole().await?;
-    if unfiled_at.is_some_and(unfiled::is_left) {
-        unfiled::file_later().await;
-    }
+    unfiled::go_on(unfiled_at).await?;
 
     Ok(Arc::new(tree))
 }

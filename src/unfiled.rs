@@ -18,14 +18,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use laravel::console::{Command, Console, clap};
-use laravel::db::{self, Condition, col};
+use laravel::db::{self, Condition, Driver, col};
 use laravel::time::ToSpan;
 use otwdesign_admin::{NotKnown, change_within};
 use spatie_tags::{Tag, Taggable};
 
 use crate::actor::{self, Again};
 use crate::bulk::rows_held_by_key;
-use crate::entry::{Kind, TABLE, of_kind};
+use crate::entry::{Kind, TABLE, driver, of_kind};
 use crate::filing::{self, Made};
 use crate::term::{self, CARRIER, TermKind};
 
@@ -85,9 +85,28 @@ pub(crate) async fn are_left() -> laravel::Result<()> {
 }
 
 /// Whether posts that were left at `unfiled_at` are nobody's work any more.
-pub(crate) fn is_left(unfiled_at: i64) -> bool {
+fn is_left(unfiled_at: i64) -> bool {
     // A sign from ahead of now is from a clock that is: by more than a minute, it is nobody's either.
     now().abs_diff(unfiled_at) > NOBODY_WORKS_AFTER.unsigned_abs()
+}
+
+/// Has the posts that are left gone on with, if nobody works on them, by a screen that has read when that was beside the
+/// categories. Without a category there is no row to read it beside, and it is asked for by itself: the one that was
+/// deleted may have been the last.
+pub(crate) async fn go_on(read: Option<Option<i64>>) -> laravel::Result<()> {
+    let unfiled_at = match read {
+        Some(unfiled_at) => unfiled_at,
+        None => db::table(STATE)
+            .filter(the_row())
+            .value::<Option<i64>>("unfiled_at")
+            .await?
+            .flatten(),
+    };
+    if unfiled_at.is_some_and(is_left) {
+        file_later().await;
+    }
+
+    Ok(())
 }
 
 /// The sign that somebody files the posts that are left: what is written down of them, as whoever does it
@@ -253,15 +272,19 @@ pub(crate) async fn looked<T>(look: impl Future<Output = laravel::Result<T>>) ->
 /// What a change that failed was refused for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// For what it asked: another may be let through.
+    /// For what it asked: another may be let through, and this one won't be. A rule of the database's or a trigger of the
+    /// application's says so, or a value that can't be read.
     OfThis,
-    /// Somebody else held what it needed for longer than it waits.
-    TooLong,
+    /// For what stands in its way now, or for a reason nobody here knows: something holds what it needs, the disk is full,
+    /// a listener of the application's failed. The next may be let through, or none.
+    ForNow,
     /// For whatever is asked: there is no database to ask, or nobody knows what became of the change.
     OfAnything,
 }
 
 impl Refusal {
+    /// Only what is known to be the change's own is taken for that. What is taken for it is left for good, and a reason
+    /// that is the server's, such as a full disk, would be every one's.
     pub(crate) fn of(error: &laravel::Error) -> Self {
         if error.is::<NotKnown>() {
             return Self::OfAnything;
@@ -270,17 +293,32 @@ impl Refusal {
             Some(db::DatabaseError::Database(server)) if server.kind == db::ErrorKind::LostConnection => {
                 Self::OfAnything
             }
-            Some(db::DatabaseError::Database(_) | db::DatabaseError::ColumnDecode { .. }) => {
-                if actor::ended_by_the_database(error) {
-                    Self::TooLong
-                } else {
-                    Self::OfThis
-                }
-            }
+            Some(db::DatabaseError::Database(server)) if is_its_own(server) => Self::OfThis,
+            Some(db::DatabaseError::ColumnDecode { .. }) => Self::OfThis,
+            Some(db::DatabaseError::Database(_)) | None => Self::ForNow,
             Some(_) => Self::OfAnything,
-            None if error.status().as_u16() == 504 || error.is::<Again>() => Self::TooLong,
-            None => Self::OfThis,
         }
+    }
+}
+
+/// Whether the server refuses what was asked for what it is: a rule it holds rows to, a value it can't take, or an error
+/// that a trigger raises.
+fn is_its_own(server: &db::ServerError) -> bool {
+    let code = server.code.as_deref().unwrap_or_default();
+    if matches!(
+        server.kind,
+        db::ErrorKind::UniqueViolation
+            | db::ErrorKind::ForeignKeyViolation
+            | db::ErrorKind::CheckViolation
+            | db::ErrorKind::NotNullViolation
+    ) {
+        return true;
+    }
+    match driver() {
+        // A constraint, which a trigger's `raise` is too; what is too big; and a value of the wrong kind.
+        Some(Driver::Sqlite) => code.parse::<i32>().is_ok_and(|code| matches!(code & 0xff, 18..=20)),
+        // The class of the state: a value, a constraint, a view's rule, and what `raise` and `signal` say.
+        _ => ["22", "23", "44"].iter().any(|class| code.starts_with(class)) || matches!(code, "P0001" | "45000"),
     }
 }
 
@@ -291,7 +329,8 @@ struct Filed {
     /// Those that are left without a category, and named in the log: refused by the database, or by a listener of
     /// the application's.
     refused: usize,
-    /// Those that something else held for longer than a change waits. They are gone on with later.
+    /// Those that something else held for longer than a change waits, or that were refused for a reason that isn't
+    /// theirs. They are gone on with later.
     held: usize,
 }
 
@@ -315,6 +354,7 @@ impl Filed {
             Err(_) => {}
         }
         let (mut refused, mut why, mut in_a_row, mut ended) = (Vec::new(), None, 0, Ok(()));
+        let mut why_for_now = None;
         for (number, post) in few.iter().enumerate() {
             sign.give().await?;
             let error = match filed_together(&[*post]).await {
@@ -331,19 +371,27 @@ impl Filed {
                     refused.push(*post);
                     (why, in_a_row) = (Some(error), 0);
                 }
-                Refusal::TooLong => {
+                Refusal::ForNow => {
                     self.held += 1;
                     in_a_row += 1;
                     if self.held >= HELD_AT_MOST {
                         ended = Err(error);
                         break;
                     }
+                    why_for_now = Some(error);
                     if in_a_row == HELD_IN_A_ROW {
                         self.held += few.len() - number - 1;
                         break;
                     }
                 }
             }
+        }
+        if let Some(why) = why_for_now {
+            tracing::warn!(
+                error = %why,
+                "Content: some posts without a category couldn't be put under the default one for now. They are gone on \
+                 with when somebody next opens the posts or the categories, in a minute at the earliest"
+            );
         }
         if let Some(why) = why {
             self.refused += refused.len();

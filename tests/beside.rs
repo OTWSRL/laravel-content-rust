@@ -123,12 +123,16 @@ async fn a_tag_of_another_type_is_none_of_this_packages_any_more(app: Applicatio
     };
     becomes(rust, "colour").await?;
     becomes(news, "animal").await?;
-    assert_eq!((row_of(rust).await?, row_of(news).await?), (None, None));
+    // What was kept of each stays, for it may be on its way back, and nothing goes by it.
+    assert_eq!(
+        (row_of(rust).await?, row_of(news).await?),
+        (kept(TAG, "rust"), kept(CATEGORY, "news"))
+    );
     assert_eq!(tags(45).await?, []);
     assert!(find_term(TermKind::Tag, "rust").await?.is_none());
     let left: Vec<String> = categories().await?.into_iter().map(|(term, _)| term.name).collect();
     assert_eq!(left, ["Uncategorized"]);
-    // The name is free again, on a post and on the screen.
+    // The name is free again, on a post and on the screen, and its address isn't.
     let typed = add(
         &app,
         &eves,
@@ -138,15 +142,20 @@ async fn a_tag_of_another_type_is_none_of_this_packages_any_more(app: Applicatio
     .await;
     assert_eq!(errors(&app, &typed, "/admin/posts/new").await, json!({}));
     assert_eq!(names_on(titled("Two").await?.id).await?, ["Rust"]);
-    let again = row_of(term(TAG, "Rust").await?).await?;
-    assert_eq!(again, kept(TAG, "rust"));
+    let again = term(TAG, "Rust").await?;
+    assert_eq!(row_of(again).await?, kept(TAG, "rust-2"));
 
-    // And back: another has the slug by now.
+    // And back, with the address it had.
     becomes(rust, TAG).await?;
-    assert_eq!(row_of(rust).await?, kept(TAG, "rust-2"));
-    // From one kind to the other.
+    assert_eq!(row_of(rust).await?, kept(TAG, "rust"));
+    // From one kind to the other, whose address is another matter: it is free there, and then it isn't.
     becomes(rust, CATEGORY).await?;
     assert_eq!(row_of(rust).await?, kept(CATEGORY, "rust"));
+    add(&app, &eves, "categories", &[("name", "Second"), ("slug", "rust-2")])
+        .await
+        .assert_redirect();
+    becomes(again, CATEGORY).await?;
+    assert_eq!(row_of(again).await?, kept(CATEGORY, "rust-3"));
 
     Ok(())
 }
@@ -556,7 +565,7 @@ async fn a_row_that_is_left_of_a_deleted_tag_is_in_nobodys_way(app: Application)
 }
 
 /// A backup that is being put back while the site runs has this package's rows before the tags they are beside. A screen
-/// that is opened then has the tags it shows mended, and takes none of those rows away.
+/// that is opened then writes nothing, and the command takes none of those rows away until it is told to.
 #[laravel::test(app = create)]
 async fn a_backup_that_is_being_put_back_loses_nothing(app: Application) -> laravel::Result<()> {
     if driver() != "sqlite" {
@@ -572,22 +581,72 @@ async fn a_backup_that_is_being_put_back_loses_nothing(app: Application) -> lara
         db::table("tags").insert(row).await?;
     }
     assert_eq!(visit(&app, &eves, "/admin/tags").await.status().as_u16(), 200);
-    let row_of = |id: i64| db::table("content_terms").filter(col("tag_id").eq(id));
-    for _ in 0..100 {
-        if row_of(80).count().await? == 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let there = async || -> laravel::Result<[u64; 3]> {
+        let row_of = |id: i64| db::table("content_terms").filter(col("tag_id").eq(id));
+
+        Ok([
+            row_of(70).count().await?,
+            row_of(80).count().await?,
+            row_of(81).count().await?,
+        ])
+    };
+    assert_eq!(there().await?, [1, 1, 0]);
+    let mended = app.command("content:mend-tags").await;
+    mended.assert_exit_code(0);
+    mended.assert_error_output_contains("Nothing of it was taken away.");
+    assert_eq!(there().await?, [1, 1, 1]);
+    // Two of three: that may be half a backup.
+    let forgets = app.command("content:mend-tags --forget").await;
+    forgets.assert_exit_code(1);
+    forgets.assert_error_output_contains("That is most of what there is");
+    assert_eq!(there().await?, [1, 1, 1]);
+    app.command("content:mend-tags --most").await.assert_exit_code(2);
+    let forgets = app.command("content:mend-tags --forget --most").await;
+    forgets.assert_exit_code(0);
+    assert_eq!(there().await?, [0, 0, 1]);
+
+    Ok(())
+}
+
+/// The entries come back after what they carry. The command says what it sees and takes none of it, and doesn't either where
+/// it is told to take away what is left of a few: with the entries' table empty, or half full, that is most of it.
+#[laravel::test(app = create)]
+async fn entries_that_are_on_their_way_back_keep_what_they_carry(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let spatie = Tags::new("en")?;
+    let rust = spatie.create(json!({ "en": "Rust" }), Some(TAG)).await?.id;
+    let zig = spatie.create(json!({ "en": "Zig" }), Some(TAG)).await?.id;
+    let mut posts = Vec::new();
+    for title in ["One", "Two", "Three"] {
+        let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
+        post.taggable().attach(&[rust, zig]).await?;
+        posts.push(post.id);
     }
-    let there = [
-        row_of(70).count().await?,
-        row_of(80).count().await?,
-        row_of(81).count().await?,
-    ];
-    assert_eq!(there, [1, 0, 1]);
-    // The command, which somebody runs, does.
-    app.command("content:mend-tags").await.assert_exit_code(0);
-    assert_eq!(row_of(70).count().await?, 0);
+    let carried_by_all = async || db::table("taggables").count().await;
+    let before = carried_by_all().await?;
+    let away = async |ids: &[i64]| -> laravel::Result<()> {
+        db::table("content_entries")
+            .filter(col("id").is_in(ids.to_vec()))
+            .delete()
+            .await?;
+
+        Ok(())
+    };
+    away(&posts[..2]).await?;
+    for (told, code) in [("", 0), (" --forget", 1)] {
+        let mended = app.command(&format!("content:mend-tags{told}")).await;
+        mended.assert_exit_code(code);
+        mended.assert_error_output_contains("the categories and tags of 2 entries that are gone");
+        assert_eq!(carried_by_all().await?, before, "{told}");
+    }
+    away(&posts[2..]).await?;
+    app.command("content:mend-tags --forget").await.assert_exit_code(1);
+    assert_eq!(carried_by_all().await?, before, "the table is empty");
+    app.command("content:mend-tags --forget --most")
+        .await
+        .assert_exit_code(0);
+    assert_eq!(carried_by_all().await?, 0);
 
     Ok(())
 }

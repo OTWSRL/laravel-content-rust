@@ -102,7 +102,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.commands().add::<unfiled::FilePosts>();
         app.instance(unfiled::Rounds::default());
         app.commands().add::<mending::MendTags>();
-        app.instance(mending::Mending::default());
+        app.instance(mending::Said::default());
+        app.instance(filing::Pause::default());
         // An application that deletes an entry through the model takes its tags with it.
         app.events().listen_at_dispatch(filing::entry_deleted);
         filing::listen::<spatie_tags::Tag>(app.events());

@@ -134,6 +134,22 @@ async fn a_post_that_is_refused_keeps_no_other_from_its_category(app: Applicatio
     Ok(())
 }
 
+/// The category that was deleted was the only one there was, and none has been made since.
+#[laravel::test(app = create)]
+async fn a_site_without_a_category_has_it_go_on_too(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    for path in ["/admin/posts", "/admin/categories"] {
+        db::table("tags").delete().await?;
+        plant(Kind::Post, &eve, path, Status::Draft, moment(NOW)).await?;
+        given_a_sign(61).await?;
+        assert_eq!(visit(&app, &eves, path).await.status().as_u16(), 200);
+        until_it_has_ended(0).await?;
+    }
+
+    Ok(())
+}
+
 /// A sign from a clock that is ahead is nobody's once it is more than a minute off, and every screen that reads the
 /// categories has the filing go on.
 #[laravel::test(app = create)]

@@ -1314,7 +1314,8 @@ def posts_named(like):
 
 
 def one_new_tag_typed_on_many_posts_at_once(number):
-    """Twelve posts added at the same moment with the same new tags, typed in different orders and capitals.
+    """Twelve posts added at the same moment with the same new tags, typed in different orders and capitals, and
+    by some with a character in them that nobody sees.
     Each tag is made once and is on all of them: the index on the slug lets one change make it, and the
     others are run again and find it. A site's first posts do the same with the default category."""
     scenario = "one new tag typed on twelve posts at once"
@@ -1323,8 +1324,9 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     sql("delete from tags where id in (select tag_id from content_terms where default_of = 'content_category')")
     names = [f"{RUN} {word} {number}" for word in ("alpha", "beta", "gamma")]
     title = f"{RUN} tagged {number}"
+    spelt = [str, str.upper, lambda name: name[:-3] + "\u200b" + name[-3:]]
     answers = at_once(12, lambda which: call(eves, "POST", "/admin/posts", fields(
-        f"{title} {which}", tags=", ".join(random.sample([name.upper() if which % 2 else name for name in names], 3)))))
+        f"{title} {which}", tags=", ".join(random.sample([spelt[which % 3](name) for name in names], 3)))))
     added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
     told_so = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
     expect(scenario, "every answer is an add or a message", added + told_so, 12)

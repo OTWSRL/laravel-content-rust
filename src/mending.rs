@@ -3,254 +3,318 @@
 //! A tag that the application makes through a model this package hears of is given its row at once
 //! (`filing::tag_made`). Three things leave one without, or with a row that says what the tag no longer is: a query of the
 //! application's own, a model that nobody told this package about ([`listen`](crate::listen)), and a listener of the
-//! application's that fails after the same change, before this package's turn. Such a tag isn't found by its name, and
-//! a second one of that name is made as soon as somebody types it. So whoever opens the tags or the
-//! categories, whose screens read all of them, has them mended when they see one ([`mend_later`]), and
-//! `content:mend-tags` does it at any time.
+//! application's that fails after the same change, before this package's turn. Such a tag has no address and isn't
+//! offered, and `content:mend-tags` gives each its row. Until then one is given its row as soon as somebody saves it on
+//! its screen, or types its name on a post.
 //!
-//! What is left of a tag or an entry that isn't there is taken away by the command alone. A backup that is being put back
-//! while the site runs looks the same for as long as it takes, and with those rows would go every address, parent
-//! and description somebody wrote.
+//! Nothing of this begins by itself. A backup that is being put back while the site runs looks the same for as long as
+//! it takes, and rows made meanwhile would be in the way of those that are on their way back, with every address,
+//! parent and description somebody wrote. The screens say in the log that some are without ([`are_without`]), and
+//! whoever runs the site knows when it is time.
+//!
+//! What is left of a tag or an entry that is gone, or of a tag that is the application's own now, is counted by the command and
+//! taken away by it only when it is told to (`--forget`), for the same reason. Where most of what there is would go, that is
+//! what half a backup looks like, and it has to be told so as well (`--most`).
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use laravel::console::{Command, Console, clap};
-use laravel::db::{self, Builder, col};
-use spatie_tags::{Tag, Taggable};
+use laravel::db::{self, Builder, Condition, col};
+use otwdesign_admin::change_within;
 
 use crate::entry::{Loose, TABLE};
-use crate::filing::{self, Beside};
-use crate::term::{self, CARRIER, TAGS, TERMS, TermKind};
-use crate::unfiled::{self, looked};
+use crate::filing::{self, Beside, Heard};
+use crate::term::{self, TAGS, TERMS, TermKind};
+use crate::unfiled::{Refusal, looked};
 
 /// How many tags one look at them reads. Nothing is held meanwhile.
 const LOOKED_AT: u64 = 500;
 
-/// How long after one mending the next may begin, so that a row the database refuses to have written isn't
-/// tried at every page that is opened.
-const NOT_BEFORE: Duration = Duration::from_secs(60);
+/// How long, in seconds, one change of the command's may take.
+const TAKES_WITHIN: u16 = 5;
 
-/// Whether this copy of the application is mending, and when it last did.
+/// How often the log is told that categories or tags are without what this package keeps of them.
+const SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// When it was told last.
 #[derive(Debug, Default)]
-pub(crate) struct Mending(Mutex<Last>);
+pub(crate) struct Said(Mutex<Option<Instant>>);
 
-#[derive(Debug, Default, Clone, Copy)]
-enum Last {
-    #[default]
-    Never,
-    Runs,
-    Ended(Instant),
-}
-
-impl Mending {
-    /// Whether whoever asks is the one to do it.
-    fn begin(&self) -> bool {
+impl Said {
+    /// Whether it is time to say it, which it then is said.
+    fn is_due(&self) -> bool {
         let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let may = match *last {
-            Last::Never => true,
-            Last::Runs => false,
-            Last::Ended(at) => at.elapsed() >= NOT_BEFORE,
-        };
-        if may {
-            *last = Last::Runs;
+        let is_due = last.is_none_or(|last| last.elapsed() >= SAID_EVERY);
+        if is_due {
+            *last = Some(Instant::now());
         }
 
-        may
-    }
-
-    fn ended(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Last::Ended(Instant::now());
+        is_due
     }
 }
 
-/// The one that mends. However it ends, the next may begin after a while.
-struct Runs(laravel::container::Inject<Mending>);
-
-impl Drop for Runs {
-    fn drop(&mut self) {
-        self.0.ended();
+/// Says in the log that some categories or tags are without a row of this package's that is right for them, as a screen
+/// has just seen: once a minute at most.
+pub(crate) async fn are_without() -> laravel::Result<()> {
+    if laravel::resolve::<Said>().await?.is_due() {
+        tracing::warn!(
+            "Content: some categories or tags were made or changed by something this package doesn't hear of, and have \
+             no address or aren't found by their names. `content:mend-tags` gives them what they lack. Where a backup is \
+             being put back, run it once that is through"
+        );
     }
+
+    Ok(())
 }
 
-/// Mends every tag, as work of its own, where nobody does it already and nobody has a moment ago. What goes wrong is
-/// said in the log: whoever opened the screen sees what is there.
-pub(crate) async fn mend_later() {
-    let mending = match laravel::resolve::<Mending>().await {
-        Ok(mending) => mending,
-        Err(error) => return stopped(&error),
-    };
-    if !mending.begin() {
-        return;
-    }
-    let runs = Runs(mending);
-    let begun = laravel::task::background(async move {
-        let _runs = runs;
-        let mut mended = Mended::default();
-        if let Err(error) = mended.those_that_are_there(true).await {
-            stopped(&error);
-        }
-        if mended.tags > 0 {
-            tracing::info!(
-                tags = %mended.tags,
-                "Content: what this package keeps of categories and tags was made to fit them"
-            );
-        }
-
-        Ok(())
-    });
-    if let Err(error) = begun {
-        stopped(&error);
-    }
-}
-
-fn stopped(error: &laravel::Error) {
-    tracing::error!(
-        error = %error,
-        "Content: categories and tags that something else changed aren't all found by their names. That is gone on with \
-         when somebody next opens them, in a minute at the earliest, or by `content:mend-tags`"
-    );
-}
-
-/// What was mended.
+/// What the command did.
 #[derive(Debug, Default)]
 struct Mended {
-    /// The tags whose row was written or taken away.
+    /// The tags whose row was written.
     tags: usize,
-    /// The deleted entries whose tags were taken off them.
-    entries: usize,
     /// Those the database refused, each with a line in the log.
     left: usize,
+    /// How many of the last ones it refused for a reason that isn't theirs.
+    in_a_row: usize,
+}
+
+/// After how many of those, one after the other, the command ends: each may have been waited for as long as a change
+/// takes, and with a full disk or a table that something holds the rest would be no better off.
+const IN_A_ROW: usize = 5;
+
+/// What is left of what is gone.
+#[derive(Debug, Default)]
+struct Remains {
+    /// The rows of this package's beside a tag that is gone, or is of a type of the application's own.
+    rows: Vec<i64>,
+    /// The entries that are gone and carry tags still.
+    entries: Vec<i64>,
+    /// Whether these are most of the rows, or most of what entries carry.
+    are_most: bool,
 }
 
 impl Mended {
-    /// Goes through every tag, and every row beside one that is none of this package's any more. One that `rests` gives the
-    /// others as much time as it takes, and ends when the application is told to stop.
-    async fn those_that_are_there(&mut self, rests: bool) -> laravel::Result<()> {
-        self.tags_without_theirs(rests).await?;
-
-        self.rows_of(col("tags.id").is_not_null(), rests).await
-    }
-
-    /// Takes away what is left of the tags and the entries that are gone.
-    async fn those_that_are_gone(&mut self) -> laravel::Result<()> {
-        self.rows_of(col("tags.id").is_null(), false).await?;
-
-        self.links_without_an_entry().await
-    }
-
-    async fn tags_without_theirs(&mut self, rests: bool) -> laravel::Result<()> {
+    /// Goes through every category and tag, and gives each the row that is right for it.
+    async fn every_tag(&mut self) -> laravel::Result<()> {
         let locale = term::locale();
         let mut after = i64::MIN;
         loop {
-            let began = Instant::now();
-            let tags = Beside::of(db::table(TAGS))
-                .filter((term::is_a(TermKind::Category) | term::is_a(TermKind::Tag)) & col("tags.id").gt(after));
+            let tags = Beside::of(db::table(TAGS)).filter(is_ours() & col("tags.id").gt(after));
             let tags: Vec<Beside> = looked(page_of(tags, "tags.id").get()).await?;
             let Some(last) = tags.last() else {
                 return Ok(());
             };
             after = last.id;
             for tag in tags.iter().filter(|tag| !tag.fits(&locale)) {
-                self.fit(tag.id).await?;
-            }
-            unfiled::rested(began, rests).await?;
-        }
-    }
-
-    /// The rows beside a tag that isn't one of this package's, of those `which`.
-    async fn rows_of(&mut self, which: db::Condition, rests: bool) -> laravel::Result<()> {
-        let mut after = i64::MIN;
-        loop {
-            let began = Instant::now();
-            let ours = term::is_a(TermKind::Category) | term::is_a(TermKind::Tag);
-            let rows = db::table(TERMS)
-                .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
-                .filter((col("tags.type").is_null() | !ours) & which.clone() & col("content_terms.tag_id").gt(after));
-            let rows: Vec<i64> = looked(page_of(rows, "content_terms.tag_id").pluck("content_terms.tag_id")).await?;
-            let Some(last) = rows.last() else {
-                return Ok(());
-            };
-            after = *last;
-            for tag in rows {
-                self.fit(tag).await?;
-            }
-            unfiled::rested(began, rests).await?;
-        }
-    }
-
-    /// An entry's key is never another's, so what a deleted one left is nobody's.
-    async fn links_without_an_entry(&mut self) -> laravel::Result<()> {
-        #[derive(db::FromRow)]
-        struct Gone {
-            entry: Loose<i64>,
-        }
-
-        let pivot = term::pivot();
-        let mut after = i64::MIN;
-        loop {
-            let links = pivot
-                .of_entries()
-                .left_join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-                .filter(col("content_entries.id").is_null() & col(pivot.entry()).gt(after))
-                .select([col(pivot.entry()).alias("entry")])
-                .distinct();
-            let gone: Vec<Gone> = looked(page_of(links, &pivot.entry()).get()).await?;
-            let Some(last) = gone.last() else {
-                return Ok(());
-            };
-            after = last.entry.0;
-            for gone in gone {
-                let entry = gone.entry.0;
-                let taken = otwdesign_admin::change_within(5, async move {
-                    Taggable::<Tag>::for_model(CARRIER, entry).detach_all().await
-                });
-                match taken.await {
-                    Ok(_) => self.entries += 1,
-                    Err(error) if unfiled::Refusal::of(&error) == unfiled::Refusal::OfAnything => return Err(error),
-                    Err(error) => {
-                        self.left += 1;
-                        tracing::error!(
-                            entry = %entry,
-                            error = %error,
-                            "Content: the categories and tags of a deleted entry couldn't be taken off it"
-                        );
-                    }
+                let fitted = filing::fit_now(tag.id, Heard::Changed).await;
+                if self.made(fitted, |error| filing::not_fitted(tag.id, error))?.is_some() {
+                    self.tags += 1;
                 }
             }
         }
     }
 
-    async fn fit(&mut self, tag: i64) -> laravel::Result<()> {
-        match filing::fit_now(tag).await {
-            Ok(()) => self.tags += 1,
-            Err(error) if unfiled::Refusal::of(&error) == unfiled::Refusal::OfAnything => return Err(error),
-            Err(error) => {
-                self.left += 1;
-                filing::not_fitted(tag, &error);
+    /// What a change of the command's made, or nothing where the database refused it, which is said. It is an error where
+    /// going on is of no use: without a database, or where one after another is refused for what isn't its own.
+    fn made<T>(&mut self, made: laravel::Result<T>, say: impl Fn(&laravel::Error)) -> laravel::Result<Option<T>> {
+        let error = match made {
+            Ok(made) => {
+                self.in_a_row = 0;
+                return Ok(Some(made));
             }
+            Err(error) => error,
+        };
+        match Refusal::of(&error) {
+            Refusal::OfAnything => return Err(error),
+            Refusal::OfThis => self.in_a_row = 0,
+            Refusal::ForNow => self.in_a_row += 1,
+        }
+        if self.in_a_row == IN_A_ROW {
+            return Err(error);
+        }
+        self.left += 1;
+        say(&error);
+
+        Ok(None)
+    }
+
+    /// Takes away `remains`, each looked at again behind what holds it as it is, and says how many tags' and entries'
+    /// that was.
+    async fn forget(&mut self, remains: &Remains) -> laravel::Result<(usize, usize)> {
+        let (mut rows, mut entries) = (0, 0);
+        for tag in &remains.rows {
+            let taken = change_within(TAKES_WITHIN, forget_row(*tag)).await;
+            let taken = self.made(taken, |error| {
+                tracing::error!(
+                    term = %tag,
+                    %error,
+                    "Content: what is left of a category or a tag that is gone couldn't be taken away"
+                );
+            })?;
+            rows += usize::from(taken == Some(true));
+        }
+        for entry in &remains.entries {
+            let taken = change_within(TAKES_WITHIN, forget_links(*entry)).await;
+            let taken = self.made(taken, |error| {
+                tracing::error!(
+                    %entry,
+                    %error,
+                    "Content: the categories and tags of an entry that is gone couldn't be taken off it"
+                );
+            })?;
+            entries += usize::from(taken == Some(true));
         }
 
-        Ok(())
+        Ok((rows, entries))
     }
+}
+
+impl Remains {
+    async fn find() -> laravel::Result<Self> {
+        let (rows, entries) = (rows_without_a_tag().await?, links_without_an_entry().await?);
+        let most = async |gone: Builder, all: Builder| -> laravel::Result<bool> {
+            Ok(looked(gone.count()).await? * 2 > looked(all.count()).await?)
+        };
+        let are_most = !rows.is_empty() && most(gone_rows(), db::table(TERMS)).await?
+            || !entries.is_empty() && most(gone_links(), term::pivot().of_entries()).await?;
+
+        Ok(Self {
+            rows,
+            entries,
+            are_most,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.entries.is_empty()
+    }
+
+    /// How many there are, in words.
+    fn said(&self) -> String {
+        let (rows, entries) = (self.rows.len(), self.entries.len());
+        let of_tags = format!(
+            "what this package keeps of {rows} categories and tags that are gone or have a type of the application's own"
+        );
+        let of_entries = format!("the categories and tags of {entries} entries that are gone");
+        match (rows, entries) {
+            (_, 0) => of_tags,
+            (0, _) => of_entries,
+            _ => format!("{of_tags}, and {of_entries}"),
+        }
+    }
+}
+
+/// Whether a tag is one of this package's.
+fn is_ours() -> Condition {
+    term::is_a(TermKind::Category) | term::is_a(TermKind::Tag)
+}
+
+/// The rows beside a tag that is gone or isn't one of this package's.
+fn gone_rows() -> Builder {
+    db::table(TERMS)
+        .left_join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("tags.type").is_null() | !is_ours())
+}
+
+/// What entries carry that are gone.
+fn gone_links() -> Builder {
+    let pivot = term::pivot();
+
+    pivot
+        .of_entries()
+        .left_join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
+        .filter(col("content_entries.id").is_null())
+}
+
+/// The keys of those rows.
+async fn rows_without_a_tag() -> laravel::Result<Vec<i64>> {
+    let (mut found, mut after) = (Vec::new(), i64::MIN);
+    loop {
+        let rows = gone_rows().filter(col("content_terms.tag_id").gt(after));
+        let rows: Vec<i64> = looked(page_of(rows, "content_terms.tag_id").pluck("content_terms.tag_id")).await?;
+        let Some(last) = rows.last() else {
+            return Ok(found);
+        };
+        after = *last;
+        found.extend(rows);
+    }
+}
+
+/// The keys of the entries that are gone and carry something still.
+async fn links_without_an_entry() -> laravel::Result<Vec<i64>> {
+    #[derive(db::FromRow)]
+    struct Gone {
+        entry: Loose<i64>,
+    }
+
+    let pivot = term::pivot();
+    let (mut found, mut after) = (Vec::new(), i64::MIN);
+    loop {
+        let links = gone_links()
+            .filter(col(pivot.entry()).gt(after))
+            .select([col(pivot.entry()).alias("entry")])
+            .distinct();
+        let gone: Vec<Gone> = looked(page_of(links, &pivot.entry()).get()).await?;
+        let Some(last) = gone.last() else {
+            return Ok(found);
+        };
+        after = last.entry.0;
+        found.extend(gone.into_iter().map(|gone| gone.entry.0));
+    }
+}
+
+/// Takes away the row beside the tag `id`, inside a change, unless that is one of this package's by now.
+async fn forget_row(id: i64) -> laravel::Result<bool> {
+    let is_one = !term::held(term::rows_by_key([id].into()).shared_lock())
+        .await?
+        .is_empty();
+    if is_one {
+        return Ok(false);
+    }
+
+    Ok(db::table(TERMS).filter(col("tag_id").eq(id)).delete().await? > 0)
+}
+
+/// Takes what the entry `id` carries off it, inside a change, unless it is there by now.
+async fn forget_links(id: i64) -> laravel::Result<bool> {
+    let is_there = db::table(TABLE)
+        .filter(col("id").eq(id))
+        .shared_lock()
+        .select(["id"])
+        .pluck::<i64>("id")
+        .await?;
+    if !is_there.is_empty() {
+        return Ok(false);
+    }
+
+    Ok(filing::take_all_off(id).await? > 0)
 }
 
 fn page_of(query: Builder, key: &str) -> Builder {
     query.order_by(col(key).asc()).limit(LOOKED_AT)
 }
 
-/// Makes what this package keeps of categories and tags fit the ones that are there: those that a query wrote, that a
-/// model of the application's own made, or that weren't come to because a listener failed. It can be run while
-/// the site is, and any number of times.
+/// Gives every category and tag that something else made or changed its address, and has it found by its name. It takes
+/// nothing away, and says what is left of those that are gone. It can be run while the site is, and any number of times,
+/// but not while a backup is being put back: rows made meanwhile would be in the way of the backup's.
 #[derive(clap::Parser)]
 #[command(name = "content:mend-tags")]
-pub(crate) struct MendTags;
+pub(crate) struct MendTags {
+    /// Take away what is left of categories, tags and entries that are gone. It can't be brought back, and a backup
+    /// that isn't put back whole looks the same.
+    #[arg(long)]
+    forget: bool,
+
+    /// Take it away also where it is most of what there is, as half a backup would have it.
+    #[arg(long, requires = "forget")]
+    most: bool,
+}
 
 impl Command for MendTags {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
         let mut mended = Mended::default();
-        mended.those_that_are_there(false).await?;
-        mended.those_that_are_gone().await?;
+        mended.every_tag().await?;
         match mended.tags {
             0 => console.success("Every category and tag is found by its name."),
             1 => console.success("1 category or tag had changed, and is found by its name now."),
@@ -258,11 +322,26 @@ impl Command for MendTags {
                 "{tags} categories and tags had changed, and are found by their names now."
             )),
         }
-        if mended.entries > 0 {
-            console.success(format!(
-                "Entries that are deleted and had tags still: {}. They have none now.",
-                mended.entries
-            ));
+        let remains = Remains::find().await?;
+        if !remains.is_empty() {
+            let said = remains.said();
+            if !self.forget {
+                console.info(format!(
+                    "There is still {said}. Nothing of it was taken away. Where no backup is being put back, \
+                     `content:mend-tags --forget` takes it away for good."
+                ));
+            } else if remains.are_most && !self.most {
+                console.error(format!(
+                    "There is still {said}. That is most of what there is, as it is where a backup is put back by half. \
+                     Nothing was taken away. If they are gone for good, `content:mend-tags --forget --most` does it."
+                ));
+                return Ok(1);
+            } else {
+                let (rows, entries) = mended.forget(&remains).await?;
+                console.success(format!(
+                    "Taken away: what was left of {rows} categories and tags and of {entries} entries."
+                ));
+            }
         }
         if mended.left > 0 {
             console.error(format!(
@@ -281,13 +360,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_mends_at_a_time_and_not_again_at_once() {
-        let mending = Mending::default();
-        assert!(mending.begin());
-        assert!(!mending.begin(), "one runs");
-        mending.ended();
-        assert!(!mending.begin(), "one has just ended");
-        *mending.0.lock().unwrap() = Last::Ended(Instant::now().checked_sub(NOT_BEFORE).unwrap());
-        assert!(mending.begin());
+    fn the_log_is_told_once_a_minute() {
+        let said = Said::default();
+        assert!(said.is_due());
+        assert!(!said.is_due(), "it was told a moment ago");
+        *said.0.lock().unwrap() = Some(Instant::now().checked_sub(SAID_EVERY).unwrap());
+        assert!(said.is_due());
     }
 }

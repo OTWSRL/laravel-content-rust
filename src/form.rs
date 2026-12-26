@@ -12,7 +12,9 @@ use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
-use otwdesign_admin::{AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, searched, seen, shown};
+use otwdesign_admin::{
+    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, look_in_turn, searched, seen, shown,
+};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
@@ -312,6 +314,23 @@ async fn parents_on_offer(
     Ok(Arc::new(pages))
 }
 
+/// The pages that a form's picker offers for this request: those whose titles hold what was typed in its search, which no index
+/// answers and which is read in its turn, or the first ones.
+async fn parents_offered(
+    kind: Kind,
+    sight: Sight,
+    moved: Option<i64>,
+    under: Option<i64>,
+    request: &Request,
+) -> laravel::Result<Arc<Vec<Choice>>> {
+    let typed = searched(request, PARENT);
+    if typed.is_some() {
+        return look_in_turn(request, parents_on_offer(kind, sight, moved, under, typed)).await;
+    }
+
+    parents_on_offer(kind, sight, moved, under, None).await
+}
+
 /// The parent picker's choices: the parent the page has now (`under`) first, then the pages
 /// on offer, by title.
 ///
@@ -373,9 +392,7 @@ async fn shown_parent(kind: Kind, request: &Request, sight: Sight, entry: &Store
         return Ok(None);
     };
     let is_there = if asks_for_a_form(request) {
-        let typed = searched(request, PARENT);
-
-        parents_on_offer(kind, sight, Some(entry.id), Some(under), typed)
+        parents_offered(kind, sight, Some(entry.id), Some(under), request)
             .await?
             .iter()
             .any(|page| page.id == under)
@@ -959,7 +976,7 @@ pub(crate) async fn fields<U: AdminUser>(
     let parents = if kind == Kind::Page && asks_for_a_form(request) {
         let moved = entry.as_ref().map(|entry| entry.id);
         let under = entry.as_ref().and_then(|entry| entry.parent_id.0);
-        let pages = parents_on_offer(kind, editing.sight(), moved, under, searched(request, PARENT)).await?;
+        let pages = parents_offered(kind, editing.sight(), moved, under, request).await?;
 
         parent_options(&pages, &editing, laravel::now().timestamp(), moved, under)
     } else {

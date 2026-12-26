@@ -355,10 +355,13 @@ impl Published {
     /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
     fn under(self, terms: Builder) -> Self {
         let pivot = term::pivot();
-        let carriers = pivot
-            .of_entries()
-            .filter(col(pivot.tag()).is_in(terms))
-            .select([pivot.entry()]);
+        let links = if driver() == Some(Driver::Sqlite) {
+            // Without statistics it would begin with the index that names the type, and read what every entry carries.
+            pivot.of_anything().filter(pivot.is_an_entrys_link())
+        } else {
+            pivot.of_entries()
+        };
+        let carriers = links.filter(col(pivot.tag()).is_in(terms)).select([pivot.entry()]);
 
         self.filter(Entry::id.is_in(carriers))
     }

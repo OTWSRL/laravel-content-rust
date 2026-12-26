@@ -12,7 +12,7 @@ use laravel::event::Event;
 use laravel::model::{Changes, Column, Created, Deleted, Draft, Hooks, Updated, model};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status, TermKind, find_term};
+use otwdesign_content::{Entry, Kind, Status, TermKind, find_term, post_counts};
 use serde_json::{Value, json};
 use spatie_tags::spatie_translatable::{self, HasTranslations};
 use spatie_tags::{HasTags, Tag, TagModel, Tags};
@@ -27,18 +27,6 @@ async fn slug_of(id: i64) -> laravel::Result<Option<String>> {
         .filter(col("tag_id").eq(id))
         .value::<String>("slug")
         .await
-}
-
-/// Waits until the tag `id` has a row, which another task writes.
-async fn until_it_has_a_row(id: i64) -> laravel::Result<String> {
-    for _ in 0..100 {
-        if let Some(slug) = slug_of(id).await? {
-            return Ok(slug);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    Err(laravel::Error::msg(format!("the tag {id} has no row")))
 }
 
 /// Types `name` in the Tags box of a new post called `title`, and returns the tags that post carries then, no two of which,
@@ -89,8 +77,8 @@ fn with_a_search_index() -> Application {
 }
 
 /// What waits for a change to be kept is done in a row, and ends at the first that fails: a listener of the
-/// application's for its first tag keeps this package from the others. They are given their rows when somebody
-/// opens a screen that shows them.
+/// application's for its first tag keeps this package from the others. Whoever types the name of one has it, and the
+/// command gives the rest their rows. A screen that shows them says that they have no address, and writes nothing.
 #[laravel::test(app = with_a_search_index)]
 async fn a_failing_listener_leaves_no_tag_unknown_for_good(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -116,17 +104,23 @@ async fn a_failing_listener_leaves_no_tag_unknown_for_good(app: Application) -> 
 
     let tags = made(TAG, ["Alpha", "Beta", "Gamma"]).await?;
     assert_eq!(slug_of(tags[2]).await?, None, "nobody was told of the third");
-    page(&app, &eves, "/admin/tags").await;
-    for (id, slug) in tags.iter().zip(["alpha", "beta", "gamma"]) {
-        assert_eq!(until_it_has_a_row(*id).await?, slug);
-    }
+    let listed = page(&app, &eves, "/admin/tags").await;
+    let none = "None yet: open it and save";
+    assert_eq!(column(&listed, "slug"), ["alpha", none, none]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(slug_of(tags[2]).await?, None, "nothing begins by itself");
     assert_eq!(typed(&app, &eves, "One", "gamma").await?, [tags[2]]);
-    assert_eq!(slug_of(tags[0]).await?, Some("alpha".into()));
+    assert_eq!(slug_of(tags[2]).await?, Some("gamma".into()));
+    assert_eq!(slug_of(tags[1]).await?, None, "nobody asked for it");
 
-    // The command does the same at any time, and looks through the categories too.
     let categories = made(CATEGORY, ["North", "South", "West"]).await?;
     app.command("content:mend-tags").await.assert_exit_code(0);
-    assert_eq!(slug_of(categories[2]).await?, Some("west".into()));
+    for (id, slug) in categories.iter().zip(["north", "south", "west"]) {
+        assert_eq!(slug_of(*id).await?, Some(slug.into()));
+    }
+    for (id, slug) in tags.iter().zip(["alpha", "beta", "gamma"]) {
+        assert_eq!(slug_of(*id).await?, Some(slug.into()));
+    }
 
     // Posts that the application deletes, each through its model, carry nothing afterwards, the later ones included.
     let mut posts = Vec::new();
@@ -155,8 +149,9 @@ async fn a_failing_listener_leaves_no_tag_unknown_for_good(app: Application) -> 
     Ok(())
 }
 
-/// What a query wrote, or changed, is put right by the command: the row of a tag that has none, the name of one that
-/// has another now, the row of one that is none of this package's any more, and what a deleted post carried.
+/// What a query wrote, or changed, is put right by the command: the row of a tag that has none, and the name of one that
+/// has another now. What is left of one that is none of this package's any more, and what a deleted post carried, it
+/// counts, and takes away when it is told to.
 #[laravel::test(app = create)]
 async fn the_command_puts_right_what_queries_did(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -169,9 +164,10 @@ async fn the_command_puts_right_what_queries_did(app: Application) -> laravel::R
         term(TAG, "Go").await?,
         term(TAG, "Zig").await?,
     );
-    let post = plant(Kind::Post, &eve, "Gone", Status::Draft, moment(NOW)).await?;
+    let post = plant(Kind::Post, &eve, "Gone", Status::Publish, moment(NOW)).await?;
     post.taggable().attach(&[rust, go]).await?;
     let entry = post.id;
+    assert_eq!(post_counts(&[rust, go]).await?.values().sum::<u64>(), 2);
     db::table("content_entries")
         .filter(col("id").eq(entry))
         .delete()
@@ -192,14 +188,15 @@ async fn the_command_puts_right_what_queries_did(app: Application) -> laravel::R
     app.command("content:mend-tags").await.assert_exit_code(0);
     assert_eq!(slug_of(rust).await?, Some("rust".into()));
     assert_eq!(slug_of(go).await?, Some("go".into()), "an address stays");
-    assert_eq!(slug_of(zig).await?, None);
+    assert_eq!(slug_of(zig).await?, Some("zig".into()));
     assert_eq!(typed(&app, &eves, "One", "golang").await?, [go]);
     assert_eq!(typed(&app, &eves, "Two", "rust").await?, [rust]);
-    let left = db::table("taggables")
-        .filter(col("taggable_id").eq(entry))
-        .count()
-        .await?;
-    assert_eq!(left, 0);
+    let left = || db::table("taggables").filter(col("taggable_id").eq(entry)).count();
+    assert_eq!(left().await?, 2);
+    // They are of nobody's post, and are counted as none.
+    assert_eq!(post_counts(&[rust, go]).await?.values().sum::<u64>(), 0);
+    app.command("content:mend-tags --forget").await.assert_exit_code(0);
+    assert_eq!((left().await?, slug_of(zig).await?), (0, None));
     // And nothing is written where nothing changed.
     let rows = db::table("content_terms")
         .order_by(col("tag_id").asc())
@@ -373,23 +370,31 @@ async fn a_model_of_the_applications_own_is_heard_like_spaties(app: Application)
     labels.create(json!({ "en": "Red" }), Some("colour")).await?;
     let mut label = Label::find(rust).await?.expect("the label");
     label.update().r#type(Some("colour".to_owned())).await?;
-    assert_eq!(slug_of(rust).await?, None);
     assert!(find_term(TermKind::Tag, "rust").await?.is_none());
+    label.update().r#type(Some(TAG.to_owned())).await?;
+    assert_eq!(slug_of(rust).await?, Some("rust".into()));
+    assert_eq!(typed(&app, &eves, "Three", "Ferris").await?, [rust]);
 
     Ok(())
 }
 
-/// One that nobody told this package about: its tags are taken in by whoever opens the Tags screen next.
+/// One that nobody told this package about: its tags are taken in by whoever types their name.
 #[laravel::test(app = create)]
-async fn a_model_nobody_told_of_is_taken_in_by_the_screen(app: Application) -> laravel::Result<()> {
+async fn a_model_nobody_told_of_is_taken_in_by_its_name(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     let labels = Tags::<Tag>::for_model::<Label>("en")?;
     let rust = labels.create(json!({ "en": "Rust" }), Some(TAG)).await?.id;
     assert_eq!(slug_of(rust).await?, None);
-    page(&app, &eves, "/admin/tags").await;
-    assert_eq!(until_it_has_a_row(rust).await?, "rust");
     assert_eq!(typed(&app, &eves, "One", "rust").await?, [rust]);
+    assert_eq!(slug_of(rust).await?, Some("rust".into()));
+    // Where the slug says nothing of a name, it is found by the name all the same.
+    let kyiv = labels
+        .create(json!({ "en": "\u{41a}\u{438}\u{457}\u{432}" }), Some(TAG))
+        .await?
+        .id;
+    let found = typed(&app, &eves, "Two", "\u{43a}\u{438}\u{457}\u{432}").await?;
+    assert_eq!(found, [kyiv]);
 
     Ok(())
 }
@@ -460,16 +465,10 @@ async fn a_name_whose_tag_was_given_another_type_is_free(app: Application) -> la
         .await?;
     let now = typed(&app, &cys, "One", "Go").await?;
     assert_eq!(now.len(), 1);
-    // The row that was in the way may be taken away while this one is made.
-    let slug = slug_of(now[0]).await?;
-    assert!(matches!(slug.as_deref(), Some("go" | "go-2")), "{slug:?}");
+    assert_eq!(slug_of(now[0]).await?, Some("go-2".into()));
     assert_eq!(typed(&app, &cys, "Two", "go").await?, now);
-    // It is taken away by the save that met it.
-    for _ in 0..100 {
-        if slug_of(was).await?.is_none() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the row of the tag that is none any more is there still");
+    // What was kept of the other is there still, for the day it is a tag again.
+    assert_eq!(slug_of(was).await?, Some("go".into()));
+
+    Ok(())
 }

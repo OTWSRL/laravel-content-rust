@@ -8,7 +8,7 @@ use common::*;
 use laravel::db::{self, col};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts};
+use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts, published};
 use serde_json::{Value, json};
 use spatie_tags::{HasTags, Tag, Taggable, Tags};
 
@@ -190,6 +190,29 @@ async fn no_link_is_looked_for_more_than_once(app: Application) -> laravel::Resu
             assert_eq!(counts[0], counts[2]);
         }
         _ => {}
+    }
+
+    Ok(())
+}
+
+/// The posts of one tag, or of one category, are found by the tag. SQLite has no statistics until somebody has it make
+/// them, and then began with every link of every entry.
+#[laravel::test(app = create)]
+async fn the_posts_of_one_tag_are_found_by_the_tag(app: Application) -> laravel::Result<()> {
+    let _app = app;
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    let ran = heard();
+    published(Kind::Post).tagged("rust").limit(10).get().await?;
+    published(Kind::Post).in_category("news").limit(10).get().await?;
+    let ran = ran();
+    assert_eq!(ran.len(), 2, "{ran:#?}");
+    for sql in &ran {
+        let steps = steps(sql).await?;
+        let of_links: Vec<&String> = steps.iter().filter(|step| step.contains("taggables")).collect();
+        assert_eq!(of_links.len(), 1, "{sql}: {steps:#?}");
+        assert!(of_links[0].contains("(tag_id=?"), "{sql}: {steps:#?}");
     }
 
     Ok(())

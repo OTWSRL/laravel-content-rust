@@ -19,7 +19,7 @@ use laravel::db::{self, Builder, Driver, Json, col};
 use laravel::prelude::Request;
 use otwdesign_admin::{
     Action, AdminUser, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
-    fingerprint, seen, shown,
+    fingerprint, look_in_turn, seen, shown,
 };
 use serde_json::Value;
 use spatie_tags::{Tag, Taggable};
@@ -29,8 +29,8 @@ use crate::bulk::heir;
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
 use crate::filing::{self, Kept, Made, Renamed, same_name};
-use crate::form::{entry_id, written};
-use crate::mending::mend_later;
+use crate::form::entry_id;
+use crate::mending;
 use crate::slug;
 use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called};
 use crate::unfiled::{self, AT_ONCE};
@@ -125,6 +125,12 @@ impl Whole {
         self.kind.0.as_deref() == Some(kind.name()) && self.name_key.0.as_deref() == Some(&*filing::name_key(name))
     }
 
+    /// Whether it has an address: this package's row, as one of `kind`.
+    fn is_addressed(&self, kind: TermKind) -> bool {
+        self.slug.0.is_some() && self.kind.0.as_deref() == Some(kind.name())
+    }
+
+    /// The slug it has, or the one Spatie's package made for it, which its form offers where it has none.
     fn slug(&self, locale: &str) -> String {
         self.slug
             .0
@@ -346,7 +352,7 @@ impl Asked {
         };
 
         Ok(Self {
-            name: value(values, NAME).to_owned(),
+            name: filing::as_kept(value(values, NAME)),
             slug: value(values, SLUG).to_owned(),
             parent,
             description: value(values, DESCRIPTION).to_owned(),
@@ -355,7 +361,7 @@ impl Asked {
 
     /// Whether the name can be one of `kind`, by itself.
     fn named(&self, kind: TermKind) -> Result<(), Invalid> {
-        if !self.name.chars().any(written) {
+        if !filing::says_something(&self.name) {
             return Err(Invalid::field(
                 NAME,
                 "A name needs at least one letter, digit, punctuation mark or symbol.",
@@ -611,8 +617,8 @@ async fn save<U: AdminUser>(
     if renamed || asked.parent != parent {
         name_taken(kind, &asked.name, &tree, asked.parent, Some(id)).await??;
     }
-    // A slug that is sent as it is kept stays, whatever it is.
-    let slug = if is.slug.0.as_deref() == Some(&*asked.slug) && !asked.slug.is_empty() {
+    // A slug that is sent as it is kept stays, whatever it is, but where it was one of the other kind.
+    let slug = if is.is_addressed(kind) && is.slug.0.as_deref() == Some(&*asked.slug) && !asked.slug.is_empty() {
         asked.slug.clone()
     } else {
         slug_for(kind, asked, Some(id)).await??
@@ -646,13 +652,14 @@ async fn save<U: AdminUser>(
         // Something else made it: it has a row of this package's from now on.
         filing::keep(id, kind, &asked.name, kept).await?;
     } else if renamed
+        || !is.is_addressed(kind)
         // It is kept as another's: a query renamed the tag, or the site's language was changed.
         || is.name_key.0.as_deref() != Some(&*filing::name_key(&asked.name))
         || is.slug.0.as_deref() != Some(&*slug)
         || asked.parent != is.parent_id.0
         || is.description.0.as_deref() != Some(&*asked.description)
     {
-        filing::keep_again(id, &asked.name, kept).await?;
+        filing::keep_again(id, kind, &asked.name, kept).await?;
     }
     done.changed = Some(id);
 
@@ -890,7 +897,7 @@ fn notice(kind: TermKind, done: &Done) -> Notice {
 struct Every {
     tree: Tree,
     descriptions: BTreeMap<i64, String>,
-    /// Those that have no row of this package's: a category isn't put under one of them.
+    /// Those that have no address yet: a category isn't put under one of them.
     foreign: BTreeSet<i64>,
 }
 
@@ -900,15 +907,9 @@ struct Every {
 async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
     let (locale, kind) = (term::locale(), TermKind::Category);
     let rows: Vec<Whole> = columns_of(kind, whole(kind)).get().await?;
-    if rows
-        .first()
-        .and_then(|row| row.unfiled_at.0)
-        .is_some_and(unfiled::is_left)
-    {
-        unfiled::file_later().await;
-    }
+    unfiled::go_on(rows.first().map(|row| row.unfiled_at.0)).await?;
     if rows.iter().any(|row| !row.is_kept(kind, &row.name(&locale))) {
-        mend_later().await;
+        mending::are_without().await?;
     }
     let mut descriptions = BTreeMap::new();
     let mut foreign = BTreeSet::new();
@@ -923,7 +924,7 @@ async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
                     depth: 0,
                     default: row.default_of.0.is_some(),
                 };
-                if row.slug.0.is_none() {
+                if !row.is_addressed(kind) {
                     foreign.insert(row.id);
                 }
                 descriptions.insert(row.id, row.description.0.unwrap_or_default());
@@ -977,12 +978,21 @@ async fn categories_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u6
             description: every.descriptions.get(&category.id).cloned().unwrap_or_default(),
             name: format!("{}{}", UNDER.repeat(category.depth), category.name),
             id: category.id,
-            slug: category.slug,
+            slug: shown_slug(category.slug, !every.foreign.contains(&category.id)),
             default: category.default,
         })
         .collect();
 
     Ok((rows, total))
+}
+
+/// What the list says of a slug. One that has no address yet, since something else made it, says how it is given one.
+fn shown_slug(slug: String, is_addressed: bool) -> String {
+    if is_addressed {
+        slug
+    } else {
+        "None yet: open it and save".to_owned()
+    }
 }
 
 /// One row of either screen.
@@ -998,8 +1008,7 @@ struct Shown {
 /// The rows of the Tags screen, one page of them, by name, and how many there are.
 ///
 /// With them is counted how many have a row of this package's that says they are tags. Where some haven't, or one of the
-/// page is kept under another name, something changed them that this package didn't hear of, and all are looked
-/// through.
+/// page is kept under another name, something changed them that this package didn't hear of, and the log is told.
 async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
     #[derive(db::FromRow)]
     struct Total {
@@ -1041,7 +1050,7 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
         .get()
         .await?;
     if there != kept || rows.iter().any(|row| !row.is_kept(TermKind::Tag, &row.name(&locale))) {
-        mend_later().await;
+        mending::are_without().await?;
     }
 
     Ok((
@@ -1049,7 +1058,7 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
             .map(|row| Shown {
                 id: row.id,
                 name: row.name(&locale),
-                slug: row.slug(&locale),
+                slug: shown_slug(row.slug(&locale), row.is_addressed(TermKind::Tag)),
                 description: row.description.0.unwrap_or_default(),
                 default: false,
             })
@@ -1115,10 +1124,10 @@ impl<U: AdminUser> Resource for Terms<U> {
         true
     }
 
-    async fn fields(&self, _: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
+    async fn fields(&self, request: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
         let parents = match (self.kind, id) {
             (TermKind::Category, None) => {
-                let every = every_category().await?;
+                let every = look_in_turn(request, every_category()).await?;
                 parents_for(&every.tree, None, &every.foreign)
             }
             (kind, id) => parents_for(&*tree_for(kind).await?, id.and_then(entry_id), &BTreeSet::new()),
@@ -1127,11 +1136,15 @@ impl<U: AdminUser> Resource for Terms<U> {
         Ok(form_fields(self.kind, parents))
     }
 
-    async fn list(&self, _: &Request, query: &ListQuery) -> laravel::Result<Listing> {
-        let (shown, total) = match self.kind {
-            TermKind::Category => categories_listed(query).await?,
-            TermKind::Tag => tags_listed(query).await?,
-        };
+    async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
+        // Spatie's table has an index on neither the type nor the names: each reads every tag there is.
+        let (shown, total) = look_in_turn(request, async {
+            match self.kind {
+                TermKind::Category => categories_listed(query).await,
+                TermKind::Tag => tags_listed(query).await,
+            }
+        })
+        .await?;
         let ids: Vec<i64> = shown.iter().map(|row| row.id).collect();
         let counted = counted(&ids).await?;
         let rows = shown
@@ -1169,7 +1182,8 @@ impl<U: AdminUser> Resource for Terms<U> {
         };
         // What `find` read, and no statement more.
         let whole = loaded(self.kind, id).await?;
-        let default = whole.first().is_some_and(|whole| whole.default_of.0.is_some());
+        let is_default = |whole: &Whole| self.kind == TermKind::Category && whole.default_of.0.is_some();
+        let default = whole.first().is_some_and(is_default);
 
         Ok(if default { vec![DELETE.to_owned()] } else { Vec::new() })
     }

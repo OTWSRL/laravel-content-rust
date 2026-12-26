@@ -7,7 +7,7 @@
 
 use laravel::db::{self, Builder, col};
 use laravel::prelude::{Json, Request};
-use otwdesign_admin::{authorize, searched};
+use otwdesign_admin::{authorize, look_in_turn, searched};
 use serde_json::Value;
 
 use crate::entry::{Kind, Loose, TABLE, of_kind, public_at};
@@ -38,8 +38,8 @@ pub(crate) async fn names(request: Request) -> laravel::Result<Json<Vec<(String,
     authorize(&request, Kind::Post.capabilities().edit).await?;
     let named: Vec<Named> = match searched(&request, TAG_NAMES) {
         Some(typed) if typed.chars().count() < LEAST => Vec::new(),
-        Some(typed) => holding(&typed).get().await?,
-        None => most_used().get().await?,
+        Some(typed) => look_in_turn(&request, holding(&typed).get()).await?,
+        None => look_in_turn(&request, most_used().get()).await?,
     };
     let locale = term::locale();
 

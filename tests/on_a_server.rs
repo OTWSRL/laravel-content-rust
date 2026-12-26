@@ -1,0 +1,526 @@
+//! What only a server shows, with sessions and a database of a test's own: what the application does in a transaction keeps
+//! nobody from their work, what somebody else holds keeps the application no longer than one wait, and neither the
+//! filing nor the command goes on and on where the database takes nothing.
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::log::{keep_the_log, logged};
+use common::proxy::{Does, holds, in_front_of};
+use common::server::with_a_database;
+use common::*;
+use laravel::db::{self, AssertSqlSafe, col, values};
+use laravel::foundation::Application;
+use laravel::testing::prelude::*;
+use otwdesign_content::{Kind, Status};
+use serde_json::json;
+use spatie_tags::{HasTags, Tags};
+
+const TAG: &str = "content_tag";
+const NOW: &str = "2026-12-22T10:00:00Z";
+
+/// Something of the application's deletes the newest posts, those with tags and those without, in a transaction that then
+/// goes on: posts are added and saved beside it, and it does what it set out to do.
+///
+/// MySQL and MariaDB lock what is behind the last row where they look for the links of an entry, and that is where every new
+/// post's links go.
+#[laravel::test]
+async fn a_post_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
+    with_a_database("content_long_transaction", str::to_owned, deletes_and_goes_on).await
+}
+
+async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    account_as("Cy", "contributor").await?;
+    let (cys, eves) = (enter(app, "Cy").await, enter(app, "Eve").await);
+    add(app, &eves, "tags", &[("name", "Rust")]).await.assert_redirect();
+    let rust = term(TAG, "Rust").await?;
+    let mut posts = Vec::new();
+    for title in ["Stays", "With a tag", "With none"] {
+        let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
+        if title != "With none" {
+            post.taggable().attach(&[rust]).await?;
+        }
+        posts.push(post);
+    }
+    let (with_none, with_one, stays) = (posts.pop().unwrap(), posts.pop().unwrap(), posts.pop().unwrap().id);
+    let gone = [with_one.id, with_none.id];
+    let begun = Instant::now();
+    let holds = laravel::task::spawn(async move {
+        db::transaction(async move |_| {
+            with_one.delete().await?;
+            with_none.delete().await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let new = add(
+        app,
+        &cys,
+        "posts",
+        &[("title", "New"), ("status", "draft"), ("tags", "Rust, Go")],
+    )
+    .await;
+    new.assert_redirect_to("/admin/posts");
+    save(
+        app,
+        &eves,
+        "posts",
+        stays,
+        &[("title", "Saved"), ("status", "draft"), ("tags", "Go")],
+    )
+    .await
+    .assert_redirect();
+    assert_eq!(names_on(titled("New").await?.id).await?, ["Go", "Rust"]);
+    assert_eq!(names_on(titled("Saved").await?.id).await?, ["Go"]);
+    assert!(
+        begun.elapsed() < Duration::from_secs(4),
+        "they waited: {:?}",
+        begun.elapsed()
+    );
+    holds.await??;
+    let left = db::table("taggables").filter(col("taggable_id").is_in(gone));
+    assert_eq!(left.count().await?, 0);
+
+    Ok(())
+}
+
+/// Something holds this package's table for long, as the making of an index does, while the application makes tags: it
+/// waits once for all of them, and not at all for the next.
+#[laravel::test]
+async fn a_table_that_is_held_is_waited_for_once() -> laravel::Result<()> {
+    with_a_database("content_held_table", str::to_owned, makes_tags_beside_it).await
+}
+
+async fn makes_tags_beside_it(app: &Application) -> laravel::Result<()> {
+    let holds = laravel::task::spawn(async {
+        db::transaction(async |tx| {
+            let hold = if driver() == "postgres" {
+                "lock table content_terms in access exclusive mode"
+            } else {
+                "select tag_id from content_terms for update"
+            };
+            tx.query(hold).unprepared().await?;
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            Ok(())
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let made = async |names: [&'static str; 3]| -> laravel::Result<Duration> {
+        let begun = Instant::now();
+        db::transaction(async |_| {
+            let spatie = Tags::new("en")?;
+            for name in names {
+                spatie.create(json!({ "en": name }), Some(TAG)).await?;
+            }
+            Ok(())
+        })
+        .await?;
+
+        Ok(begun.elapsed())
+    };
+    let first = made(["Alpha", "Beta", "Gamma"]).await?;
+    assert!(first > Duration::from_secs(4), "nothing was held: {first:?}");
+    assert!(first < Duration::from_secs(8), "each was waited for: {first:?}");
+    let next = made(["Delta", "Epsilon", "Zeta"]).await?;
+    assert!(next < Duration::from_secs(1), "the next are waited for again: {next:?}");
+    holds.await??;
+    app.command("content:mend-tags").await.assert_exit_code(0);
+    for name in ["Alpha", "Gamma", "Zeta"] {
+        let id = term(TAG, name).await?;
+        let rows = db::table("content_terms").filter(col("tag_id").eq(id));
+        assert_eq!(rows.count().await?, 1, "{name}");
+    }
+
+    Ok(())
+}
+
+/// Whoever deletes a category holds the note that posts are left while it does. The filing waits for that no longer than its
+/// signs may take, and says so: otherwise it would be nobody's work for as long as something holds it.
+#[laravel::test]
+async fn a_note_that_is_held_is_not_waited_for_for_long() -> laravel::Result<()> {
+    keep_the_log();
+    with_a_database("content_held_note", str::to_owned, async |app| {
+        let eve = account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        plant(Kind::Post, &eve, "One", Status::Draft, moment(NOW)).await?;
+        let at = laravel::now().timestamp().as_microsecond() - 61_000_000;
+        db::table("content_state").update(values! { unfiled_at: at }).await?;
+        let holds = laravel::task::spawn(async {
+            db::transaction(async |_| {
+                db::table("content_state").lock_for_update().pluck::<i64>("id").await?;
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok(())
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let begun = Instant::now();
+        visit(app, &eves, "/admin/posts").await.assert_ok();
+        line_of("the change was not through in the time it has, 10 s").await;
+        assert!(begun.elapsed() < Duration::from_secs(13), "{:?}", begun.elapsed());
+        holds.await??;
+        has_them_filed(app, &eves).await?;
+
+        until_all_are_filed().await
+    })
+    .await
+}
+
+/// Eight searches at once through all the tags there are, by four people, which the database takes long over: here it doesn't
+/// answer one of them. Three are at it, and everybody else still gets in and is shown what needs none of it.
+#[laravel::test]
+async fn searches_that_take_long_keep_nobody_out() -> laravel::Result<()> {
+    with_a_database("content_searches", str::to_owned, searches_beside_a_guest).await
+}
+
+async fn searches_beside_a_guest(app: &Application) -> laravel::Result<()> {
+    account_as("Ada", "administrator").await?;
+    let mut people = Vec::new();
+    for number in 0..4 {
+        let name = format!("Editor{number}");
+        account_as(&name, "editor").await?;
+        people.push(enter(app, &name).await);
+    }
+    let (let_go, waits) = tokio::sync::oneshot::channel::<()>();
+    let holds = laravel::task::spawn(async {
+        db::transaction(async |tx| {
+            let (hold, end) = if driver() == "postgres" {
+                ("lock table tags in access exclusive mode", "select 1")
+            } else {
+                ("lock tables tags write", "unlock tables")
+            };
+            tx.query(hold).unprepared().await?;
+            let _ = waits.await;
+            tx.query(end).unprepared().await.map(drop)
+        })
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let searches = async |person: usize| {
+        let search = |path| visit(app, &people[person], path);
+
+        <[_; 2]>::from(tokio::join!(
+            search("/admin/tags?s=ru"),
+            search("/admin/tags/names?lookup=tags&s=ru")
+        ))
+    };
+    let beside = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let at_it = at_the_tags().await?;
+        let begun = Instant::now();
+        let adas = enter(app, "Ada").await;
+        visit(app, &adas, "/admin/pages").await.assert_ok();
+        let entered = begun.elapsed();
+        let _ = let_go.send(());
+        assert_eq!(at_it, 3);
+        assert!(entered < Duration::from_secs(3), "it took {entered:?} to get in");
+
+        laravel::Result::<()>::Ok(())
+    };
+    let (first, second, third, fourth, beside) =
+        tokio::join!(searches(0), searches(1), searches(2), searches(3), beside);
+    beside?;
+    holds.await??;
+    for answer in [first, second, third, fourth].into_iter().flatten() {
+        answer.assert_ok();
+    }
+
+    Ok(())
+}
+
+/// How many sessions wait for the table of the tags.
+async fn at_the_tags() -> laravel::Result<u64> {
+    if driver() == "postgres" {
+        let waits = col("wait_event_type").eq("Lock") & col("query").like("%tags%");
+
+        return db::table("pg_stat_activity").filter(waits).count().await;
+    }
+
+    db::table("information_schema.processlist")
+        .filter(col("state").like("Waiting for table%"))
+        .count()
+        .await
+}
+
+/// An import deletes the tags without looking after foreign keys and begins the numbers anew. The next one has the number of
+/// one that is gone, and nothing else of it, whoever makes it.
+#[laravel::test]
+async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Result<()> {
+    with_a_database("content_numbers", str::to_owned, async |app| {
+        account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        for theirs in [true, false] {
+            let rust = [("name", "Rust"), ("description", "About Rust")];
+            add(app, &eves, "tags", &rust).await.assert_redirect();
+            let rust = term(TAG, "Rust").await?;
+            let (off, on, anew) = if driver() == "postgres" {
+                (
+                    "set local session_replication_role = replica",
+                    "set local session_replication_role = origin",
+                    format!("select setval('tags_id_seq', {rust}, false)"),
+                )
+            } else {
+                (
+                    "set foreign_key_checks = 0",
+                    "set foreign_key_checks = 1",
+                    format!("alter table tags auto_increment = {rust}"),
+                )
+            };
+            db::transaction(async |tx| {
+                tx.query(off).unprepared().await?;
+                db::table("tags").filter(col("id").eq(rust)).delete().await?;
+                tx.query(on).unprepared().await.map(drop)
+            })
+            .await?;
+            run(anew).await?;
+            let made = if theirs {
+                Tags::new("en")?.create(json!({ "en": "Pottery" }), Some(TAG)).await?.id
+            } else {
+                add(app, &eves, "tags", &[("name", "Paint")]).await.assert_redirect();
+                term(TAG, "Paint").await?
+            };
+            assert_eq!(made, rust, "it has the number of the one that is gone");
+            let row = db::table("content_terms").filter(col("tag_id").eq(made));
+            let slug = if theirs { "pottery" } else { "paint" };
+            assert_eq!(row.clone().value::<String>("slug").await?.as_deref(), Some(slug));
+            assert_eq!(row.value::<String>("description").await?.as_deref(), Some(""));
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+/// Counts the transactions that are begun, and ends each connection that begins one while it `is_away`.
+#[derive(Debug, Clone, Default)]
+struct Begun {
+    how_many: Arc<AtomicUsize>,
+    is_away: Arc<AtomicBool>,
+}
+
+impl Begun {
+    fn becomes(&self, sent: &[u8]) -> Does {
+        if !holds(sent, &["BEGIN", "START TRANSACTION"]) {
+            return Does::Passes;
+        }
+        self.how_many.fetch_add(1, Ordering::SeqCst);
+
+        if self.is_away.load(Ordering::SeqCst) {
+            Does::Cuts
+        } else {
+            Does::Passes
+        }
+    }
+
+    /// How many there were since it was last asked.
+    fn since(&self) -> usize {
+        self.how_many.swap(0, Ordering::SeqCst)
+    }
+}
+
+/// How many posts have no category.
+async fn unfiled() -> laravel::Result<u64> {
+    let filed = db::table("taggables").select(["taggable_id"]);
+
+    db::table("content_entries")
+        .filter(col("id").is_not_in(filed))
+        .count()
+        .await
+}
+
+/// Whether it is noted that some are left.
+async fn is_noted() -> laravel::Result<bool> {
+    let at = db::table("content_state").value::<Option<i64>>("unfiled_at").await?;
+
+    Ok(at.flatten().is_some())
+}
+
+async fn until_all_are_filed() -> laravel::Result<()> {
+    let begun = Instant::now();
+    while unfiled().await? > 0 || is_noted().await? {
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "{} are left",
+            unfiled().await?
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    Ok(())
+}
+
+/// Has it look as if nobody worked on them for a minute, and opens the posts: they are gone on with.
+async fn has_them_filed(app: &Application, session: &laravel::testing::TestResponse) -> laravel::Result<()> {
+    let at = laravel::now().timestamp().as_microsecond() - 61_000_000;
+    db::table("content_state").update(values! { unfiled_at: at }).await?;
+    visit(app, session, "/admin/posts").await.assert_ok();
+
+    Ok(())
+}
+
+/// The first line of the log with `words` in it, waited for and taken from it. The tests of this file share the log.
+async fn line_of(words: &str) -> String {
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(40) {
+        {
+            let mut lines = LINES.lock().unwrap();
+            lines.extend(logged());
+            if let Some(at) = lines.iter().position(|line| line.contains(words)) {
+                return lines.remove(at);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nothing says {words:?}");
+}
+
+/// Has the database refuse every row of `table` as it does one it has no room for, until [`takes_again`].
+async fn has_no_room(table: &str) -> laravel::Result<()> {
+    if driver() == "postgres" {
+        run(
+            "create function is_full() returns trigger language plpgsql as $$ begin raise exception \
+             'could not extend file: No space left on device' using errcode = '53100'; end $$"
+                .to_owned(),
+        )
+        .await?;
+        return run(format!(
+            "create trigger is_full before insert on {table} for each row execute function is_full()"
+        ))
+        .await;
+    }
+
+    run(format!(
+        "create trigger is_full before insert on {table} for each row \
+         signal sqlstate 'HY000' set mysql_errno = 1114, message_text = 'The table is full'"
+    ))
+    .await
+}
+
+async fn takes_again(table: &str) -> laravel::Result<()> {
+    let of = if driver() == "postgres" {
+        format!(" on {table}; drop function is_full()")
+    } else {
+        String::new()
+    };
+
+    run(format!("drop trigger is_full{of}")).await
+}
+
+async fn run(sql: String) -> laravel::Result<()> {
+    db::default_connection()?
+        .query(AssertSqlSafe(sql))
+        .unprepared()
+        .await
+        .map(drop)
+}
+
+const LEFT_FOR_NOW: &str = "posts of a deleted category are left without one";
+
+/// A database that takes nothing for a while, or is gone, is no reason of a post's own: the filing stops after a few, and all
+/// that is left is gone on with later. So it is with the tags and the command.
+#[laravel::test]
+async fn what_the_database_refuses_everybody_is_tried_a_few_times_and_gone_on_with() -> laravel::Result<()> {
+    let begun = Begun::default();
+    let asked = begun.clone();
+    keep_the_log();
+
+    with_a_database(
+        "content_takes_nothing",
+        |server| in_front_of(server, move |sent| asked.becomes(sent)),
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let eves = enter(app, "Eve").await;
+            for number in 0..130 {
+                let title = format!("Post {number}");
+                plant(Kind::Post, &eve, &title, Status::Draft, moment(NOW)).await?;
+            }
+            posts_are_left_for_later(app, &eves, &begun).await?;
+
+            tags_are_left_for_later(app, &begun).await
+        },
+    )
+    .await
+}
+
+async fn posts_are_left_for_later(
+    app: &Application,
+    eves: &laravel::testing::TestResponse,
+    begun: &Begun,
+) -> laravel::Result<()> {
+    has_no_room("taggables").await?;
+    begun.since();
+    has_them_filed(app, eves).await?;
+    line_of(LEFT_FOR_NOW).await;
+    // One sign that it is at it. Fifty together, and five of them; the same once more; and with the next it is a
+    // hundred that were held.
+    assert_eq!(begun.since(), 1 + (1 + 5) + (1 + 5) + (1 + 1));
+    assert!(is_noted().await?, "nobody knows that some are left");
+    assert_eq!(unfiled().await?, 130);
+
+    // The same where the default category itself can't be made. It says how it stands, and what is left stays noted.
+    takes_again("taggables").await?;
+    let gone = db::table("content_entries")
+        .order_by(col("id").asc())
+        .limit(120)
+        .pluck::<i64>("id");
+    db::table("content_entries")
+        .filter(col("id").is_in(gone.await?))
+        .delete()
+        .await?;
+    has_no_room("taggables").await?;
+    has_them_filed(app, eves).await?;
+    line_of("couldn't be put under the default one for now").await;
+    // Once it is through with them.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((is_noted().await?, unfiled().await?), (true, 10));
+
+    // Gone altogether: one try, which the framework makes twice.
+    takes_again("taggables").await?;
+    visit(app, eves, "/admin/tags").await.assert_ok();
+    begun.is_away.store(true, Ordering::SeqCst);
+    begun.since();
+    has_them_filed(app, eves).await?;
+    line_of(LEFT_FOR_NOW).await;
+    assert_eq!(begun.since(), 2);
+    begun.is_away.store(false, Ordering::SeqCst);
+    assert!(is_noted().await?);
+
+    has_them_filed(app, eves).await?;
+    until_all_are_filed().await
+}
+
+async fn tags_are_left_for_later(app: &Application, begun: &Begun) -> laravel::Result<()> {
+    let spatie = Tags::new("en")?;
+    for number in 0..9 {
+        let name = format!("Tag {number}");
+        spatie.create(json!({ "en": name }), Some(TAG)).await?;
+    }
+    db::table("content_terms").filter(col("kind").eq(TAG)).delete().await?;
+
+    has_no_room("content_terms").await?;
+    begun.since();
+    app.command("content:mend-tags").await.assert_exit_code(1);
+    assert_eq!(begun.since(), 5, "five in a row");
+    takes_again("content_terms").await?;
+
+    begun.is_away.store(true, Ordering::SeqCst);
+    let ended = app.command("content:mend-tags").await;
+    begun.is_away.store(false, Ordering::SeqCst);
+    ended.assert_exit_code(1);
+    assert_eq!(begun.since(), 2);
+
+    app.command("content:mend-tags").await.assert_exit_code(0);
+    let rows = db::table("content_terms").filter(col("kind").eq(TAG));
+    assert_eq!(rows.count().await?, 9);
+
+    Ok(())
+}
