@@ -24,6 +24,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::actor::{self, Again};
+use crate::bulk::holds_what_it_passes;
 use crate::entry::{Entry, Kind, Loose, TABLE, driver, of_kind};
 use crate::form::{entry_id, written};
 use crate::slug::{self, Slug};
@@ -1552,7 +1553,9 @@ pub(crate) async fn file(entry: i64, was: &Filed, asked: &Asked) -> laravel::Res
     let post = Taggable::<Tag>::for_model(CARRIER, entry);
     changed.taken = had.difference(&wanted).copied().collect();
     changed.put = wanted.difference(&had).copied().collect();
-    if !changed.taken.is_empty() {
+    if holds_what_it_passes() {
+        take_each_off(entry, changed.taken.iter().copied().collect()).await?;
+    } else if !changed.taken.is_empty() {
         post.detach(&changed.taken).await?;
     }
     if !changed.put.is_empty() {
@@ -1655,8 +1658,7 @@ pub(crate) async fn take_all_off(id: i64) -> laravel::Result<u64> {
 /// The same for what is no tag of anybody's any more: something that doesn't look after foreign keys deleted it.
 pub(crate) async fn take_the_gone_off(id: i64) -> laravel::Result<u64> {
     let carried: Vec<i64> = carried_by(&[id]).await?.into_values().flatten().collect();
-    let there = db::table(TAGS).filter(col("id").is_in(carried.clone())).shared_lock();
-    let there: BTreeSet<i64> = there.pluck::<i64>("id").await?.into_iter().collect();
+    let there = term::there(carried.iter().copied().collect()).await?;
 
     take_each_off(id, carried.into_iter().filter(|tag| !there.contains(tag)).collect()).await
 }

@@ -1175,6 +1175,120 @@ async fn a_deletion_of_old_versions_that_goes_on_stops_no_save() -> laravel::Res
     .await
 }
 
+thread_local! {
+    /// Whether what goes to the server on this connection has changed posts, or taken something off one, and hasn't
+    /// been kept yet.
+    static CHANGES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Changes that name many rows by their keys, each as it is about to be kept: it holds those rows and no others, and
+/// somebody else adds a post meanwhile. For some statements MySQL and MariaDB read the whole of a small table where they
+/// name many of its rows, whatever index they are told to use, and hold all of it, and its end too.
+#[laravel::test]
+async fn a_change_of_many_holds_those_and_no_others() -> laravel::Result<()> {
+    let (is_held, held) = mpsc::channel::<()>();
+    let (let_go, waits) = mpsc::channel::<()>();
+    let waits = Arc::new(Mutex::new(waits));
+    let begins = Arc::new(AtomicBool::new(false));
+    let has_begun = begins.clone();
+    let holds_it = move |sent: &[u8]| {
+        let writes = holds(sent, &["update ", "delete "]) && holds(sent, &["content_entries", "taggables"]);
+        if writes && has_begun.swap(false, Ordering::SeqCst) {
+            CHANGES.set(true);
+        } else if holds(sent, &["COMMIT", "commit"]) && CHANGES.take() {
+            let _ = is_held.send(());
+            let _ = waits.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        }
+        Does::Passes
+    };
+
+    with_a_database(
+        "content_many",
+        |server| in_front_of(server, holds_it),
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            account_as("Cy", "contributor").await?;
+            let (eves, cys) = (enter(app, "Eve").await, enter(app, "Cy").await);
+            let (mut posts, mut tags) = (Vec::new(), Vec::new());
+            for number in 0..60 {
+                let post = plant(Kind::Post, &eve, &format!("Post {number}"), Status::Draft, moment(NOW)).await?;
+                let tag = json!({ "en": format!("Tag {number}") });
+                tags.push(Tags::new("en")?.create(tag, Some(TAG)).await?.id);
+                post.taggable().attach(&tags[number..]).await?;
+                posts.push(post);
+            }
+            let gone = json!({ "en": "Gone" });
+            let gone = Tags::new("en")?.create(gone, Some(TAG)).await?.id;
+            posts[50].taggable().attach(&tags[..50]).await?;
+            posts[50].taggable().attach(&[gone]).await?;
+            app.command("content:file-posts").await;
+            delete_past_the_keys("tags", &[gone]).await?;
+            let many: Vec<i64> = posts[5..45].iter().map(|post| post.id).collect();
+
+            for (act, table, key, named) in [
+                ("trash", "content_entries", "id", 40),
+                ("restore", "content_entries", "id", 40),
+                ("delete", "content_entries", "id", 40),
+                // Its tags that are there, and its category.
+                ("forget", "tags", "id", 52),
+                ("take off", "taggables", "tag_id", 49),
+                ("give", "tags", "id", 40),
+            ] {
+                let is_free = async || {
+                    let rows = db::table(table).skip_locked();
+                    db::transaction(async move |_| rows.pluck::<i64>(key).await).await
+                };
+                if act == "delete" {
+                    let restored = db::table(table).filter(col("id").is_in(many.clone()));
+                    restored.update(values! { status: "trash" }).await?;
+                }
+                let before = is_free().await?.len();
+                begins.store(true, Ordering::SeqCst);
+                let acts = async {
+                    if act == "forget" {
+                        app.command("content:mend-tags --forget").await.assert_exit_code(0);
+                    } else if act == "take off" {
+                        let left = [("title", "Post 50"), ("status", "draft"), ("tags", "Tag 0, Tag 50")];
+                        save(app, &eves, "posts", posts[50].id, &left).await.assert_redirect();
+                    } else if act == "give" {
+                        let given: Vec<String> = (0..40).chain([51]).map(|number| format!("Tag {number}")).collect();
+                        let given = given.join(", ");
+                        let given = [("title", "Given"), ("status", "draft"), ("tags", given.as_str())];
+                        save(app, &eves, "posts", posts[51].id, &given).await.assert_redirect();
+                    } else {
+                        bulk(app, &eves, "posts", act, &many).await.assert_redirect();
+                    }
+                };
+                let meanwhile = async {
+                    let begun = Instant::now();
+                    while held.try_recv().is_err() {
+                        assert!(begun.elapsed() < Duration::from_secs(5), "{act}: nothing is changed");
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    let holds = before - is_free().await?.len();
+                    let begun = Instant::now();
+                    let new = [("title", "Cy's"), ("status", "draft")];
+                    add(app, &cys, "posts", &new).await.assert_redirect_to("/admin/posts");
+                    let waited = begun.elapsed();
+                    let _ = let_go.send(());
+
+                    Ok::<_, laravel::Error>((holds, waited))
+                };
+                let ((), seen) = tokio::join!(acts, meanwhile);
+                let (holds, waited) = seen?;
+                assert_eq!(holds, named, "{act}: the rows of {table} it holds, of {before}");
+                assert!(
+                    waited < Duration::from_secs(3),
+                    "{act}: a new post waited for it: {waited:?}"
+                );
+            }
+
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
 /// kept. The work that deletes them has one connection and goes through every entry's: it gives up what is held, is
 /// there for the next save of another entry, and has what was held deleted after the next save of that one.

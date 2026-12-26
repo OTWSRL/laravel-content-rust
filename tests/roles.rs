@@ -1024,13 +1024,15 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     assert_eq!(stored(child.id).await?.unwrap().parent_id, None);
     // MySQL and MariaDB hold every row a statement passes on its way, and choose the way
     // themselves. There the read that holds rows, and every write of rows named by their keys,
-    // is told to go by the key: it then passes the rows it names and no others.
+    // is told to go by the key: it then passes the rows it names and no others. A deletion doesn't take
+    // that from a list, and gets the keys as a table
+    // (`on_a_server::a_change_of_many_holds_those_and_no_others` asks the server what each holds).
     if ["mysql", "mariadb"].contains(&driver().as_str()) {
         let by_many_keys: Vec<&String> = all
             .iter()
             .filter(|sql| holds(sql) || !sql.starts_with("select"))
             // By their own keys: the children's statement names the page they are under.
-            .filter(|sql| asked(sql).replace("parent_id in (", "").contains("id in ("))
+            .filter(|sql| sql.contains("straight_join") || asked(sql).replace("parent_id in (", "").contains("id in ("))
             .collect();
         // The four bulk actions' holds (a save's names one key, and is found by it alone), two
         // moves to the Trash (posts, a page), a restore, and a page deleted.
@@ -1045,6 +1047,12 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
                 sql.contains("force index (primary)"),
                 "{}",
                 sql.chars().take(120).collect::<String>()
+            );
+            assert_eq!(
+                sql.starts_with("delete"),
+                sql.contains("straight_join"),
+                "{}",
+                asked(sql)
             );
         }
     }

@@ -1256,6 +1256,35 @@ def bulk_actions_over_the_same_entries_at_once(number):
     return slowest
 
 
+def deletions_of_other_entries_at_once(number):
+    """Eight people each delete twenty-five posts of the same two hundred for good, none of them another's, at the
+    same moment. Nobody names a row that somebody else does, so nobody waits for anybody: every post is gone, and the
+    server ends no transaction to break a deadlock.
+
+    With the rows named in a list and the server told which index to use, MySQL read the whole table for each of them,
+    and each held what the next was waiting for. Returns the slowest answer, in seconds."""
+    scenario = "deletions of other entries at once"
+    people = [login("editor@example.test") for _ in range(PILE_PEOPLE)]
+    entries = planted(f"{RUN} gone {number}", PILE_ENTRIES, PEOPLE["editor@example.test"])
+    sql(f"update {TABLE} set status = 'trash', trashed_status = 'draft' where title like '{RUN} gone {number} %'")
+    before = deadlocks()
+    answers = []
+
+    def one_person(which):
+        started = time.monotonic()
+        status, _ = call(people[which], "POST", "/admin/posts/bulk",
+                         {"action": "delete", "ids[]": [str(entry) for entry in entries[which::PILE_PEOPLE]]})
+        answers.append((status, time.monotonic() - started))
+
+    at_once(PILE_PEOPLE, one_person)
+    ended = deadlocks() - before
+    expect(scenario, "the answers", [status for status, _ in answers], [302] * PILE_PEOPLE)
+    expect(scenario, "posts that are still there",
+           one(f"select count(*) from {TABLE} where title like '{RUN} gone {number} %'"), "0")
+    expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    return max(took for _, took in answers)
+
+
 # A page with two hundred child pages, and six people at it and at them in the same moment.
 KIN, KIN_PEOPLE, KIN_TICKED = 200, 6, 60
 
@@ -2144,6 +2173,7 @@ def a_client_that_hangs_up_inside_the_commit(number):
 
 
 SCENARIOS = [
+    deletions_of_other_entries_at_once,
     bulk_actions_over_the_same_entries_at_once,
     a_page_deleted_while_its_child_pages_are_changed,
     nobody_holds_a_row_by_ticking_it,

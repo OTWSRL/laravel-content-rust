@@ -717,6 +717,11 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 /// MariaDB can, as PostgreSQL and SQLite do.
 fn changes() -> [(&'static str, usize); 21] {
     let read_back = usize::from(driver() == "mysql");
+    let taken_off = if matches!(driver().as_str(), "mysql" | "mariadb") {
+        2
+    } else {
+        1
+    };
 
     [
         // A draft has no address yet, and asks nothing about slugs. Five are the post's own. The
@@ -738,8 +743,8 @@ fn changes() -> [(&'static str, usize); 21] {
         // whether nobody told this package of one, the highest number, Spatie's row, this package's row. It is
         // counted and written: two.
         ("save a post with a tag that is new", 19 + read_back),
-        // A category and a tag less, held: one. Taken off: one.
-        ("save a post with less than it had", 13),
+        // A category and a tag less, held: one. Taken off: one, and one for each on MySQL and MariaDB.
+        ("save a post with less than it had", 12 + taken_off),
         // The author's name again, for what the form showed.
         ("save a post from a form that says what it showed", 13),
         // The slugs that are taken among what is published.

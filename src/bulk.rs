@@ -118,7 +118,8 @@ pub(crate) fn holds_what_it_passes() -> bool {
 ///
 /// There every such statement is told to go by the key: the read here, and each write in the
 /// functions below. The rows named are then the rows held, in the order of their keys, and a
-/// write passes no row but the ones its transaction holds.
+/// write passes no row but the ones its transaction holds. MySQL keeps to it as long as the statement reads more of a
+/// row than its key, which the kind sees to; and not for a delete ([`delete_held`]).
 /// PostgreSQL holds the rows a read returns, in the order it returns them, and a write holds the
 /// rows it writes: it needs no telling.
 fn by_key() -> Builder {
@@ -239,15 +240,22 @@ async fn give_children(
 }
 
 /// Deletes the held entries `ids`.
+///
+/// Told to go by the key, MySQL reads the whole of a small table all the same for a delete that names many of its rows,
+/// and holds all of it and its end: two people who deleted different posts ended each other, and no post was added
+/// meanwhile. So these two get the keys as a table, and look for an entry for each of them. The read and the updates
+/// above take the telling (`a_change_of_many_holds_those_and_no_others`).
 async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
     if holds_what_it_passes() {
-        // The one form of a delete in which these two take the telling.
-        db::query!(
-            "delete entries from content_entries entries force index (primary) \
-             where entries.id in ({...ids})"
-        )
-        .delete()
-        .await?;
+        let keys = vec!["select cast(? as unsigned) as id"; ids.len()].join(" union all ");
+        let deletion = db::default_connection()?.query(AssertSqlSafe(format!(
+            "delete entries from ({keys}) held \
+             straight_join content_entries entries force index (primary) on entries.id = held.id"
+        )));
+        ids.into_iter()
+            .fold(deletion, |deletion, id| deletion.bind(id))
+            .delete()
+            .await?;
     } else {
         Entry::query().filter(Entry::id.is_in(ids)).delete().await?;
     }

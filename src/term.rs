@@ -545,7 +545,8 @@ pub(crate) async fn filed_once(id: i64) -> laravel::Result<Arc<Filed>> {
 /// has one of a later.
 ///
 /// MySQL and MariaDB hold every row a statement passes, so they are told to go by the key, as for
-/// entries (`bulk::by_key`).
+/// entries (`bulk::by_key`). It reads the type also where nobody asks for it: MySQL reads the whole of a small table
+/// for a statement that wants nothing but the keys, whatever it is told.
 pub(crate) fn rows_by_key(ids: BTreeSet<i64>) -> Builder {
     let table = if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
         db::table(db::raw!("tags force index (primary)"))
@@ -564,6 +565,13 @@ pub(crate) fn rows_by_key(ids: BTreeSet<i64>) -> Builder {
 struct Held {
     id: i64,
     r#type: Loose<Option<String>>,
+}
+
+/// Those of the tags `ids` that are there, the application's own as well, held with others.
+pub(crate) async fn there(ids: BTreeSet<i64>) -> laravel::Result<BTreeSet<i64>> {
+    let rows: Vec<Held> = rows_by_key(ids).shared_lock().get().await?;
+
+    Ok(rows.into_iter().map(|row| row.id).collect())
 }
 
 /// Runs `rows`, a statement of [`rows_by_key`], and gives the kind each row it held has. What isn't

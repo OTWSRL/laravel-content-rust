@@ -1205,7 +1205,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding a post under no category | 9 (10 on MySQL): it is given the default one |
 | Saving a post whose categories and tags are left alone, with other words | 12; 13 when it is published under a slug it didn't have; and one more when the form says what it showed. Nothing is written to Spatie's tables |
 | The same with the words it had (of status, date, address, image) | one less than that, as before there was a history |
-| Putting it under another category, giving it a new tag, or taking some off, with the words it had | 14, 19, 13 |
+| Putting it under another category, giving it a new tag, or taking some off, with the words it had | 14, 19, 13; and on MySQL and MariaDB one more for each after the first that is taken off |
 | What is typed, kept beside a post | 10; 8 beside a page |
 | What is typed, made a draft | as adding a post under no category |
 | Restoring a version | 14: it reads the entry, the version and the person once, and saves |
@@ -1229,7 +1229,9 @@ Apart from what the table says of deleting, the numbers don't grow with the numb
 categories or tags, and `tests/queries.rs` holds each to its number. What filing a post costs grows with how many
 tags it is given in that save: one statement for each it is given, three more for each it is the first to have, and one
 more when there is such a one, which looks for a tag that has that name and that nobody told this package of,
-since Spatie's package writes them one by one. Fifty is the most.
+since Spatie's package writes them one by one. Fifty is the most. On MySQL and MariaDB each tag a save takes off is a
+statement of its own as well: given many in one, they read the whole of a small table and hold it, and nobody could file
+a post until that save was through.
 
 On PostgreSQL each change in the table runs two statements more than its number, and on MySQL and MariaDB four: the
 server is told how long the change has, by which it is ended there when it takes more than eight seconds ("A change has eight
@@ -1439,7 +1441,11 @@ holds nothing.
   two points down.) PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
   every row a statement passes on its way, a write's as well as a read's, and choose that way themselves: there the
   read that holds rows and every write of rows named by their keys is told to go by the key, and then passes the
-  rows it names and no others. Without either, bulk actions over the same posts ended each other: with eight
+  rows it names and no others. MySQL doesn't take that telling for a deletion: where it named many rows of a small table,
+  it held the whole table and its end, so that eight people who each deleted 25 other posts of the same 200 ended up to
+  three of each other's transactions, and no post was added until a deletion was through. A deletion is given its keys as
+  a table now and looks each up, and none is ended (`a_change_of_many_holds_those_and_no_others`, and the first round of
+  `tests/concurrency.py`). Without the order and the telling, bulk actions over the same posts ended each other: with eight
   people each ticking a hundred of two hundred posts fifteen times (debug build), the server ended 78
   transactions on PostgreSQL with the order left out, and 48 on MySQL and 137 on MariaDB with the order asked
   for and the writes left to choose their way, and answered 12, 5 and 22 of 120 actions with an error. With
