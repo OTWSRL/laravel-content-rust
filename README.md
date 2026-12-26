@@ -113,9 +113,10 @@ neither:
 - where a table named `tags` or `taggables` is something else's, or only one of the two is there, the migration
   changes nothing and stops, and says so: rename the table that is in the way and run `migrate` again
   (`the_tables_are_made_or_found_or_refused_in_words`);
-- a run that is cut short, by a stopped deployment say, is made good by the next, the two migrations before included.
-  MySQL and MariaDB keep each table as it is made, so there it finds one of this package's without a row, and makes it
-  again. Cut between Spatie's two tables it stops as above: the one that is there is empty then, and can be dropped.
+- a run that was cut short, by a stopped deployment say, may have left tables behind on MySQL and MariaDB, which keep each
+  one as it is made. The next run drops none of them, since another copy of the application may be making them at this
+  moment: it stops, and says which there are and what to do. Of Spatie's two tables one alone is empty then, and can be
+  dropped; the indexes the second one lacks are made.
 
 The fourth adds a column to `content_entries`, `featured_media`: see "Upgrading from 0.1" for what that takes on a
 table with entries in it.

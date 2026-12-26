@@ -13,6 +13,58 @@ use laravel::db::Transaction;
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
 
+/// Makes the indexes Spatie's second table lacks. That package makes two after the table, and on MySQL and MariaDB a run
+/// that was cut short has kept the table without them: a tag could be on one record twice, and each look at what one
+/// carries would read all there is. An index with the same columns in another order is the application's own, and does.
+async fn with_their_indexes(tx: &mut Transaction<'_>, config: &spatie_tags::Config) -> laravel::Result<()> {
+    let table = &config.table;
+    let (id, of) = (
+        format!("{}_id", config.morph_name),
+        format!("{}_type", config.morph_name),
+    );
+    let indexes = tx.schema().indexes(table).await?;
+    let has = |columns: &[&String], unique: bool| {
+        indexes.iter().any(|index| {
+            (index.unique || index.primary || !unique)
+                && index.columns.len() >= columns.len()
+                && (!unique || index.columns.len() == columns.len())
+                && columns.iter().all(|column| {
+                    index.columns[..columns.len()]
+                        .iter()
+                        .any(|has| has.eq_ignore_ascii_case(column))
+                })
+        })
+    };
+    if !has(&[&of, &id], false) {
+        tx.schema()
+            .alter(table, |table| {
+                table.index([of.clone(), id.clone()]);
+            })
+            .await?;
+    }
+    let tag = "tag_id".to_owned();
+    if !has(&[&tag, &id, &of], true) {
+        let made = tx
+            .schema()
+            .alter(table, |table| {
+                table.unique([tag.clone(), id.clone(), of.clone()]);
+            })
+            .await;
+        made.map_err(|error| {
+            if !laravel::db::is_unique_violation(&error) {
+                return error;
+            }
+            laravel::Error::msg(format!(
+                "the table `{table}` has no unique index on `tag_id`, `{id}` and `{of}`, which the spatie-laravel-tags \
+                 package gives it, and holds a tag on one record more than once. Delete the rows that are there twice and run `migrate` \
+                 again: it then makes the index."
+            ))
+        })?;
+    }
+
+    Ok(())
+}
+
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let config = laravel::config()
         .get::<spatie_tags::Config>()
@@ -44,6 +96,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 table = config.table,
             )));
         }
+        with_their_indexes(tx, &config).await?;
     } else {
         spatie_tags::migrate(tx).await?;
     }
