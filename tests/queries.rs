@@ -33,14 +33,14 @@ impl Queries {
 
     /// The statements that read or write rows. Opening and closing a transaction is not
     /// counted: each database does it in its own words, and a test's own transaction turns the
-    /// application's into savepoints. Neither is the one by which a change asks a server which
-    /// connection it has: [`changes`](Self::changes) has those.
+    /// application's into savepoints. Neither is the one by which a change tells a server how long it has:
+    /// [`changes`](Self::changes) has those.
     fn take(&self) -> Vec<String> {
         self.all()
             .into_iter()
             .filter(|sql| {
                 let sql = sql.trim_start().to_lowercase();
-                !asks_for_its_connection(&sql)
+                !begins_a_change(&sql)
                     && ["select", "insert", "update", "delete"]
                         .iter()
                         .any(|verb| sql.starts_with(verb))
@@ -48,14 +48,14 @@ impl Queries {
             .collect()
     }
 
-    /// How many of them were changes that asked a server which connection they have, so as to be
-    /// ended there after eight seconds.
+    /// How many of them were changes that told a server how long they have, which ends them there. The admin sees to
+    /// that: on MySQL and MariaDB it asks first which connection the change has.
     fn changes(&self) -> usize {
         let queries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
         queries
             .iter()
-            .filter(|sql| asks_for_its_connection(&sql.to_lowercase()))
+            .filter(|sql| begins_a_change(&sql.to_lowercase()))
             .count()
     }
 
@@ -64,8 +64,8 @@ impl Queries {
     }
 }
 
-fn asks_for_its_connection(sql: &str) -> bool {
-    sql.contains("pg_backend_pid()") || sql.contains("connection_id()")
+fn begins_a_change(sql: &str) -> bool {
+    sql.contains("idle_in_transaction_session_timeout") || sql.contains("connection_id()")
 }
 
 /// A category with one under it, and two tags, as the screens make them.
@@ -435,7 +435,7 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
             assert_eq!(
                 queries.changes(),
                 usize::from(driver() != "sqlite"),
-                "{what}: one change that a server can be told to end"
+                "{what}: one change, and the server is told how long it has"
             );
             let ran = queries.take();
             answered.assert_redirect();
@@ -649,7 +649,7 @@ async fn a_change_of_a_category_or_a_tag_runs_a_fixed_number_of_queries(app: App
             assert_eq!(
                 queries.changes(),
                 usize::from(driver() != "sqlite"),
-                "{what}: one change that a server can be told to end"
+                "{what}: one change, and the server is told how long it has"
             );
             let ran = queries.take();
             assert!(
