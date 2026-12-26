@@ -224,6 +224,7 @@ async fn a_name_of_nothing_is_none(app: Application) -> laravel::Result<()> {
         "\u{3164}",
         "\u{115f}",
         "\u{200b}\u{200c}\u{200d}",
+        "\u{640}\u{640}",
         "\u{e0068}\u{e007f}",
         "\u{1d159}",
         "\u{13441}",
