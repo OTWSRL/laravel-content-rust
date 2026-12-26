@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use laravel::db::{self, AssertSqlSafe, col, values};
+use laravel::http::{Middleware, Next};
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
@@ -330,6 +331,57 @@ async fn a_preview_is_asked_for_anew_each_time(app: Application) -> laravel::Res
     let left = app.post("/admin/logout").with_cookies_from(&arts).await;
     left.assert_redirect_to("/admin/login");
     assert_eq!(look(out.id).await, 302);
+
+    Ok(())
+}
+
+/// What happens while the request for it is being answered: the site's middleware runs once the admin has asked who may
+/// see the preview, and before the page is drawn.
+#[derive(Clone, Copy)]
+struct Meanwhile(&'static str);
+
+impl Middleware for Meanwhile {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        db::default_connection()?.query(self.0).statement().await?;
+
+        Ok(next.run(request).await)
+    }
+}
+
+/// A preview shows the entry as it is by the time it is drawn, so it is asked once more who may see that.
+#[laravel::test]
+async fn a_preview_is_asked_for_once_more_when_the_entry_is_read() -> laravel::Result<()> {
+    for (meanwhile, answer) in [
+        ("update content_entries set author_id = 0", 404),
+        (
+            "update content_entries set status = 'trash', trashed_status = 'draft'",
+            404,
+        ),
+        (
+            "update content_entries set status = 'publish', public_slug = 'mine', author_id = 0",
+            403,
+        ),
+        ("delete from content_entries", 404),
+        ("update content_entries set menu_order = 7", 200),
+    ] {
+        let content = otwdesign_content::service_provider()
+            .previews(Kind::Post, show)
+            .previews_behind(Meanwhile(meanwhile));
+        let app = seen_at("/blog/{slug}", "", content).create();
+        app.scope(async || {
+            let people = people().await?;
+            let arts = enter(&app, "Art").await;
+            let id = plant(Kind::Post, &people.author, "Mine", Status::Draft, moment(NOW))
+                .await?
+                .id;
+            let preview = get(&app, &arts, &format!("/admin/posts/{id}/preview")).await;
+            assert_eq!(status(&preview), answer, "{meanwhile}");
+            assert_eq!(preview.text().contains("<h1>Mine</h1>"), answer == 200);
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
 
     Ok(())
 }
@@ -731,6 +783,8 @@ async fn a_row_that_cannot_be_read_is_no_error(app: Application) -> laravel::Res
         .update(values! { created_at: Option::<Timestamp>::None })
         .await?;
     get(&app, &eves, &format!("/admin/posts/{id}/edit")).await.assert_ok();
+    let list = page(&app, &eves, "/admin/posts").await;
+    assert_eq!(seen(&list, "Odd"), (None, false));
     assert_eq!(
         status(&get(&app, &eves, &format!("/admin/posts/{id}/preview")).await),
         404
