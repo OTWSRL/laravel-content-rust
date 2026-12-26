@@ -7,9 +7,9 @@ use common::*;
 use laravel::db::{self, col, values};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{TermKind, filed, find_term};
+use otwdesign_content::{Kind, Status, TermKind, filed, find_term};
 use serde_json::json;
-use spatie_tags::Tags;
+use spatie_tags::{HasTags, Tags};
 
 const TAG: &str = "content_tag";
 const CATEGORY: &str = "content_category";
@@ -240,7 +240,7 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
         // As a superuser of PostgreSQL's and any user of MySQL's may, for a session: `on_a_server` has it.
         return Ok(());
     }
-    account_as("Eve", "editor").await?;
+    let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     for theirs in [true, false] {
         // The one that is under it is there first: the numbers go on behind the last.
@@ -252,6 +252,15 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
             .filter(col("tag_id").eq(under))
             .update(values! { parent_id: rust })
             .await?;
+        let post = plant(
+            Kind::Post,
+            &eve,
+            "Of Rust",
+            Status::Draft,
+            moment("2026-12-22T10:00:00Z"),
+        )
+        .await?;
+        post.taggable().attach(&[rust, under]).await?;
         db::query!("pragma foreign_keys = off").statement().await?;
         db::table("tags").filter(col("id").eq(rust)).delete().await?;
         db::query!("pragma foreign_keys = on").statement().await?;
@@ -265,8 +274,6 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
                 .await?
                 .id;
             assert_eq!(made, rust, "it has the number of the one that is gone");
-            let under_it = db::table("content_terms").filter(col("parent_id").eq(made));
-            assert_eq!(under_it.count().await?, 0, "and not what was under it");
             made
         } else {
             refuses_the_number(&app, &eves, rust).await?;
@@ -276,6 +283,11 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
             add(&app, &eves, "tags", &[("name", "Paint")]).await.assert_redirect();
             term(TAG, "Paint").await?
         };
+        let under_it = db::table("content_terms").filter(col("parent_id").eq(rust));
+        assert_eq!(under_it.count().await?, 0, "theirs: {theirs}, it has what was under it");
+        // What Spatie's table says is on a post is on it. The command has taken it away before the other was made.
+        let on_it = carried(post.id).await?;
+        assert_eq!((on_it.contains(&rust), on_it.contains(&under)), (theirs, true));
         let slug = if theirs { "pottery" } else { "paint" };
         let row = db::table("content_terms").filter(col("tag_id").eq(made));
         assert_eq!(row.clone().value::<String>("slug").await?.as_deref(), Some(slug));

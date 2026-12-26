@@ -792,7 +792,7 @@ have neither.
   (`one_of_many_tags_of_one_name_is_taken_in`). The screens say in the log that there are some, once a minute at most.
 - **`content:mend-tags` only adds.** It can be run while the site is, and any number of times, but not while a backup is being
   put back: rows made meanwhile are in the way of the backup's, whose addresses, parents and descriptions somebody wrote. That
-  is why nothing of it begins by itself. It counts what is left of tags and entries that are gone, and takes that away with
+  is why nothing of it begins by itself. It counts what is left of tags and entries that are gone, links between them included, and takes that away with
   `--forget` alone, each looked at once more behind a lock. Where that is most of what there is, as with half a backup, it
   refuses, and does it with `--forget --most` (`entries_that_are_on_their_way_back_keep_what_they_carry`).
 - **An entry that the application deletes inside a long transaction of its own** has what it carries taken off in it, one link
@@ -805,10 +805,11 @@ have neither.
 - **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
   a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
   This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
-  takes it away. What the application makes itself gets the number, and nothing of the row
-  (`a_number_that_is_given_again_brings_nothing_with_it`). What Spatie's own table says is on an entry is on it: posts of the
-  one that is gone, still in `taggables` under that number, are under the new one, as in every use of Spatie's package. So
-  run `--forget` after such an import and before anything is made.
+  takes it away, with the links of posts to that number and what was under it: the next one has nothing of it
+  (`a_number_that_is_given_again_brings_nothing_with_it`). What the application makes itself gets the number at once, and nothing of the
+  row, but what Spatie's own table says is on an entry is on it: posts of the one that is gone, still in `taggables` under
+  that number, are under the new one, as in every use of Spatie's package. So run `--forget` after such an import and before
+  the application makes any.
 - **A category that the application deletes, or gives another type, through its model** leaves the posts that had no other
   under none. That is written down, and whoever opens the posts, a post or the categories a minute later or more has them put
   under the default one (`posts_whose_category_the_application_took_away_are_filed_again`). Nobody hears of a query that does

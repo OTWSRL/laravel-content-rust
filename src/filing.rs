@@ -1596,17 +1596,28 @@ pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Resu
     take_all_off(event.model.id).await.map(|_| ())
 }
 
-/// Takes what the entry `id` carries off it, and says how many there were. A statement for each, by its key: for one
-/// that names many MySQL and MariaDB read the whole of a small table, and hold its end as well.
+/// Takes what the entry `id` carries off it, and says how many there were.
 pub(crate) async fn take_all_off(id: i64) -> laravel::Result<u64> {
+    let carried = carried_by(&[id]).await?;
+
+    take_each_off(id, carried.into_values().flatten().collect()).await
+}
+
+/// The same for what is no tag of anybody's any more: something that doesn't look after foreign keys deleted it.
+pub(crate) async fn take_the_gone_off(id: i64) -> laravel::Result<u64> {
+    let carried: Vec<i64> = carried_by(&[id]).await?.into_values().flatten().collect();
+    let there = db::table(TAGS).filter(col("id").is_in(carried.clone())).shared_lock();
+    let there: BTreeSet<i64> = there.pluck::<i64>("id").await?.into_iter().collect();
+
+    take_each_off(id, carried.into_iter().filter(|tag| !there.contains(tag)).collect()).await
+}
+
+/// Takes `tags` off the entry `id`. A statement for each, by its key: for one that names many MySQL and MariaDB read
+/// the whole of a small table, and hold its end as well.
+async fn take_each_off(id: i64, tags: BTreeSet<i64>) -> laravel::Result<u64> {
     let entry = Taggable::<Tag>::for_model(CARRIER, id);
     let mut taken = 0;
-    for tag in carried_by(&[id])
-        .await?
-        .into_values()
-        .flatten()
-        .collect::<BTreeSet<i64>>()
-    {
+    for tag in tags {
         taken += entry.detach(&[tag]).await?;
     }
 

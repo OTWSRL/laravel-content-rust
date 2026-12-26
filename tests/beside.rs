@@ -642,7 +642,8 @@ async fn entries_that_are_on_their_way_back_keep_what_they_carry(app: Applicatio
     for (told, code) in [("", 0), (" --forget", 1)] {
         let mended = app.command(&format!("content:mend-tags{told}")).await;
         mended.assert_exit_code(code);
-        mended.assert_error_output_contains("the categories and tags of 2 entries that are gone");
+        mended
+            .assert_error_output_contains("the links of 2 entries to categories and tags where one of the two is gone");
         assert_eq!(carried_by_all().await?, before, "{told}");
     }
     away(&posts[2..]).await?;

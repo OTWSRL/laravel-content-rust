@@ -315,12 +315,17 @@ async fn at_the_tags(of: &str) -> laravel::Result<u64> {
 #[laravel::test]
 async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Result<()> {
     with_a_database("content_numbers", str::to_owned, async |app| {
-        account_as("Eve", "editor").await?;
+        let eve = account_as("Eve", "editor").await?;
         let eves = enter(app, "Eve").await;
+        let under = add_category(app, &eves, "Under it", None).await?;
+        let its_row = db::table("content_terms").filter(col("tag_id").eq(under));
         for theirs in [true, false] {
             let rust = [("name", "Rust"), ("description", "About Rust")];
             add(app, &eves, "tags", &rust).await.assert_redirect();
             let rust = term(TAG, "Rust").await?;
+            its_row.clone().update(values! { parent_id: rust }).await?;
+            let post = plant(Kind::Post, &eve, "Of Rust", Status::Draft, moment(NOW)).await?;
+            post.taggable().attach(&[rust, under]).await?;
             let (off, on, anew) = if driver() == "postgres" {
                 (
                     "set local session_replication_role = replica",
@@ -357,6 +362,15 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
             let slug = if theirs { "pottery" } else { "paint" };
             assert_eq!(row.clone().value::<String>("slug").await?.as_deref(), Some(slug));
             assert_eq!(row.value::<String>("description").await?.as_deref(), Some(""));
+            let at_the_top = its_row.clone().filter(col("parent_id").is_null());
+            assert_eq!(
+                at_the_top.count().await?,
+                1,
+                "theirs: {theirs}, it has what was under it"
+            );
+            // What Spatie's table says is on a post is on it. The command has taken it away before the other was made.
+            let on_it = carried(post.id).await?;
+            assert_eq!((on_it.contains(&rust), on_it.contains(&under)), (theirs, true));
         }
 
         Ok(())

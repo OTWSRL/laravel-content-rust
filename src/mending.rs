@@ -88,7 +88,7 @@ const IN_A_ROW: usize = 5;
 struct Remains {
     /// The rows of this package's beside a tag that is gone, or is of a type of the application's own.
     rows: Vec<i64>,
-    /// The entries that are gone and carry tags still.
+    /// The entries with links to categories and tags where one of the two is gone.
     entries: Vec<i64>,
     /// Whether these are most of the rows, or most of what entries carry.
     are_most: bool,
@@ -160,7 +160,7 @@ impl Mended {
                 tracing::error!(
                     %entry,
                     %error,
-                    "Content: the categories and tags of an entry that is gone couldn't be taken off it"
+                    "Content: the links of an entry to categories and tags where one of the two is gone couldn't be taken away"
                 );
             })?;
             entries += usize::from(taken == Some(true));
@@ -172,7 +172,7 @@ impl Mended {
 
 impl Remains {
     async fn find() -> laravel::Result<Self> {
-        let (rows, entries) = (rows_without_a_tag().await?, links_without_an_entry().await?);
+        let (rows, entries) = (rows_without_a_tag().await?, entries_with_gone_links().await?);
         let most = async |gone: Builder, all: Builder| -> laravel::Result<bool> {
             Ok(looked(gone.count()).await? * 2 > looked(all.count()).await?)
         };
@@ -196,7 +196,7 @@ impl Remains {
         let of_tags = format!(
             "what this package keeps of {rows} categories and tags that are gone or have a type of the application's own"
         );
-        let of_entries = format!("the categories and tags of {entries} entries that are gone");
+        let of_entries = format!("the links of {entries} entries to categories and tags where one of the two is gone");
         match (rows, entries) {
             (_, 0) => of_tags,
             (0, _) => of_entries,
@@ -217,14 +217,15 @@ fn gone_rows() -> Builder {
         .filter(col("tags.type").is_null() | !is_ours())
 }
 
-/// What entries carry that are gone.
+/// The links of entries to categories and tags where one of the two is gone.
 fn gone_links() -> Builder {
     let pivot = term::pivot();
 
     pivot
         .of_entries()
         .left_join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(col("content_entries.id").is_null())
+        .left_join(TAGS, col("tags.id").eq(col(pivot.tag())))
+        .filter(col("content_entries.id").is_null() | col("tags.id").is_null())
 }
 
 /// The keys of those rows.
@@ -241,8 +242,8 @@ async fn rows_without_a_tag() -> laravel::Result<Vec<i64>> {
     }
 }
 
-/// The keys of the entries that are gone and carry something still.
-async fn links_without_an_entry() -> laravel::Result<Vec<i64>> {
+/// The keys of the entries that have such links.
+async fn entries_with_gone_links() -> laravel::Result<Vec<i64>> {
     #[derive(db::FromRow)]
     struct Gone {
         entry: Loose<i64>,
@@ -264,7 +265,8 @@ async fn links_without_an_entry() -> laravel::Result<Vec<i64>> {
     }
 }
 
-/// Takes away the row beside the tag `id`, inside a change, unless that is one of this package's by now.
+/// Takes away the row beside the tag `id`, inside a change, unless that is one of this package's by now. What was under
+/// it is under nothing then, and not under the next that is given its number.
 async fn forget_row(id: i64) -> laravel::Result<bool> {
     let is_one = !term::held(term::rows_by_key([id].into()).shared_lock())
         .await?
@@ -273,10 +275,14 @@ async fn forget_row(id: i64) -> laravel::Result<bool> {
         return Ok(false);
     }
 
+    let under = db::table(TERMS).filter(col("parent_id").eq(id));
+    under.update(db::values! { parent_id: None::<i64> }).await?;
+
     Ok(db::table(TERMS).filter(col("tag_id").eq(id)).delete().await? > 0)
 }
 
-/// Takes what the entry `id` carries off it, inside a change, unless it is there by now.
+/// Takes what the entry `id` carries off it, inside a change: all of it, or what is gone alone where the entry is there
+/// by now.
 async fn forget_links(id: i64) -> laravel::Result<bool> {
     let is_there = db::table(TABLE)
         .filter(col("id").eq(id))
@@ -284,11 +290,13 @@ async fn forget_links(id: i64) -> laravel::Result<bool> {
         .select(["id"])
         .pluck::<i64>("id")
         .await?;
-    if !is_there.is_empty() {
-        return Ok(false);
-    }
+    let taken = if is_there.is_empty() {
+        filing::take_all_off(id).await?
+    } else {
+        filing::take_the_gone_off(id).await?
+    };
 
-    Ok(filing::take_all_off(id).await? > 0)
+    Ok(taken > 0)
 }
 
 fn page_of(query: Builder, key: &str) -> Builder {
@@ -341,7 +349,7 @@ impl Command for MendTags {
             } else {
                 let (rows, entries) = mended.forget(&remains).await?;
                 console.success(format!(
-                    "Taken away: what was left of {rows} categories and tags and of {entries} entries."
+                    "Taken away: what was left of {rows} categories and tags, and such links of {entries} entries."
                 ));
             }
         }
