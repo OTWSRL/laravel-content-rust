@@ -58,7 +58,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are three migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are five migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -121,6 +121,14 @@ neither:
 
 The fourth adds a column to `content_entries`, `featured_media`: see "Upgrading from 0.1" for what that takes on a
 table with entries in it.
+
+The fifth is for what entries said before and what somebody types ("Earlier versions, and what is typed"). It adds three
+columns to `content_entries` and one to `content_state`, and then makes `content_revisions` and `content_autosaves`.
+Where the application has a table by one of those two names it changes nothing and stops, and says what to do, as the
+third does. The columns come first since they wait for whoever is at the entries, and that is where a run is most likely
+to be cut short: the next run goes on there by itself, also on MySQL and MariaDB. One that was cut short later leaves a
+table on those two, and the next one says what to do (`a_run_that_was_cut_short_is_made_good_wherever_it_ended` ends one
+after each of its statements).
 
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
@@ -257,7 +265,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.2
 
-- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A database that has another table by one of those two names is left as it is: the migration stops and names it.
+- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
 - **Run `migrate` before the first page.** The new program shows no form of an entry until it has run. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; what it saves meanwhile is not in the history, and who wrote those words is shown as a dash.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
@@ -1546,9 +1554,9 @@ reads the admin with exists. The workflow has never run.
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
-change ask of their server is run on PostgreSQL 11 as well, the oldest version the package was run on. The servers are
-containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771
-and 33772 of this machine. No variable names another project or port.
+change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, the oldest version the
+package was run on. The servers are containers from `tests/databases.yml`: the Compose project `content-tests`, on ports
+54771, 54772 (PostgreSQL 11), 33771 and 33772 of this machine. No variable names another project or port.
 
 Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
