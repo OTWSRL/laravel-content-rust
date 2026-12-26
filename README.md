@@ -1066,14 +1066,15 @@ Three costs do grow, each inside one query:
   post's form, and for their own screen, which also reads their descriptions; so are the tags of the site when the
   Tags screen or a suggestion looks for a part of a name, inside the database and with nothing held: Spatie's table has
   no index on names. A tag that is typed on a post is found by its whole name, by an index of this package's own.
-  Measured on 25 December 2026 with a release build on the same machine, on a site with 100,000 tags and its database in
+  Measured on 26 December 2026 with a release build on the same machine, on a site with 100,000 tags and its database in
   a container (SQLite: a file):
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | A draft saved with 49 tags nobody has used | 0.1 s | 0.07 s | 0.2 s | 0.02 s |
-  | Twelve of those at once, the slowest | 0.3 s | 0.3 s | 0.9 s | 0.4 s |
-  | The Tags screen, and a search of it | 0.1 s, 0.2 s | 0.2 s, 0.4 s | 0.1 s, 0.5 s | 0.1 s, 0.1 s |
+  | A draft saved with 49 tags nobody has used | 0.05 s | 0.07 s | 0.09 s | 0.02 s |
+  | Twelve of those at once, the slowest | 0.2 s | 0.2 s | 0.4 s | 0.6 s |
+  | The Tags screen, and a search of it | 0.2 s, 0.2 s | 0.2 s, 0.4 s | 0.2 s, 0.9 s | 0.1 s, 0.2 s |
+  | The 45 most used tags, as a visitor's page lists them | 0.07 s | 0.04 s | 0.06 s | 0.1 s |
 
 - Deleting a category reads the posts under it that have no other, and files each with two statements of Spatie's
   in a savepoint, which is two more words with the server: fifty at most in the deletion, during which every other
@@ -1083,11 +1084,11 @@ Three costs do grow, each inside one query:
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | The deletion of the first | 0.02 s | 0.04 s | 0.07 s | 0.02 s |
-  | All of its posts under the default category | after 148 s | after 48 s | after 53 s | after 5 s |
-  | The deletion of the second | 0.03 s | 0.05 s | 0.05 s | 0.05 s |
-  | The slowest save meanwhile | 0.9 s | 0.07 s | 0.2 s | 0.2 s |
-  | The slowest sign-in page meanwhile | 0.3 s | 0.04 s | 0.1 s | 0.1 s |
+  | The deletion of the first | 0.02 s | 0.05 s | 0.1 s | 0.03 s |
+  | All of its posts under the default category | after 49 s | after 59 s | after 100 s | after 6 s |
+  | The deletion of the second | 0.03 s | 0.06 s | 0.1 s | 0.06 s |
+  | The slowest save meanwhile | 0.2 s | 0.05 s | 0.2 s | 0.7 s |
+  | The slowest sign-in page meanwhile | 0.04 s | 0.04 s | 0.09 s | 0.2 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
 
 Nothing is cached or kept between requests.
