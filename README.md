@@ -111,8 +111,8 @@ neither:
   migration for them has to come first by its name, as one of a date before `2026_12_25` does; one of a later date
   that calls `spatie_tags::migrate` finds the tables made, and fails: take that call out;
 - where a table named `tags` or `taggables` is something else's, or only one of the two is there, or one named `content_terms` or
-  `content_state` is the application's own, the migration changes nothing and stops. It prints what gives that table another name,
-  with its rows and out of the way of the new one's indexes: run that and `migrate` again
+  `content_state` is the application's own, the migration changes nothing and stops. That table needs another name, and on
+  PostgreSQL and SQLite so do its indexes, which `migrate` names: rename them with all their rows, and run `migrate` again
   (`tables_of_the_applications_own_make_way_as_it_is_said`);
 - a run that was cut short, by a stopped deployment say, may have left tables behind on MySQL and MariaDB, which keep each
   one as it is made. The next run drops none of them, since another copy of the application may be making them at this

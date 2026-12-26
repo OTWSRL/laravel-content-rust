@@ -150,7 +150,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
         refused.starts_with("This migration makes tables that are there already (content_terms)"),
         "{refused}"
     );
-    let says_what = refused.contains("run `DROP TABLE content_terms;` in the database, and then `migrate` again");
+    let says_what = refused.contains("drop them, in this order: `content_terms`. Then run `migrate` again");
     assert_eq!(
         says_what,
         ["mysql", "mariadb"].contains(&driver().as_str()),
@@ -167,7 +167,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .expect_err("one of the two")
     .to_string();
     assert_eq!(
-        refused.contains("run `DROP TABLE tags;` in the database, and then `migrate` again"),
+        refused.contains("drop them, in this order: `tags`. Then run `migrate` again"),
         ["mysql", "mariadb"].contains(&driver().as_str()),
         "{refused}"
     );
@@ -185,7 +185,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .expect_err("somebody's rows")
     .to_string();
     assert!(
-        refused.contains("If the application has a table of that name for itself, it needs another one"),
+        refused.contains("If the application has a table of that name for itself, give it another name"),
         "{refused}"
     );
     migrated(async |_| Ok(())).await?;
@@ -237,7 +237,7 @@ async fn the_table_of_the_state_is_nobody_elses() -> laravel::Result<()> {
         .expect_err("a table of that name")
         .to_string();
         assert!(refused.contains("(content_terms, content_state)"), "{refused}");
-        let may_drop = refused.contains("`DROP TABLE content_state; DROP TABLE content_terms;`");
+        let may_drop = refused.contains("drop them, in this order: `content_state`, `content_terms`.");
         let is_kept = ["mysql", "mariadb"].contains(&driver().as_str());
         assert_eq!(may_drop, is_kept && !has_a_row, "{refused}");
     }
@@ -346,8 +346,45 @@ async fn the_indexes_fit_a_server_that_makes_compact_rows() -> laravel::Result<(
     Ok(())
 }
 
+/// Gives `tables` other names and their indexes, as `says` names them, too: what somebody at the database's own prompt does.
+async fn gives_way(says: &str, tables: impl Iterator<Item = &str>) -> laravel::Result<()> {
+    let runs = async |sql: String| {
+        db::default_connection()?
+            .query(AssertSqlSafe(sql))
+            .unprepared()
+            .await
+            .map(drop)
+    };
+    assert!(
+        says.contains("If the application has a table of that name for itself"),
+        "{says}"
+    );
+    let indexes = says.split_once("They are ").map_or("", |(_, named)| named);
+    let indexes = indexes.split_once("`.").map_or(indexes, |(named, _)| named);
+    let indexes: Vec<_> = indexes.split('`').skip(1).step_by(2).collect();
+    assert_eq!(
+        indexes.is_empty(),
+        ["mysql", "mariadb"].contains(&driver().as_str()),
+        "{says}"
+    );
+    for index in indexes {
+        // SQLite can't rename one. The application makes it again, by another name.
+        runs(if driver() == "sqlite" {
+            format!("DROP INDEX \"{index}\"")
+        } else {
+            format!("ALTER INDEX \"{index}\" RENAME TO \"{index}_own\"")
+        })
+        .await?;
+    }
+    for table in tables {
+        runs(format!("ALTER TABLE {table} RENAME TO {table}_own")).await?;
+    }
+
+    Ok(())
+}
+
 /// Tables of the application's own that have the names of the ones that are made, some with the very indexes the new
-/// ones get: whoever does what `migrate` says, as it is printed, has both, and every row of theirs.
+/// ones get: whoever does what `migrate` says has both, and every row of theirs.
 #[laravel::test]
 async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Result<()> {
     type Makes = fn(&mut Blueprint);
@@ -387,24 +424,13 @@ async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Res
                     row.insert(values! { ours: "ours" }).await?;
                 }
             }
+            let ran = app.command("migrate --force").await;
+            ran.assert_exit_code(1);
+            let says = ran.error_output();
             for (table, _) in own {
-                let ran = app.command("migrate --force").await;
-                ran.assert_exit_code(1);
-                let says = ran.error_output();
                 assert!(says.contains(table), "{says}");
-                let told = says
-                    .split("for itself")
-                    .nth(1)
-                    .expect(says)
-                    .split('`')
-                    .skip(1)
-                    .step_by(2);
-                let told: Vec<&str> = told.filter(|told| *told != "migrate").collect();
-                for statement in told.concat().split_inclusive(';') {
-                    let statement = AssertSqlSafe(statement.trim().to_owned());
-                    database.query(statement).unprepared().await?;
-                }
             }
+            gives_way(says, own.iter().map(|(table, _)| *table)).await?;
             let ran = app.command("migrate --force").await;
             assert_eq!(ran.exit_code(), 0, "{}", ran.error_output());
             for (table, _) in own {
