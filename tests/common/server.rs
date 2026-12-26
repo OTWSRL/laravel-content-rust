@@ -16,11 +16,14 @@ async fn run(sql: String) -> laravel::Result<()> {
         .map(drop)
 }
 
-/// Drops the database `name`, whoever is still connected: PostgreSQL has to be told so.
-fn dropped(name: &str) -> String {
-    let anyway = if driver() == "postgres" { " with (force)" } else { "" };
+/// Drops the database `name`, whoever is still connected: PostgreSQL has to be told so, and has words for it from 13 on.
+async fn drops(name: &str) -> laravel::Result<()> {
+    if driver() == "postgres" {
+        let others = format!("select pg_terminate_backend(pid) from pg_stat_activity where datname = '{name}'");
+        run(others).await?;
+    }
 
-    format!("drop database if exists {name}{anyway}")
+    run(format!("drop database if exists {name}")).await
 }
 
 /// The host application, on the database at `url`, as it is served: in the environment `testing` a change of the admin's
@@ -55,7 +58,7 @@ pub async fn with_a_database(
     }
     let there = on(&connection, url.clone());
     let made = there.scope(async || {
-        run(dropped(name)).await?;
+        drops(name).await?;
 
         run(format!("create database {name}")).await
     });
@@ -84,7 +87,7 @@ pub async fn with_a_database(
         Ok::<_, laravel::Error>(())
     })
     .await?;
-    there.scope(async || run(dropped(name)).await).await?;
+    there.scope(async || drops(name).await).await?;
 
     ended
 }

@@ -8,10 +8,35 @@
 //! tag, by the tag's own key. It goes when the tag goes, whoever deletes it. `content_state` is one
 //! row for all of them.
 
-use laravel::db::Transaction;
+use laravel::db::{Driver, Transaction};
 
 /// The columns of Spatie's `tags` table that are read and written through its package.
 const OF_A_TAG: [&str; 5] = ["id", "name", "slug", "type", "order_column"];
+
+/// Whether `table` is there with each of `columns`. The framework asks PostgreSQL for more than the names, one thing of
+/// which it has from version 12 on.
+async fn has_columns(tx: &mut Transaction<'_>, table: &str, columns: &[String]) -> laravel::Result<bool> {
+    if tx.driver() != Driver::Postgres {
+        return tx.schema().has_columns(table, columns.to_vec()).await;
+    }
+    let quoted: Vec<_> = table
+        .split('.')
+        .map(|part| format!("\"{}\"", part.replace('"', "\"\"")))
+        .collect();
+    let there = tx
+        .query(
+            "SELECT attname::text AS name FROM pg_attribute \
+             WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped",
+        )
+        .bind(quoted.join("."))
+        .select()
+        .await?;
+    let there: Vec<String> = there.iter().map(|row| row.try_get("name")).collect::<Result<_, _>>()?;
+
+    Ok(columns
+        .iter()
+        .all(|column| there.iter().any(|there| there.eq_ignore_ascii_case(column))))
+}
 
 /// Makes the indexes Spatie's second table lacks. That package makes two after the table, and on MySQL and MariaDB a
 /// run that was cut short has kept the table without them: a tag could be on one record twice, and each look at what
@@ -83,8 +108,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             format!("{}_type", config.morph_name),
         ];
         let are_theirs = (
-            tx.schema().has_columns("tags", OF_A_TAG).await?,
-            tx.schema().has_columns(&config.table, owner).await?,
+            has_columns(tx, "tags", &OF_A_TAG.map(str::to_owned)).await?,
+            has_columns(tx, &config.table, &owner).await?,
         );
         if are_theirs != (true, true) {
             let mut in_the_way = Vec::new();
@@ -106,11 +131,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             )));
         }
     }
-    // Before any is made: MySQL and MariaDB keep each as it is made. A run that was cut short there has left the first
-    // of these, and perhaps the second, which is taken as it is. Another `content_state` is the application's own.
-    let has_the_state = tx.schema().has_column("content_state", "unfiled_at").await?;
-    let made = ["content_terms", "content_state"];
-    crate::begin_again(tx, if has_the_state { &made[..1] } else { &made }).await?;
+    // Before any is made: MySQL and MariaDB keep each as it is made, and a run that was cut short there has left some.
+    crate::begin_again(tx, &["content_terms", "content_state"]).await?;
 
     if tags {
         with_their_indexes(tx, &config).await?;
@@ -151,21 +173,16 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
     // One row, which is there from the start. Every change to the tree of categories holds it, so that no two of
     // them are made at once and a post that is saved waits for none.
-    if !has_the_state {
-        tx.schema()
-            .create("content_state", |table| {
-                table.id();
-                // From the deletion of a category that left posts without one until each has the default one: when
-                // somebody last worked on that, in microseconds since 1970. It is written and compared to the last
-                // digit, which a time isn't on every database.
-                table.big_integer("unfiled_at").nullable();
-            })
-            .await?;
-    }
-    let row: Option<i64> = tx.query("SELECT id FROM content_state WHERE id = 1").scalar().await?;
-    if row.is_none() {
-        tx.query("INSERT INTO content_state (id) VALUES (1)").insert().await?;
-    }
+    tx.schema()
+        .create("content_state", |table| {
+            table.id();
+            // From the deletion of a category that left posts without one until each has the default one: when
+            // somebody last worked on that, in microseconds since 1970. It is written and compared to the last
+            // digit, which a time isn't on every database.
+            table.big_integer("unfiled_at").nullable();
+        })
+        .await?;
+    tx.query("INSERT INTO content_state (id) VALUES (1)").insert().await?;
 
     Ok(())
 }

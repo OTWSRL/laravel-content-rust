@@ -156,7 +156,7 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
         ["mysql", "mariadb"].contains(&driver().as_str()),
         "{refused}"
     );
-    the_table_of_the_state_is_made_or_filled().await?;
+    the_table_of_the_state_is_nobody_elses().await?;
     what_spatie_didnt_come_to_is_made().await?;
     // Between Spatie's two it can't be told from an application's own, and it is said what to do.
     let refused = migrated(async |tx| {
@@ -214,27 +214,36 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     Ok(())
 }
 
-/// The table of one row is made where it is missing, and filled where it has none: a run that was cut short leaves
-/// both.
-async fn the_table_of_the_state_is_made_or_filled() -> laravel::Result<()> {
-    for is_filled in [false, true] {
-        migrated(async |tx| {
-            spatie_tags::migrate(tx).await?;
-            tx.schema()
-                .create("content_state", |table| {
-                    table.id();
-                    table.big_integer("unfiled_at").nullable();
-                })
+/// A table that has the name of the one with one row is another's, whatever is in it, and nothing is made beside it. Where a
+/// run could be cut short it may be what that left, with the one before it, and it is said what to do then.
+async fn the_table_of_the_state_is_nobody_elses() -> laravel::Result<()> {
+    for has_a_row in [false, true] {
+        let refused = migrated(async |tx| {
+            for table in ["content_terms", "content_state"] {
+                tx.query(AssertSqlSafe(format!(
+                    "create table {table} (id bigint primary key, unfiled_at varchar(20))"
+                )))
+                .statement()
                 .await?;
-            if is_filled {
-                tx.query("insert into content_state (id) values (1)").insert().await?;
+            }
+            if has_a_row {
+                tx.query("insert into content_state (id, unfiled_at) values (1, 'theirs')")
+                    .insert()
+                    .await?;
             }
             Ok(())
         })
-        .await?;
-        let row = db::table("content_state").filter(db::col("unfiled_at").is_null());
-        assert_eq!(row.count().await?, 1);
+        .await
+        .expect_err("a table of that name")
+        .to_string();
+        assert!(refused.contains("(content_terms, content_state)"), "{refused}");
+        let may_drop = refused.contains("`DROP TABLE content_state; DROP TABLE content_terms;`");
+        let is_kept = ["mysql", "mariadb"].contains(&driver().as_str());
+        assert_eq!(may_drop, is_kept && !has_a_row, "{refused}");
     }
+    migrated(async |_| Ok(())).await?;
+    let row = db::table("content_state").filter(col("unfiled_at").is_null());
+    assert_eq!(row.count().await?, 1);
 
     Ok(())
 }
@@ -388,9 +397,10 @@ async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Res
                     .nth(1)
                     .expect(says)
                     .split('`')
-                    .nth(1)
-                    .expect(says);
-                for statement in told.split_inclusive(';') {
+                    .skip(1)
+                    .step_by(2);
+                let told: Vec<&str> = told.filter(|told| *told != "migrate").collect();
+                for statement in told.concat().split_inclusive(';') {
                     let statement = AssertSqlSafe(statement.trim().to_owned());
                     database.query(statement).unprepared().await?;
                 }
