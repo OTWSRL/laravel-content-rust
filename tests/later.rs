@@ -42,6 +42,9 @@ fn with_a_search_index() -> Application {
         .create()
 }
 
+/// The log is the whole program's.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The lines that hold `word`, among those logged since the last call.
 fn lines_about(word: &str) -> Vec<String> {
     logged().into_iter().filter(|line| line.contains(word)).collect()
@@ -85,6 +88,7 @@ async fn written_down() -> laravel::Result<Option<i64>> {
 
 #[laravel::test(app = with_a_search_index)]
 async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application) -> laravel::Result<()> {
+    let _alone = ONE_AT_A_TIME.lock().await;
     keep_the_log();
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
@@ -237,6 +241,7 @@ async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application
 /// soon as a post needs a default again the log names the command that files the others, which does.
 #[laravel::test(app = create)]
 async fn the_log_says_when_the_default_category_was_lost(app: Application) -> laravel::Result<()> {
+    let _alone = ONE_AT_A_TIME.lock().await;
     keep_the_log();
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
