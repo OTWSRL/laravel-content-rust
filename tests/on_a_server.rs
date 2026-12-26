@@ -458,11 +458,11 @@ async fn a_category_that_is_taken_away_is_written_down_whatever_else_goes_on() -
         for number in 0..30 {
             many.push(add_category(app, &eves, &format!("Category {number}"), None).await?);
         }
-        let held = |words: &'static str| {
+        let held = |words: &'static str, seconds: u64| {
             laravel::task::spawn(async move {
                 db::transaction(async |tx| {
                     tx.query(words).unprepared().await?;
-                    tokio::time::sleep(Duration::from_secs(7)).await;
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
                     Ok(())
                 })
                 .await
@@ -490,20 +490,22 @@ async fn a_category_that_is_taken_away_is_written_down_whatever_else_goes_on() -
         } else {
             "select tag_id from content_terms for update"
         };
-        let holds = held(table);
+        let holds = held(table, 7);
         a_moment().await;
         Tags::new("en")?.create(json!({ "en": "Waits" }), Some(TAG)).await?;
         holds.await??;
         // Nothing is written for what the application makes in the next half minute.
-        taken_away(&many[..10]).await?;
+        taken_away(&many[1..]).await?;
         until(async || Ok(written_down().await?.is_some()), 5).await?;
 
         db::table("content_state")
             .update(values! { unfiled_at: None::<i64> })
             .await?;
-        let holds = held("select id from content_state for update");
+        // For longer than two tries in a row take.
+        let holds = held("select id from content_state for update", 12);
         a_moment().await;
-        taken_away(&many[10..]).await?;
+        // The one of which nothing after it reminds anybody.
+        taken_away(&many[..1]).await?;
         holds.await??;
         until(async || Ok(written_down().await?.is_some()), 25).await
     })
