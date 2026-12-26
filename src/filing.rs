@@ -1366,15 +1366,15 @@ async fn stand(had: &Terms, wanted: &Terms, unfiled: bool) -> laravel::Result<Re
 /// hundred at most.
 ///
 /// What they carry is held first. A category that is being deleted in the same moment is giving
-/// its posts another, and would give it to a post that is no longer there.
+/// its posts another, and would give it to a post that is no longer there. So all of it is taken off then, what came while
+/// this waited included.
 pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
-    let carried = carried_by(entries).await?;
-    let tags: BTreeSet<i64> = carried.values().flatten().copied().collect();
-    if !tags.is_empty() {
-        term::held(term::rows_by_key(tags).shared_lock()).await?;
+    let carried: BTreeSet<i64> = carried_by(entries).await?.into_values().flatten().collect();
+    if !carried.is_empty() {
+        term::held(term::rows_by_key(carried).shared_lock()).await?;
     }
-    for (entry, tags) in carried {
-        Taggable::<Tag>::for_model(CARRIER, entry).detach(&tags).await?;
+    for entry in entries {
+        Taggable::<Tag>::for_model(CARRIER, *entry).detach_all().await?;
     }
 
     Ok(())
