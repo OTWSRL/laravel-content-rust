@@ -98,7 +98,9 @@ async fn what_is_forgotten_leaves_nothing_under_its_number(app: Application) -> 
         add(&app, &eves, "tags", &[("name", name)]).await.assert_redirect();
     }
     let (rust, stays) = (term(TAG, "Rust").await?, term(TAG, "Stays").await?);
-    for film in 1..=3 {
+    // One more than are taken off at once.
+    const FILMS: i64 = 201;
+    for film in 1..=FILMS {
         Taggable::<Tag>::for_model("film", film).attach(&[rust, stays]).await?;
     }
     let is_under = async || {
@@ -109,19 +111,23 @@ async fn what_is_forgotten_leaves_nothing_under_its_number(app: Application) -> 
     let films = async |tag: i64| db::table("taggables").filter(col("tag_id").eq(tag)).count().await;
     delete_past_the_keys("tags", &[above, rust]).await?;
     delete_past_the_keys("content_terms", &[above]).await?;
-    assert_eq!((is_under().await?, films(rust).await?), (Some(above), 3));
+    assert_eq!((is_under().await?, films(rust).await?), (Some(above), FILMS as u64));
 
     let command = app.command("content:mend-tags").await;
     command.assert_exit_code(0);
     command.assert_error_output_contains("2 categories and tags that are gone");
     assert_eq!(
         (is_under().await?, films(rust).await?),
-        (Some(above), 3),
+        (Some(above), FILMS as u64),
         "nothing is taken away unasked"
     );
     app.command("content:mend-tags --forget").await.assert_exit_code(0);
     assert_eq!((is_under().await?, films(rust).await?), (None, 0));
-    assert_eq!(films(stays).await?, 3, "one that is there is on all it was on");
+    assert_eq!(
+        films(stays).await?,
+        FILMS as u64,
+        "one that is there is on all it was on"
+    );
     app.command("content:mend-tags --forget").await.assert_exit_code(0);
 
     Ok(())
