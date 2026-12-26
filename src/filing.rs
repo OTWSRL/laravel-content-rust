@@ -428,11 +428,18 @@ fn whose_flag(after: &[char]) -> usize {
 const JOINER: char = '\u{200d}';
 /// What keeps two letters from being joined.
 const NON_JOINER: char = '\u{200c}';
+/// What stands for the consonant an Old Korean syllable doesn't begin with, before its vowel, and for the vowel it
+/// hasn't.
+const NO_CONSONANT: char = '\u{115f}';
+const NO_VOWEL: char = '\u{1160}';
 
 /// Whether `character`, which isn't drawn, has what is before it written otherwise: a joiner where letters are joined,
 /// as Persian has it, or between two pictures, and the choice of a form behind a character that has several. Anywhere
 /// else it does nothing, and is only there to be found by nobody.
 fn writes_otherwise(before: &[(char, Part)], character: char, next: Option<char>) -> bool {
+    if character == NO_CONSONANT {
+        return matches!(next, Some('\u{1161}'..='\u{11a7}' | '\u{d7b0}'..='\u{d7c6}'));
+    }
     let is_form = |(_, part): &(char, Part)| *part == Part::Form;
     let Some((last, _)) = before.last().filter(|last| !is_form(last)) else {
         // A picture may be drawn in colours and be joined to the next.
@@ -455,7 +462,11 @@ fn writes_otherwise(before: &[(char, Part)], character: char, next: Option<char>
             is_of_china(last) || matches!(last, '\u{1000}'..='\u{109f}' | '\u{aa60}'..='\u{aa7f}')
         }
         '\u{e0100}'..='\u{e013f}' => is_of_china(last),
-        '\u{180b}'..='\u{180d}' | '\u{180f}' => matches!(last, '\u{1820}'..='\u{18aa}'),
+        '\u{180b}'..='\u{180f}' => matches!(last, '\u{1820}'..='\u{18aa}'),
+        NO_VOWEL => {
+            matches!(last, '\u{1100}'..='\u{115e}' | '\u{a960}'..='\u{a97c}')
+                && matches!(next, Some('\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}'))
+        }
         _ => false,
     }
 }

@@ -56,6 +56,7 @@ async fn nobody_hides_anything_in_a_name(app: Application) -> laravel::Result<()
         ("J\u{e0148}a\u{e0149}z\u{fe0f}z\u{fe00}", "Jazz", "jazz"),
         ("Clim\u{34f}ate", "Climate", "climate"),
         ("C\u{fe0f}++", "C++", "c"),
+        ("Mu\u{180e}s\u{115f}i\u{1160}c", "Music", "music"),
         ("Far        away", "Far away", "far-away"),
         ("Wide\u{a0}\u{2003} \u{2800}open", "Wide\u{a0}open", "wide-open"),
     ]
@@ -127,6 +128,11 @@ async fn what_makes_another_picture_makes_another_name(app: Application) -> lara
         ("1\u{fe0f}\u{20e3}", '\u{fe0f}'),
         ("\u{8fbb}\u{e0100}", '\u{e0100}'),
         ("\u{1820}\u{180b}\u{182d}", '\u{180b}'),
+        // The last letter of a Mongolian word that stands apart from it, and an Old Korean syllable that begins with
+        // none.
+        ("\u{182a}\u{1822}\u{182d}\u{180e}\u{1821}", '\u{180e}'),
+        ("\u{115f}\u{1161}\u{11ab}", '\u{115f}'),
+        ("\u{1100}\u{1160}\u{11ab}", '\u{1160}'),
         // Two that nobody draws as one look the same whether or not they are joined.
         ("\u{26bd}\u{200d}\u{26be}", '\u{200d}'),
     ]
