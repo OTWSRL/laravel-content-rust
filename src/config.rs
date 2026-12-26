@@ -16,4 +16,16 @@ pub struct ContentConfig {
     /// longer sorted by it.
     #[env("CONTENT_LOCALE", default = "en")]
     pub locale: String,
+    /// How many earlier versions of an entry are kept: a number, `none`, or `all`. An autosave is none
+    /// of them.
+    #[env("CONTENT_REVISIONS", default = "25")]
+    pub revisions: String,
+    /// Where the site shows a post, with `{slug}` where its slug stands: `/blog/{slug}` where the site is on the
+    /// host the admin is on, and a whole address, `https://www.example.com/blog/{slug}`, where it is on another.
+    /// The admin then links to it. Until it is set there are no links.
+    #[env("CONTENT_POST_ADDRESS")]
+    pub post_address: Option<String>,
+    /// The same for a page, such as `/{slug}`.
+    #[env("CONTENT_PAGE_ADDRESS")]
+    pub page_address: Option<String>,
 }

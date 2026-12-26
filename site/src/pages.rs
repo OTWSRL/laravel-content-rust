@@ -14,6 +14,8 @@ use otwdesign_content::{
     Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
 };
 
+use crate::pictures;
+
 /// `value` as text in a page, or inside a quoted attribute.
 fn text(value: &str) -> String {
     value
@@ -99,24 +101,60 @@ pub async fn home() -> laravel::Result<Html> {
     )))
 }
 
-/// `GET /blog/{slug}`: one post, with what it is filed under. A draft, an entry in the Trash and
-/// one scheduled for later are not found.
+/// `GET /blog/{slug}`: one post. A draft, an entry in the Trash and one scheduled for later are not found.
 pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
-    let Some(post) = find_published(Kind::Post, &slug).await? else {
-        laravel::abort!(404);
-    };
+    match find_published(Kind::Post, &slug).await? {
+        Some(post) => show_post(post).await,
+        None => laravel::abort!(404),
+    }
+}
+
+/// The page of `post`, with what it is filed under: for a visitor, and in the admin for a preview.
+pub async fn show_post(post: Entry) -> laravel::Result<Html> {
     let filed = filed(std::slice::from_ref(&post))
         .await?
         .remove(&post.id)
         .unwrap_or_default();
 
     Ok(Html::raw(format!(
-        "<h1>{}</h1>{}{}{}",
-        text(&post.title),
-        post.body,
+        "{}{}{}",
+        written(&post),
         links("In", "category", &filed.categories),
         links("Tagged", "tag", &filed.tags)
     )))
+}
+
+/// `GET /{slug}`: one page, found as a post is.
+pub async fn page(Params(slug): Params<String>) -> laravel::Result<Html> {
+    match find_published(Kind::Page, &slug).await? {
+        Some(page) => show_page(page).await,
+        None => laravel::abort!(404),
+    }
+}
+
+/// The page of `page`, for a visitor and for a preview.
+pub async fn show_page(page: Entry) -> laravel::Result<Html> {
+    Ok(Html::raw(written(&page)))
+}
+
+/// What a post's page and a page's own have in common: the title, the picture, the excerpt and the text. Whatever
+/// is not there leaves no mark.
+fn written(entry: &Entry) -> String {
+    let picture = entry
+        .featured_media
+        .and_then(pictures::find)
+        .map(|picture| format!("<img src=\"{}\" alt=\"{}\">", picture.address, picture.name));
+    let excerpt = Some(entry.excerpt.trim())
+        .filter(|excerpt| !excerpt.is_empty())
+        .map(|excerpt| format!("<p><em>{}</em></p>", text(excerpt)));
+
+    format!(
+        "<h1>{}</h1>{}{}{}",
+        text(&entry.title),
+        picture.unwrap_or_default(),
+        excerpt.unwrap_or_default(),
+        entry.body
+    )
 }
 
 /// `GET /category/{slug}`: the ten newest posts of a category and of those under it.

@@ -46,7 +46,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries, content_terms and content_state, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions and content_autosaves, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -136,6 +136,9 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | --- | --- | --- |
 | `CONTENT_TIMEZONE` | `UTC` | The time zone a publish date is typed and shown in, such as `Europe/Rome`. |
 | `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
+| `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
+| `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
+| `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`. |
 
 Laravel has no time zone setting of its own. Entries are stored with a moment in time, so changing this later
 changes how each date reads and moves none; the month an entry is filed under in the list is set when the entry is
@@ -223,8 +226,7 @@ with nothing stored.
 author and an editor add and save a body that fits: stored, and read back once each; a save that leaves the body
 alone reads nothing. In `a_body_the_row_does_not_hold_as_written_is_not_kept` the connections say they speak
 `latin1`, in strict mode, and the server stores other characters for an accented letter without an error: refused
-for the author and for the editor, nothing stored, the entry as it was, on MySQL (MariaDB refuses the package's
-own comparisons on such a connection, and nothing of it works there). In
+for the author and for the editor, nothing stored, the entry as it was, on MySQL and on MariaDB. In
 `a_body_the_connection_cannot_carry_is_not_kept` they speak `utf8mb3` outside strict mode: MariaDB would store
 `????` where an emoji stood, and an author's and an editor's add are refused; MySQL refuses the statement. And in
 `an_editors_change_to_an_authors_body_is_read_back_too` the connections read their statements as `utf8mb3`: an
@@ -252,6 +254,17 @@ and ends with 1 when it lists any and with 0 when there are none.
 change to the body that leaves its end open is refused, whoever makes it. A body with an SVG picture, a formula, a select, a template or a frameset in it can be listed and
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
+
+## Upgrading from 0.2
+
+- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A database that has another table by one of those two names is left as it is: the migration stops and names it.
+- **Run `migrate` before the first page.** The new program shows no form of an entry until it has run. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; what it saves meanwhile is not in the history, and who wrote those words is shown as a dash.
+- **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
+- **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
+- **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Everything else costs what it did ("What a page costs").
+- **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
+- **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has two more to fill in.
+- **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 
 ## Upgrading from 0.1
 
@@ -886,6 +899,125 @@ neither has to be installed for the other. Without a library there is no box, no
 
 The list of posts has no column for it, as WordPress's has none.
 
+## Earlier versions, and what is typed
+
+What the title, the text and the excerpt of an entry said before a save changed them is kept, with who wrote it and
+when. The Publish box says how many there are ("Revisions: 7 Browse"), and the link leads to WordPress's screen: a
+slider with Previous and Next, "Compare any two revisions", what was taken out and put in, and "Restore This
+Revision". The screen is the admin's own ("Earlier versions of a record" in its README); this package keeps the words.
+
+- **A save that changes none of the three leaves nothing.** The status, the address, the date, the author, the parent,
+  the categories, the tags and the featured image are part of no version, and restoring one touches none of them.
+- **A version is made by a save of the form,** and by a restored version, which is one. An entry that the application's own
+  code writes keeps no version of what it said.
+- **A version is what was replaced.** The words an entry has now are kept once, in the entry. WordPress stores each new
+  version as well, so there the latest one is there twice, and counts.
+- **Restoring is a save**, by the person who presses the button: with their rights at that moment, their filter (an
+  Author who restores what an Editor wrote gets it as if they had typed it), the check that a text isn't cut, and
+  "was changed after this screen was opened" when somebody was quicker. It leaves a version itself, so it can be undone.
+- **Who wrote it** is known for what was written through the forms. Each row notes a mark of the three texts with the
+  name (`written_mark`, eight bytes of their SHA-256). Where the application's own code has written the entry since,
+  the mark doesn't fit, and the version has a dash and the date of the entry's last change: not a wrong name.
+- **`CONTENT_REVISIONS` are kept of each entry**, twenty-five unless you say otherwise. What is beyond that is deleted a
+  moment after the save, in the background, the oldest first; until then the admin shows and counts no more than the
+  setting says. With `none` a save keeps nothing. With `all` nothing is ever deleted: mind that the text of an entry
+  may be 500,000 characters long, and somebody who may edit it can save it as often as they like.
+- **A lowered setting** is what the screens go by at once. The rows it leaves over are deleted the next time somebody
+  saves a changed text, by background work that goes through all entries and rests between them, or right away by
+  `content:prune-revisions`, which says how many it deleted and can run while the site does.
+
+While somebody types, the form is kept once a minute (**autosave**), and nothing is sent of a form nobody types in.
+
+- **Nothing of the entry changes by it, in any status**, and nothing the site shows. What is typed is kept beside the
+  entry, one row for each person and entry in `content_autosaves`. WordPress writes a person's own draft itself; here a
+  draft is written by its Save button alone, so an autosave can't make a save in another window "changed meanwhile".
+- **A new post or page becomes a draft** with the first autosave that has some words in it, and the form goes on as that
+  draft's. It has no slug yet (the first save makes one of the title it has then) and is shown as "(no title)" until it
+  has one. A post is under the default category.
+- **It is its person's alone.** WordPress shows an autosave to everyone who may edit the entry; here nobody else is told
+  that there is one.
+- **It is news until the entry's words are newer.** Whoever opens an entry with a newer autosave of their own is told so,
+  with a link to see it beside the entry and to restore it. A save by its person ends it.
+- **It is judged as a save is:** by the same rights at that moment, and through the same filter. An entry whose form a
+  person has lost (it was published, trashed, given to somebody else) takes nothing more from them, and shows them
+  nothing of what they typed.
+
+Everything of an entry goes with it when it is deleted, whoever deletes it: the two tables name the entry in a foreign
+key of the database's own, so an application's own `delete` takes them along too. (Not where the database is told to
+look after no foreign keys, as with `foreign_key_checks = 0` on MySQL: then delete the rows of both tables by
+`entry_id`.) What `published` and `find_published` hand out never has a word of either table in it.
+
+A version is shown only as it was kept. Where a table's column was made shorter than the one this package made, a
+database outside strict mode can cut what is copied, and a text cut inside a tag is not safe to show. Each row of both
+tables has the mark of its three texts, and one that doesn't fit is an error, and nobody is shown or restores it
+(`words_that_were_changed_on_their_way_are_shown_to_nobody`).
+
+## Where the site shows an entry, and previews
+
+The site's pages are the application's own, so this package doesn't know where they are until it is told, once for
+posts and once for pages:
+
+```sh
+CONTENT_POST_ADDRESS="/blog/{slug}"
+CONTENT_PAGE_ADDRESS="/{slug}"
+```
+
+(or in code: `.with_config(|config, _| config.section_mut::<ContentConfig>().post_address = Some("/blog/{slug}".into()))`.)
+From then on an entry that a visitor finds at that moment has "View" on the list, a permalink under its title and "View
+post" in the message after a save. One that isn't public has none of them: a draft, one waiting for review, a scheduled
+one, one in the Trash.
+
+`{slug}` is the only thing filled in, and it is the entry's `public_slug`, encoded as one part of the path. A page is
+linked to by its own slug alone, without those of the pages above it, as `find_published` finds it. An address that a
+browser would write otherwise, or that has no `{slug}`, stops the application when it starts, with what to write.
+
+**Previews.** Take the page apart where it has found its entry, and hand the second part over:
+
+```rust
+/// `GET /blog/{slug}`: what the public reaches. It stays as it is.
+pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
+    let Some(post) = find_published(Kind::Post, &slug).await? else {
+        laravel::abort!(404);
+    };
+
+    show(post).await
+}
+
+/// The page itself, of a post that is published or of one that isn't yet.
+pub async fn show(post: Entry) -> laravel::Result<Html> { /* … */ }
+```
+
+```rust
+providers.add(
+    otwdesign_content::service_provider::<User>()
+        .previews(Kind::Post, pages::show)
+        .previews(Kind::Page, pages::show_page),
+);
+```
+
+Then the Publish box has "Preview", and "Preview Changes" for what is public already, and an entry that isn't public has
+"Preview" on the list. The button keeps what is typed (the autosave above) and opens the site's own page with it, in a
+tab of its own. The address is one of the admin's, `{admin}/posts/7/preview`, and what is true of every preview is in
+the admin's README ("Where a record is seen on the site, and its preview"): it is asked at each request who may edit the
+entry, each person sees their own unsaved words and nobody else's, and no cache and no search engine keeps it. The
+site's own addresses show no draft, whatever is written behind them.
+
+- **The entry handed over** has the title, the text and the excerpt as they were typed, judged as a save judges them, and
+  everything else as it was last saved. It may be a draft: with no title, no slug and a date that means nothing yet. The
+  categories and the tags are read by its id as for any entry, `filed(&[post])`, and are the saved ones; the featured
+  image is too. The line beside the button says which of these somebody has changed since.
+- **It can't be saved.** It holds words that nobody has saved, so `update!` on it, or on any entry while the page is
+  drawn, is an error and changes nothing. Count visitors in the route that finds the entry, by a statement
+  of its own. (A task that the page starts and leaves behind, `spawn`, isn't seen by this: let it save no entry.)
+- **What the pages are drawn behind**, where they can't do without it, goes to `previews_behind(middleware)`: the site's
+  Inertia, its content security policy, its language. Not a cache.
+- **On another host than the admin's** (`https://www.example.com/blog/{slug}`) there is View and no preview: the page would
+  run on the admin's host, which such a site was set apart from.
+- **A row this version doesn't know** ("Rows this version doesn't know") has no preview until it has been saved.
+
+`site/` in this repository does it for posts and for pages, with the title, the picture, the excerpt, the text, the
+categories and the tags.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -1028,9 +1160,12 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
 | The list of pages, and with a search | 5, 6 | the first three of those, and the count |
 | A post's add screen | 3 | the categories, for the box and for the parents of a new one |
-| A post's edit screen | 6 | the entry, its author's name, its categories and tags, the categories to choose from |
+| A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |
 | A page's add screen | 3 | one page of parents to choose from |
-| A page's edit screen | 5 | the entry, its author's name, its parent and one page of parents to choose from |
+| A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history |
+| A preview of a post, of a page | 7, 5 | the entry as its edit screen reads it, and once more as the page is given it. With somebody's own unsaved words 8, 6, and one more once those have been replaced or saved. The page's own come on top |
+| The compare screen of a post, of a page | 9, 8 | what the edit screen reads, with three for the history in place of its one: at most a hundred versions without their words, the autosave, the names |
+| The words of a version there | 7 | what the edit screen reads, and the words in place of its one for the history. Those the entry has: 6 |
 | A search in the parent picker | as the form it is asked of | the same statement, narrowed by what was typed |
 | Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own. The form for a new one, beside the list, takes none more |
 | The form of a category, of a tag | 4, 3 | the one that is edited, and for a category those to choose a parent from |
@@ -1041,11 +1176,15 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding a post as a draft, under one category and with two tags | 12 (13 on MySQL, which reads the new row back) |
 | Adding a post that is published, the same | 13 (14 on MySQL): one more, for the slugs that are taken |
 | Adding a post under no category | 9 (10 on MySQL): it is given the default one |
-| Saving a post whose categories and tags are left alone | 11; 12 when it is published under a slug it didn't have; and one more when the form says what it showed. Nothing is written to Spatie's tables |
-| The same, putting it under another category, giving it a new tag, or taking some off | 14, 19, 13 |
+| Saving a post whose categories and tags are left alone, with other words | 12; 13 when it is published under a slug it didn't have; and one more when the form says what it showed. Nothing is written to Spatie's tables |
+| The same with the words it had (of status, date, address, image) | one less than that, as before there was a history |
+| Putting it under another category, giving it a new tag, or taking some off, with the words it had | 14, 19, 13 |
+| What is typed, kept beside a post | 10; 8 beside a page |
+| What is typed, made a draft | as adding a post under no category |
+| Restoring a version | 14: it reads the entry, the version and the person once, and saves |
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
-| Moving a page under another | 11, as in 0.1.0: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
+| Moving a page under another | 12 with other words, 11 without: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
 | Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
 | Restoring pages, posts | 8, 9 |
 | Deleting posts for good | 11, and one more for each post: Spatie's package takes the tags off one post at a time |
@@ -1056,7 +1195,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the
 image alone or takes it off ask nothing. What the answer costs is the library's own: Media's is two queries, so a
-post's form with a picture is 8 and a page's 7. (Media's reads its storages once more when a form is opened from
+post's form with a picture is 9 and a page's 8. (Media's reads its storages once more when a form is opened from
 another screen, with a picture or without, as it did before: see its README.)
 
 Apart from what the table says of deleting, the numbers don't grow with the number of entries, authors, pages,
@@ -1070,8 +1209,10 @@ server is told how long the change has, by which it is ended there when it takes
 seconds"). SQLite is asked nothing, and no page is.
 
 One of them is above 0.1.0's besides, on three of the four databases: a change that writes a body (an add with a body, a
-save whose body is not the one the entry held), by anyone, runs one statement more on MySQL, MariaDB and
-PostgreSQL, which reads the body back from the row ("A body is kept only as it was written"). Every other number of
+save whose body is not the one the entry held, an autosave), by anyone, runs one statement more on MySQL, MariaDB and
+PostgreSQL, which reads the body back from the row ("A body is kept only as it was written"). And a save that changes
+the title, the text or the excerpt runs one more on every database: it copies what was there into the history, inside
+the database, so no text goes there and back for it. Every other number of
 a page's is 0.1.0's or below it, and a post's is that and what the table says of its categories and tags. A save's
 count includes what the admin itself reads of the form before it hands the save on, and the account and its grants
 read again inside the transaction.
@@ -1151,6 +1292,30 @@ Three costs do grow, each inside one query:
   | The slowest save meanwhile | 0.2 s | 0.05 s | 0.2 s | 0.7 s |
   | The slowest sign-in page meanwhile | 0.04 s | 0.04 s | 0.09 s | 0.2 s |
 - The list never reads a body. An edit screen and a save read the one entry's.
+- A save that changes the words of an entry writes the former ones into its history, so it writes twice what it did
+  before there was one. Measured on 26 December 2026 as above, with a text of 500,000 characters that no database can make
+  shorter, sixteen windows of one contributor at once for twelve seconds, each sending as fast as it is answered:
+
+  | | PostgreSQL | MySQL | MariaDB | SQLite |
+  | --- | --- | --- | --- | --- |
+  | Saves of one draft answered, before there was a history | 378 | 377 | 308 | 387 |
+  | The same, with 25 versions kept | 295 | 326 | 323 | 380 |
+  | A visitor's page meanwhile, at worst, before and now | 0.4 s, 0.6 s | 0.3 s, 0.3 s | 0.4 s, 0.3 s | 0.7 s, 0.5 s |
+  | What is typed kept beside one draft, as often | 343 | 284 | 334 | 378 |
+  | An editor's save of that draft meanwhile, at worst | 1.0 s | 0.8 s | 0.7 s | 0.8 s |
+  | The compare screen of an entry with 10,000 versions, alone | 12 ms | 8 ms | 11 ms | 4 ms |
+  | An entry with 2,000 versions of that size, deleted for good | 2.4 s | 0.1 s | 0.1 s | 0.4 s |
+  | Twenty entries with 25 versions of 2 MB each, deleted for good | 1.9 s | | 0.1 s | |
+
+  Twenty-five versions of one entry are 50 MB at the very most, and stay that however long somebody goes on saving. The
+  room they take on the disk is as small on SQLite (37 MB after a minute and 2,600 saves). On PostgreSQL what is deleted
+  takes its room until the server's own vacuum has been, which looks once a minute: after eight minutes and 6,900 saves
+  the database had grown to 3.4 GB, and grew more slowly by then; without a history it stood at 0.6 GB after 2,500. That
+  room is filled again by what is written later, and only `vacuum full` gives it back to the disk. Whoever may do this
+  may as well add 6,900 drafts of that size, which stay. The one row of the table to mind is the deletion there: it is
+  one change, which has eight seconds. With `all`, or a number in the thousands, an entry can
+  come to have more than can be deleted in that time (some thousands of versions of the largest text); it is then told
+  "This took too long", and `delete from content_revisions where entry_id = …`, once or in parts, makes way for it.
 
 Nothing is cached or kept between requests.
 
@@ -1172,7 +1337,9 @@ application` where it was made for posts that nobody saved. When what was under 
 was given another, one more line says how many categories and posts that were. When deleted pages had
 child pages, one more line for each page that took some says which deleted pages they were under, which page they
 went to and how many they were. They are counted and not named, since a page may have any number of them: each is
-found afterwards under its new parent, with the time of the deletion as its `updated_at`. A change runs to its end and leaves its line whatever becomes of the
+found afterwards under its new parent, with the time of the deletion as its `updated_at`. A restored version is a save, and leaves the save's line. An autosave leaves none, but where it
+made a draft: that is an entry that was added. When versions are deleted because `CONTENT_REVISIONS` was lowered, one
+line says how many. A change runs to its end and leaves its line whatever becomes of the
 request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
 that is refused leaves no line (`tests/record.rs`). An application that is told to stop (`SIGTERM`, a deployment's
 way) finishes the changes on their way first, whether their clients are still there or not: `tests/concurrency.py`
@@ -1228,6 +1395,16 @@ holds nothing.
   now 0.06 s and 0.02 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
   the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
   it, and then ticks forty posts of their own: the answers come back while it is still held.
+- **What somebody types holds nothing of the entry.** An autosave writes one row that is its person's alone, and holds the
+  person's own row in the users' table while it does: somebody who is deleted in that moment leaves nothing. So no save
+  waits for what others type, and no autosave for a save, but for the first one beside an entry, which the database's
+  foreign key makes wait for a change of that entry that is on its way. The person's row is held by one autosave at a
+  time (`what_somebody_types_keeps_nobody_waiting`: sixteen windows of one person send as fast as they can beside an
+  editor's saves of the entry and changes of the person's account).
+- **The history of an entry holds what its save holds.** The version is written by the save itself, under the entry's
+  row. What is beyond `CONTENT_REVISIONS` is deleted afterwards by one piece of work for each running copy, which looks
+  the rows up with nothing held and deletes them by their keys, fifty at a time: no save waits for it
+  (`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`).
 - **Rows are held in the order of their keys, on every database**, so two bulk actions, two moves, or one of
   each over the same entries never each wait for a row the other has. (A deletion of pages is the exception,
   two points down.) PostgreSQL holds rows in the order a read returns them. MySQL and MariaDB hold
@@ -1334,18 +1511,25 @@ there is (see "Pages"):
 
 ## Deleting users
 
-An entry keeps its author's key, and this package doesn't hear of a deleted user: their entries stay, with a dash
-for the author, and are still an editor's to open. Changing an entry's author is not in this version. If the
-application's keys can come round again (an import, a table that was emptied and refilled), a new user with an old
-key would be the author of the old user's entries: delete or reassign those entries when you delete a user.
+An entry keeps its author's key: a deleted user's entries stay, with a dash for the author, and are still an editor's
+to open. So do the versions they wrote, with a dash for the name. What they typed and didn't save goes with them, in the
+same transaction: the package listens for `Deleted` of the application's user model. A user who is deleted without that
+event (raw SQL, a `delete` on a query) leaves what they typed, which nobody can open: `delete from content_autosaves
+where user_id = …` takes it away.
+
+Changing an entry's author is not in this version. If the application's keys can come round again (an import, a table
+that was emptied and refilled), a new user with an old key would be the author of the old user's entries, would be
+named on the versions they wrote, and would be offered what they typed where that is left: delete or reassign those
+entries when you delete a user.
 
 ## Not in this version
 
 Categories and tags of pages; quick edit; the most used categories; choosing
-which category is the default; merging tags; names in more than one language; a featured image for many entries at once; revisions
-and autosave; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
-a "Mine" view; previews and "View post" links (the package knows no address of the site's); sticky posts; page
-templates.
+which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
+version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
+for when there is no connection; "somebody else is editing this"; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
+a "Mine" view; the pages above a page in its address; a preview of categories, tags or an image that aren't saved yet;
+sticky posts; page templates.
 
 ## Developing
 
@@ -1366,14 +1550,16 @@ change ask of their server is run on PostgreSQL 11 as well, the oldest version t
 containers from `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771
 and 33772 of this machine. No variable names another project or port.
 
-Twelve of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
 `a_category_added_from_a_posts_form_eight_times_at_once`, `a_category_deleted_while_posts_are_put_under_it`,
 `categories_moved_under_each_other`, `one_new_tag_typed_on_many_posts_at_once`, `a_page_deleted_while_its_child_pages_are_changed`,
 `a_parent_that_is_refused_holds_nothing`, `allowed_adds_beside_an_editors_moves`,
-`moves_beside_an_editors_bulk_actions` and `pages_moved_under_each_other`.
+`moves_beside_an_editors_bulk_actions`, `pages_moved_under_each_other`,
+`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once` and
+`what_somebody_types_keeps_nobody_waiting`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.

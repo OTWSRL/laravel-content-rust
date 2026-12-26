@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use laravel::db::{self, Builder, Condition, Driver, Transaction};
 use laravel::http::Method;
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
@@ -23,17 +23,20 @@ use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
 };
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
+use crate::history::{self, Written};
+use crate::on_site::PUBLIC;
+use crate::prune::{self, Limit};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::term::{self, Filed, Label, MAX_NAME, MOST, TermKind, Tree};
 use crate::terms;
 use crate::when::Zone;
 
-const TITLE: &str = "title";
+pub(crate) const TITLE: &str = "title";
 const SLUG: &str = "slug";
-const BODY: &str = "body";
-const BODY_LABEL: &str = "Body";
-const EXCERPT: &str = "excerpt";
+pub(crate) const BODY: &str = "body";
+pub(crate) const BODY_LABEL: &str = "Body";
+pub(crate) const EXCERPT: &str = "excerpt";
 const STATUS: &str = "status";
 const DATE: &str = "published_at";
 pub(crate) const PARENT: &str = "parent";
@@ -51,6 +54,15 @@ const MAX_BODY: usize = 500_000;
 
 /// How many levels deep pages go: a top page, and nine under it.
 const MAX_DEPTH: usize = 10;
+
+/// What stands in the place of a title that says nothing: a draft that was kept while it was typed has none until
+/// its writer types one. In WordPress's words.
+const NO_TITLE: &str = "(no title)";
+
+/// The title of an entry as a list and a picker name it.
+pub(crate) fn called(title: &str) -> &str {
+    if title.chars().any(written) { title } else { NO_TITLE }
+}
 
 /// What stands in the Author field for an author who is gone, or isn't the admin's to show.
 const NO_AUTHOR: &str = "—";
@@ -73,26 +85,31 @@ fn one_entry(kind: Kind, id: i64) -> Condition {
 /// screen. It is a row this version doesn't know (`known` says so), and its form opens for
 /// whoever may edit other people's entries, to be saved as one this version does.
 #[derive(db::FromRow)]
-struct Stored {
-    id: i64,
-    title: Loose<String>,
+pub(crate) struct Stored {
+    pub(crate) id: i64,
+    pub(crate) title: Loose<String>,
     slug: Loose<String>,
     public_slug: Loose<Option<String>>,
-    body: Loose<String>,
-    excerpt: Loose<String>,
+    pub(crate) body: Loose<String>,
+    pub(crate) excerpt: Loose<String>,
     status: Loose<String>,
     trashed_status: Loose<Option<String>>,
-    author_id: Loose<i64>,
+    pub(crate) author_id: Loose<i64>,
     parent_id: Loose<Option<i64>>,
     menu_order: Loose<i32>,
     featured_media: Loose<Option<i64>>,
     published_at: Loose<Option<Timestamp>>,
-    created_at: Loose<Option<Timestamp>>,
+    pub(crate) created_at: Loose<Option<Timestamp>>,
+    pub(crate) updated_at: Loose<Option<Timestamp>>,
+    /// Who wrote the title, the body and the excerpt, when, and the mark they had: see [`Written::of`].
+    pub(crate) written_by: Loose<Option<i64>>,
+    pub(crate) written_at: Loose<Option<Timestamp>>,
+    pub(crate) written_mark: Loose<Option<i64>>,
     known: Loose<bool>,
 }
 
 impl Stored {
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         Standing::read(
             self.author_id.0,
             &self.status.0,
@@ -124,7 +141,7 @@ fn dated(read: Option<Timestamp>) -> Option<Timestamp> {
 }
 
 /// The entry `id` of `kind`, as a form reads it.
-fn stored(kind: Kind, id: i64) -> Builder {
+pub(crate) fn stored(kind: Kind, id: i64) -> Builder {
     db::table(TABLE)
         .filter(one_entry(kind, id))
         .select([
@@ -142,6 +159,10 @@ fn stored(kind: Kind, id: i64) -> Builder {
             "featured_media",
             "published_at",
             "created_at",
+            "updated_at",
+            "written_by",
+            "written_at",
+            "written_mark",
         ])
         .add_select([known_as()])
 }
@@ -168,6 +189,10 @@ fn page_and_line(kind: Kind, id: i64, line: &[(i64, Option<i64>)]) -> Builder {
             "featured_media",
             "published_at",
             "created_at",
+            "updated_at",
+            "written_by",
+            "written_at",
+            "written_mark",
         ])
         .add_select([
             db::raw!("case when id = {id} then body else '' end").alias("body"),
@@ -200,7 +225,7 @@ async fn loaded(kind: Kind, id: i64, sight: Sight) -> laravel::Result<Option<Arc
 ///
 /// An entry the person isn't shown answers as one that isn't there. One they are shown and may
 /// not edit is refused. One in the Trash has no edit screen: it is restored first.
-fn open_to(editing: &Editing, standing: &Standing, now: Timestamp) -> laravel::Result<bool> {
+pub(crate) fn open_to(editing: &Editing, standing: &Standing, now: Timestamp) -> laravel::Result<bool> {
     if !editing.sees(standing, now) {
         return Ok(false);
     }
@@ -348,7 +373,7 @@ fn parent_options(
 ) -> Vec<(String, String)> {
     let kept = pages.iter().find(|page| Some(page.id) == under).map(|page| {
         let title = if editing.sees(&page.standing(), now) {
-            page.title.0.clone()
+            called(&page.title.0).to_owned()
         } else {
             HIDDEN_PARENT.to_owned()
         };
@@ -359,7 +384,7 @@ fn parent_options(
     let others = pages
         .iter()
         .filter(|page| Some(page.id) != under && Some(page.id) != moved && page.offered(editing, now))
-        .map(|page| (page.id.to_string(), page.title.0.clone()));
+        .map(|page| (page.id.to_string(), called(&page.title.0).to_owned()));
 
     kept.into_iter().chain(others).collect()
 }
@@ -1025,11 +1050,12 @@ fn with_field(mut fields: Vec<Field>, key: &str, change: impl FnOnce(Field) -> F
     fields
 }
 
-/// The values of the entry `id`, for its edit screen.
+/// The entry `id`, when it has an edit screen for the person asking: read with nothing held, by what they held when
+/// the request arrived, and once for a request however many parts of it ask.
 ///
 /// An entry the person isn't shown answers as one that isn't there. One they are shown and may
 /// not edit is refused. One in the Trash has no edit screen: it is restored first.
-pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
+pub(crate) async fn opened(kind: Kind, request: &Request, id: &str) -> laravel::Result<Option<Arc<Stored>>> {
     let editing = Actor::of(request)?.editing(kind).await?;
     let Some(id) = entry_id(id) else {
         return Ok(None);
@@ -1037,24 +1063,59 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let Some(entry) = loaded(kind, id, editing.sight()).await? else {
         return Ok(None);
     };
+
+    Ok(open_to(&editing, &entry.standing(), laravel::now().timestamp())?.then_some(entry))
+}
+
+/// The values of the entry `id`, for its edit screen.
+pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
+    let Some(entry) = opened(kind, request, id).await? else {
+        return Ok(None);
+    };
+    let sight = Actor::of(request)?.editing(kind).await?.sight();
+    let author = author_of::<U>(&entry).await?;
+    let parent = shown_parent(kind, request, sight, &entry).await?;
+    let filed = shown_filing(kind, entry.id).await?;
+
+    let mut values = values_of(kind, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
+    if entry.standing().is_public(laravel::now().timestamp()) {
+        values.extend(entry.public_slug.0.clone().map(|slug| (PUBLIC.to_owned(), slug)));
+    }
+
+    Ok(Some(values))
+}
+
+/// The entry `id` as the site's page draws it for somebody who has opened it, with the words of `values` in it. It is
+/// read through the model: a statement of its own, since what a form reads may be nothing the model can hold.
+pub(crate) async fn previewed(
+    kind: Kind,
+    request: &Request,
+    id: &str,
+    values: &Values,
+) -> laravel::Result<Option<Entry>> {
+    let Some(stored) = opened(kind, request, id).await? else {
+        return Ok(None);
+    };
+    let mut entry = match Entry::query().filter(one_entry(kind, stored.id)).first().await {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return Ok(None),
+        // Something else wrote it, with a date there isn't, say. Its form opens, and a save makes it one that is read.
+        Err(_) if stored.standing().is_odd() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // As it is by now, and whose.
+    let editing = Actor::of(request)?.editing(kind).await?;
     if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
         return Ok(None);
     }
-    let author = author_of::<U>(&entry).await?;
-    let parent = shown_parent(kind, request, editing.sight(), &entry).await?;
-    let filed = shown_filing(kind, entry.id).await?;
+    entry.title = value(values, TITLE).to_owned();
+    entry.body = value(values, BODY).to_owned();
+    entry.excerpt = value(values, EXCERPT).to_owned();
 
-    Ok(Some(values_of(
-        kind,
-        &entry,
-        author.as_deref(),
-        &Zone::of_application(),
-        parent,
-        &filed,
-    )))
+    Ok(Some(entry))
 }
 
-fn value<'a>(values: &'a Values, key: &str) -> &'a str {
+pub(crate) fn value<'a>(values: &'a Values, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
 }
 
@@ -1342,9 +1403,26 @@ fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result
             SLUG,
             "Another published entry has that slug. Save again to be given the next one that is free, or type another.",
         ))),
+        other => or_not_now(other),
+    }
+}
+
+/// A change the database ended on every try to let others through, as something to tell the person.
+pub(crate) fn or_not_now<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result<Result<T, Invalid>> {
+    match result {
         Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(Invalid::form(said)))),
         other => other,
     }
+}
+
+/// What an entry is added from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum From {
+    /// The form its writer sent.
+    Form,
+    /// What was typed into the form so far, which nobody has sent: a draft that may have no title yet, and that is
+    /// given its slug by the save that comes.
+    Typing,
 }
 
 /// Adds an entry, inside the transaction `tx`.
@@ -1353,6 +1431,7 @@ async fn add<U: AdminUser>(
     kind: Kind,
     entered: &Entered,
     values: &Values,
+    from: From,
 ) -> laravel::Result<Result<(Entry, Changed), Invalid>> {
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
@@ -1367,7 +1446,9 @@ async fn add<U: AdminUser>(
     if !editing.may_set(None, asked) {
         laravel::abort!(403);
     }
-    if let Err(invalid) = titled(values) {
+    if from == From::Form
+        && let Err(invalid) = titled(values)
+    {
         return Ok(Err(invalid));
     }
     let (zone, now) = (Zone::of_application(), laravel::now().timestamp());
@@ -1380,9 +1461,12 @@ async fn add<U: AdminUser>(
         Ok(place) => place,
         Err(invalid) => return Ok(Err(invalid)),
     };
-    let slug = match slug_for(kind, None, values, asked == Status::Publish, now).await? {
-        Ok(slugs) => slugs.slug,
-        Err(invalid) => return Ok(Err(invalid)),
+    let slug = match from {
+        From::Typing => String::new(),
+        From::Form => match slug_for(kind, None, values, asked == Status::Publish, now).await? {
+            Ok(slugs) => slugs.slug,
+            Err(invalid) => return Ok(Err(invalid)),
+        },
     };
     let featured_media = match featured(&actor, values, None).await? {
         Ok(picture) => picture,
@@ -1435,12 +1519,33 @@ pub(crate) async fn create<U: AdminUser>(
     request: &Request,
     values: &Values,
 ) -> laravel::Result<Result<String, Invalid>> {
+    added::<U>(kind, request, values.clone(), From::Form).await
+}
+
+/// `POST {admin}/posts/autosave`: makes a draft of the title, the body and the excerpt somebody typed into the form
+/// that adds an entry, and returns its id. It is their own, whatever they may publish.
+pub(crate) async fn start<U: AdminUser>(
+    kind: Kind,
+    request: &Request,
+    typed: &Values,
+) -> laravel::Result<Result<String, Invalid>> {
+    let mut values = Values::from([(STATUS.to_owned(), Status::Draft.name().to_owned())]);
+    values.extend([TITLE, BODY, EXCERPT].map(|key| (key.to_owned(), value(typed, key).to_owned())));
+
+    added::<U>(kind, request, values, From::Typing).await
+}
+
+async fn added<U: AdminUser>(
+    kind: Kind,
+    request: &Request,
+    values: Values,
+    from: From,
+) -> laravel::Result<Result<String, Invalid>> {
     let entered = actor::entered::<U>(request, Some(BODY)).await?;
-    let values = values.clone();
 
     actor::to_the_end(async move {
         let added = actor::change(Some(&entered), async |tx| {
-            Box::pin(add::<U>(tx, kind, &entered, &values)).await
+            Box::pin(add::<U>(tx, kind, &entered, &values, from)).await
         })
         .await;
         // Said once the entry is kept, or may be, and by the task that added it.
@@ -1511,6 +1616,8 @@ enum Saved {
         entry: i64,
         status: Status,
         filed: Changed,
+        /// Whether what the entry said before went into its history.
+        reworded: bool,
     },
     Gone,
     Refused(Invalid),
@@ -1528,6 +1635,7 @@ impl Saved {
             entry,
             status,
             filed,
+            ..
         } = self
         else {
             return;
@@ -1724,16 +1832,28 @@ async fn save<U: AdminUser>(
     // written only where this save changed it: the row holds it already, and a body written
     // again would be read again by a connection that may not carry it, with nobody reading it
     // back. In a row this version doesn't know the body may be no text at all: it is written.
-    let body = value(values, BODY);
+    let (title, body, excerpt) = (value(values, TITLE), value(values, BODY), value(values, EXCERPT));
     let held = entry.known.0.then_some(entry.body.0.as_str());
-    let row = Entry::query().filter(Entry::id.eq(entry.id));
-    let mut change = update!(row {
-        title: value(values, TITLE),
+    let (was, says) = (
+        (&entry.title.0, &entry.body.0, &entry.excerpt.0),
+        (title, body, excerpt),
+    );
+    let reworded = (was.0.as_str(), was.1.as_str(), was.2.as_str()) != says;
+    let mut written = Written::of(&entry);
+    if reworded {
+        // What it said goes into its history while the row still holds it.
+        if Limit::of_application() != Limit::Newest(0) {
+            history::keep_what_was(entry.id, &written).await?;
+        }
+        written = Written::now(actor.id, now, says);
+    }
+    let mut change = db::values! {
+        title: title,
         public_slug: slugs.public,
         slug: slugs.slug,
-        excerpt: value(values, EXCERPT),
-        status: asked,
-        trashed_status: None::<Status>,
+        excerpt: excerpt,
+        status: asked.name(),
+        trashed_status: None::<String>,
         author_id: entry.author_id.0,
         parent_id: parent_id,
         menu_order: menu_order,
@@ -1741,11 +1861,21 @@ async fn save<U: AdminUser>(
         published_at: date,
         month: zone.month(date),
         created_at: dated(entry.created_at.0).unwrap_or(now),
-    });
+        // Who wrote these words, also where this save changed none of them: what is known of that now is known of
+        // the next revision then, whatever becomes of the row's other dates.
+        written_by: written.by,
+        written_at: written.at,
+        written_mark: written.mark,
+    };
     if held != Some(body) {
-        change = change.body(body);
+        change = change.set("body", body);
     }
-    change.await?;
+    // Those three are no columns of the model, so that no list and no page of the site reads them. The update is the
+    // model's all the same: it runs no hooks, and it dates the row.
+    Entry::query()
+        .filter(Entry::id.eq(entry.id))
+        .update_values(change)
+        .await?;
     // A body this save wrote is read back where it was written, as at an add, whoever
     // saved it. Where the row holds anything else the save is undone: the error ends the
     // transaction. A table whose engine undoes nothing would keep the body, so the one the row
@@ -1763,6 +1893,7 @@ async fn save<U: AdminUser>(
         entry: entry.id,
         status: asked,
         filed,
+        reworded,
     })
 }
 
@@ -1773,22 +1904,16 @@ pub(crate) async fn update<U: AdminUser>(
     id: &str,
     values: &Values,
 ) -> laravel::Result<Option<Result<(), Invalid>>> {
-    let Some(id) = entry_id(id) else {
-        return Ok(None);
-    };
     let entered = actor::entered::<U>(request, Some(BODY)).await?;
     // Before the entry's row is held: is it this person's to save at all? A save that held the
     // row first and asked afterwards would let anyone who has the screen hold anyone's row for
     // as long as the asking takes, as often as they like (review f2, F1). The entry is read here
     // as the edit screen reads it, with nothing held, by what the person held when the request
     // arrived; the save asks again once it holds the row.
-    let editing = Actor::of(request)?.editing(kind).await?;
-    let Some(entry) = loaded(kind, id, editing.sight()).await? else {
+    let Some(entry) = opened(kind, request, id).await? else {
         return Ok(None);
     };
-    if !open_to(&editing, &entry.standing(), laravel::now().timestamp())? {
-        return Ok(None);
-    }
+    let (id, editing) = (entry.id, Actor::of(request)?.editing(kind).await?);
     let showed = Showed {
         named: entry.parent_id.0.filter(|_| kind == Kind::Page),
         shown: shown_parent(kind, request, editing.sight(), &entry).await?,
@@ -1842,6 +1967,13 @@ pub(crate) async fn update<U: AdminUser>(
                 saved => break saved,
             }
         };
+        // The versions beyond the setting are deleted once the save that added one is made.
+        if let Ok(Ok(Saved::Done {
+            entry, reworded: true, ..
+        })) = &saved
+        {
+            prune::later(*entry).await;
+        }
 
         slug_taken(saved)
     })

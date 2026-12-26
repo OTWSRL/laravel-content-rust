@@ -1,10 +1,13 @@
 //! The example site's own pages: what they print of an entry that something else wrote.
 
+use app::models::Account;
 use laravel::db::{self, values};
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use otwdesign_content::{Kind, TABLE, published};
+use otwdesign_content::{Entry, Kind, Status, TABLE, published};
 use serde_json::json;
+use spatie_permission::HasRoles;
 use spatie_tags::{HasTags, Tags};
 
 /// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
@@ -264,6 +267,154 @@ async fn a_category_and_a_tag_have_a_page_and_are_linked_as_text(app: Applicatio
         "/category/%00",
     ] {
         app.get(path).await.assert_not_found();
+    }
+
+    Ok(())
+}
+
+/// The site's own page of a post and of a page, for a visitor and as a preview: the title, the picture, the excerpt, the
+/// text and what a post is filed under. A preview has what is typed in the words, and the rest as it was saved.
+#[laravel::test(app = create)]
+async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Application) -> laravel::Result<()> {
+    otwdesign_admin::install().await?;
+    let editor = create!(Account {
+        name: "Eve",
+        email: "eve@example.test",
+        password: "only-for-this-test-1",
+        staff: false,
+    })
+    .await?;
+    editor.assign_role("editor").await?;
+    let session = app
+        .post("/admin/login")
+        .form([("email", "eve@example.test"), ("password", "only-for-this-test-1")])
+        .await;
+    let add = async |screen: &str, more: &[(&str, &str)]| {
+        let mut sent = vec![
+            ("values[title]", "Summer & sun"),
+            ("values[body]", "<p>At <em>noon</em>.</p>"),
+            ("values[excerpt]", "In short <b>"),
+            ("values[featured_media]", "2"),
+            ("values[status]", "draft"),
+        ];
+        sent.extend_from_slice(more);
+        app.post(format!("/admin/{screen}"))
+            .form(sent)
+            .with_cookies_from(&session)
+            .await
+            .assert_redirect_to(format!("/admin/{screen}"));
+    };
+    add("posts", &[("values[tags]", "Beach, R&B")]).await;
+    add("pages", &[("values[menu_order]", "0")]).await;
+
+    for (kind, screen, address, filed) in [
+        (
+            Kind::Post,
+            "posts",
+            "/blog/summer-sun",
+            "<p>In <a href=\"/category/uncategorized\">Uncategorized</a></p><p>Tagged <a href=\"/tag/beach\">Beach</a>, <a \
+             href=\"/tag/rb\">R&amp;B</a></p>",
+        ),
+        (Kind::Page, "pages", "/summer-sun", ""),
+    ] {
+        let entry = Entry::query()
+            .filter(Entry::kind.eq(kind))
+            .first()
+            .await?
+            .expect("added");
+        let drawn = |title: &str, excerpt: &str, body: &str| {
+            format!("<h1>{title}</h1><img src=\"/pictures/sea.svg\" alt=\"Sea\"><p><em>{excerpt}</em></p>{body}{filed}")
+        };
+        let saved = drawn("Summer &amp; sun", "In short &lt;b&gt;", "<p>At <em>noon</em>.</p>");
+        let preview = async |mark: &str| {
+            let address = format!("/admin/{screen}/{}/preview{mark}", entry.id);
+            app.get(address).with_cookies_from(&session).await
+        };
+
+        // A draft has its page for whoever may edit it, and for no visitor.
+        app.get(address).await.assert_not_found();
+        assert_eq!(preview("").await.text(), saved);
+        let kept = app
+            .post(format!("/admin/{screen}/{}/autosave", entry.id))
+            .json(json!({ "values": { "title": "Autumn", "body": "<p>At dusk.</p>", "excerpt": "Shorter" } }))
+            .header("accept", "application/json")
+            .with_cookies_from(&session)
+            .await;
+        let mark = format!("/{}", kept.json()["mark"].as_str().expect("a mark"));
+        let typed = preview(&mark).await;
+        assert_eq!(typed.text(), drawn("Autumn", "Shorter", "<p>At dusk.</p>"));
+        for (name, value) in [
+            ("cache-control", "no-store, private"),
+            ("x-robots-tag", "noindex, nofollow"),
+        ] {
+            assert_eq!(typed.headers()[name], value);
+        }
+
+        // Published, a visitor's page is the same page, with what was saved.
+        let mut entry = entry.clone();
+        update!(entry {
+            status: Status::Publish,
+            slug: "summer-sun"
+        })
+        .await?;
+        let visitor = app.get(address).await;
+        assert_eq!(visitor.text(), saved);
+        assert!(visitor.headers().get("x-robots-tag").is_none());
+    }
+
+    Ok(())
+}
+
+/// What somebody typed who may not write any HTML runs in nobody's browser by a preview: of an Editor who looks at what
+/// a Contributor hands in, that is, with the scripts in every text there is.
+#[laravel::test(app = create)]
+async fn a_preview_runs_nothing_that_a_contributor_typed(app: Application) -> laravel::Result<()> {
+    otwdesign_admin::install().await?;
+    let enter = async |role: &str| {
+        let email = format!("{role}@example.test");
+        let account = create!(Account {
+            name: role,
+            email: email.as_str(),
+            password: "only-for-this-test-1",
+            staff: false,
+        })
+        .await?;
+        account.assign_role(role).await?;
+        let session = app
+            .post("/admin/login")
+            .form([("email", email.as_str()), ("password", "only-for-this-test-1")])
+            .await;
+
+        Ok::<_, laravel::Error>(session)
+    };
+    let (contributor, editor) = (enter("contributor").await?, enter("editor").await?);
+    let script = "</p><script>steal()</script><img src=x onerror=steal()><a href=\"javascript:steal()\">x</a>";
+    app.post("/admin/posts")
+        .form([
+            ("values[title]", script),
+            ("values[body]", script),
+            ("values[excerpt]", script),
+            ("values[tags]", script),
+            ("values[status]", "pending"),
+        ])
+        .with_cookies_from(&contributor)
+        .await
+        .assert_redirect_to("/admin/posts");
+    let id = Entry::query().first().await?.expect("handed in").id;
+
+    let preview = app
+        .get(format!("/admin/posts/{id}/preview"))
+        .with_cookies_from(&editor)
+        .await;
+    preview.assert_ok();
+    let page = preview.text();
+    assert_eq!(
+        page.matches("&lt;script&gt;").count(),
+        3,
+        "as text, three times: {page}"
+    );
+    for runs in ["<script", "onerror=steal()>", "href=\"javascript:"] {
+        assert!(!page.contains(runs), "{runs}: {page}");
     }
 
     Ok(())

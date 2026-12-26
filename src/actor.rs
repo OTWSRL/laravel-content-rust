@@ -31,7 +31,7 @@ fn key<U: AdminUser>(id: i64) -> Option<U::Key> {
 
 /// The number `id` is the spelling of: the digits it is written with, and nothing else. `07`
 /// and `+7` are nobody's key, where a looser reading would make each of them user `7`.
-fn spelled(id: &str) -> Option<i64> {
+pub(crate) fn spelled(id: &str) -> Option<i64> {
     <i64 as IntegerKey>::spelled(id)
 }
 
@@ -225,6 +225,8 @@ pub(crate) enum Door<'a> {
     Add,
     /// A save of an entry's form.
     Save,
+    /// What is typed into an entry's form, kept without a save.
+    Autosave,
     /// The bulk action with this key.
     Bulk(&'a str),
     /// Any change of the categories or of the tags.
@@ -238,7 +240,7 @@ impl Door<'_> {
     fn asks(self, kind: Kind) -> Vec<&'static str> {
         let screen = match self {
             Self::Add => vec![let_in(kind, Action::Create)],
-            Self::Save => vec![let_in(kind, Action::Edit)],
+            Self::Save | Self::Autosave => vec![let_in(kind, Action::Edit)],
             Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
             Self::Terms => vec![MANAGE_CATEGORIES],
         };
@@ -269,9 +271,23 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// account may enter the admin, and that it may use the screen. What the entry asks of its
 /// writer is the caller's to ask next, of the same reading, and so is whether what let the body
 /// through unfiltered still holds ([`Entered::body_stands`]), for a change that stores one.
+///
+/// An autosave holds the person's own row from here on, and holds it alone: it is deleted with them, and one that is
+/// written while they are being deleted would stay. Held with others, by the sixteen windows of one person at once, it
+/// would never be free: on PostgreSQL whoever has to hold it alone, to change the account or to delete it, is passed by
+/// everyone who holds it with others.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     let user = match key::<U>(entered.actor.id) {
-        Some(key) => U::admin_users().filter(U::META.key.eq(key)).first().await?,
+        Some(key) => {
+            let user = U::admin_users().filter(U::META.key.eq(key));
+            let user = if door == Door::Autosave {
+                user.lock_for_update()
+            } else {
+                user
+            };
+
+            user.first().await?
+        }
         None => None,
     };
     let Some(user) = user else {

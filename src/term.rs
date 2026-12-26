@@ -22,7 +22,7 @@ use laravel::model::Model;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::entry::{Entry, Loose, driver};
+use crate::entry::{Entry, Loose, driver, to_the_letter};
 use crate::filing;
 use crate::slug::{self, Slug};
 use crate::unfiled;
@@ -93,7 +93,7 @@ impl TermKind {
 pub(crate) fn is_a(kind: TermKind) -> Condition {
     let is = col("tags.type").eq(kind.name());
     if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
-        return is & db::expr(db::raw!("cast(tags.type as binary)")).eq(kind.name());
+        return is & to_the_letter("tags.type", kind.name());
     }
 
     is

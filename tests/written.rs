@@ -85,6 +85,12 @@ impl Statements {
     }
 }
 
+/// Whether a save ran this update. What the history notes in the background, how many versions are kept, is no part of
+/// one.
+fn is_an_update(sql: &str) -> bool {
+    sql.to_lowercase().starts_with("update") && !sql.contains("revisions_kept")
+}
+
 /// How many statements read one body back: one on every server, none on SQLite.
 fn reads_back() -> usize {
     usize::from(driver() != "sqlite")
@@ -193,15 +199,8 @@ async fn a_body_is_read_back_where_it_was_written(app: Application) -> laravel::
 /// A connection that hands the server other characters than the body's: the row then holds
 /// something else than was written, in strict mode and with no error. The add is undone and the
 /// row removed; the save is undone, title and all, and the body the row held is put back.
-///
-/// On MySQL. MariaDB refuses this package's own comparisons on such a connection (`utf8mb4_bin`
-/// is no collation of `latin1`), so nothing of Posts and Pages works there to begin with; its
-/// turn is the test after this one.
 #[laravel::test(app = in_latin1)]
 async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -> laravel::Result<()> {
-    if driver() == "mariadb" {
-        return Ok(());
-    }
     let people = people().await?;
     let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
     let own = with_a_body(&people.author, "Art's draft").await?;
@@ -237,10 +236,7 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
         assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN);
         assert_eq!((now.title.as_str(), now.body.as_str()), ("Art's draft", KEPT));
         // The body the row held is written back before the transaction is ended.
-        let updates = ran
-            .iter()
-            .filter(|sql| sql.to_lowercase().starts_with("update"))
-            .count();
+        let updates = ran.iter().filter(|sql| is_an_update(sql)).count();
         assert_eq!(updates, 2, "{ran:?}");
         // An editor's body is read back like anyone's, and refused the same way.
         let answered = add(&app, &eves, "Eve adds", ACCENTED).await;
@@ -271,6 +267,59 @@ async fn a_body_the_row_does_not_hold_as_written_is_not_kept(app: Application) -
     // A body of plain letters is the same in both character sets, and is stored.
     add(&app, &arts, "Art adds plainly", WRITTEN).await.assert_redirect();
     assert_eq!(titled("Art adds plainly").await?.expect("the add").body, WRITTEN);
+
+    Ok(())
+}
+
+/// The connection that changes what it is sent and says nothing, on the server the tests run on.
+fn changing() -> Application {
+    if driver() == "mariadb" {
+        reads_utf8mb3()
+    } else {
+        in_latin1()
+    }
+}
+
+/// What somebody types is kept as they typed it, or it isn't kept, and they hear why: beside an entry, where what was
+/// kept before stays, and as the draft a new form becomes.
+#[laravel::test(app = changing)]
+async fn what_is_typed_is_kept_as_it_was_written_or_not_at_all(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let arts = enter(&app, "Art").await;
+    let own = with_a_body(&people.author, "Art's draft").await?;
+    let types = async |path: &str, title: &str, body: &str| {
+        app.post(path)
+            .json(serde_json::json!({
+                "form": "0123456789abcdef0123456789abcdef",
+                "values": { "title": title, "body": body, "excerpt": "" },
+            }))
+            .header("accept", "application/json")
+            .with_cookies_from(&arts)
+            .await
+    };
+    let beside = format!("/admin/posts/{own}/autosave");
+    let odd = if driver() == "mariadb" { EMOJI } else { ACCENTED };
+    types(&beside, "Typed", WRITTEN).await.assert_ok();
+
+    let answered = [
+        types(&beside, "Typed on", odd).await,
+        types("/admin/posts/autosave", "A new one", odd).await,
+    ];
+    let kept: Vec<String> = db::table("content_autosaves").pluck("title").await?;
+    if mysql_or_mariadb() {
+        for answer in &answered {
+            assert_eq!(answer.status().as_u16(), 422, "{}", answer.text());
+            assert_eq!(answer.json()["errors"]["body"][0], NOT_AS_WRITTEN);
+        }
+        assert_eq!(kept, ["Typed"]);
+        assert!(titled("A new one").await?.is_none());
+    } else {
+        for answer in &answered {
+            answer.assert_ok();
+        }
+        assert_eq!(kept, ["Typed on"]);
+        assert_eq!(titled("A new one").await?.expect("the draft").body, odd);
+    }
 
     Ok(())
 }
@@ -334,10 +383,7 @@ async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> lar
         }
     }
     assert!(titled("Art adds").await?.is_none(), "nothing of the add is stored");
-    // A save is answered with the form or with the server's error; the entry is as it was.
-    // (On MariaDB a save on such a connection is the server's error whatever the body: the
-    // package's own comparisons name a collation the connection hasn't. The test after this
-    // one saves on a connection that only reads its statements so.)
+    // A save is answered with the form, on MySQL with the server's error; the entry is as it was.
     save(&app, &arts, own, "Art saves", EMOJI).await;
     let now = stored(own).await?.unwrap();
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Art's draft", KEPT));
@@ -411,10 +457,7 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
             assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
             // The body the row held is written back before the transaction is ended: a table
             // whose engine undoes nothing would keep the new one otherwise.
-            let updates = ran
-                .iter()
-                .filter(|sql| sql.to_lowercase().starts_with("update"))
-                .count();
+            let updates = ran.iter().filter(|sql| is_an_update(sql)).count();
             assert_eq!(updates, 2, "{title}: {ran:?}");
         } else {
             answered.assert_server_error();
@@ -486,10 +529,7 @@ async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel:
         let ran = statements.take();
         let now = stored(own).await?.unwrap();
         assert_eq!((now.title.as_str(), now.body.as_str()), (title, whole), "{name}");
-        let updates: Vec<&String> = ran
-            .iter()
-            .filter(|sql| sql.to_lowercase().starts_with("update"))
-            .collect();
+        let updates: Vec<&String> = ran.iter().filter(|sql| is_an_update(sql)).collect();
         assert_eq!(updates.len(), 1, "{name}: {ran:?}");
         assert!(
             updates[0].contains("title") && !updates[0].contains("body"),
@@ -868,6 +908,59 @@ async fn the_command_reads_bodies_under_a_bound(app: Application) -> laravel::Re
     // The sizes, twice (the four entries, and no more); the bodies of the first two together
     // (six megabytes), and the third's by itself; never the one past the bound.
     assert_eq!(ran.len(), 4, "{ran:?}");
+
+    Ok(())
+}
+
+/// A connection that speaks another character set than the tables are in is one the panel works on: its lists, its forms,
+/// a save, what is typed, and what the site reads. What the package compares to the letter it compares there too, whatever
+/// collations the connection has.
+#[laravel::test]
+async fn the_panel_works_on_a_connection_in_another_character_set() -> laravel::Result<()> {
+    for (connection, app) in [("latin1", in_latin1()), ("utf8mb3", in_utf8mb3())] {
+        app.scope(async || {
+            let people = people().await?;
+            let eves = enter(&app, "Eve").await;
+            let own = with_a_body(&people.author, "Art's draft").await?;
+            let edit = format!("/admin/posts/{own}/edit");
+
+            for path in [
+                "/admin",
+                "/admin/posts",
+                "/admin/posts?view=publish&s=art&author=1&month=2026-12",
+                "/admin/posts?view=trash",
+                "/admin/posts/new",
+                &edit,
+                "/admin/pages",
+                "/admin/pages/new",
+                "/admin/categories",
+                "/admin/tags",
+            ] {
+                let answer = visit(&app, &eves, path).await;
+                assert_eq!(
+                    answer.status().as_u16(),
+                    200,
+                    "{path} in {connection}: {}",
+                    answer.text()
+                );
+            }
+            save(&app, &eves, own, "Saved", WRITTEN).await.assert_redirect_to(&edit);
+            assert_eq!(stored(own).await?.unwrap().title, "Saved");
+            app.post(format!("/admin/posts/{own}/autosave"))
+                .json(serde_json::json!({ "values": { "title": "Typed", "body": WRITTEN, "excerpt": "" } }))
+                .header("accept", "application/json")
+                .with_cookies_from(&eves)
+                .await
+                .assert_ok();
+            visit(&app, &eves, &edit).await.assert_ok();
+            bulk(&app, &eves, "posts", "trash", &[own]).await.assert_redirect();
+            assert_eq!(stored(own).await?.unwrap().status, Status::Trash);
+            assert_eq!(otwdesign_content::published(Kind::Post).get().await?.len(), 0);
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
 
     Ok(())
 }

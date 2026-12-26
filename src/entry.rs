@@ -6,6 +6,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::on_site::refuse_to_save;
 use crate::rules::{Sight, Standing};
 use crate::when::Zone;
 
@@ -172,6 +173,7 @@ impl Hooks for Entry {
     }
 
     async fn updating(&mut self, _: &Changes<Self>) -> laravel::Result<()> {
+        refuse_to_save()?;
         self.month = Zone::of_application().month(self.published_at);
         self.public_slug = public_slug(self.status, &self.slug);
 
@@ -203,7 +205,7 @@ impl Entry {
         standing.status == Status::Publish && !standing.is_public(laravel::now().timestamp())
     }
 
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         let dated = [self.published_at, self.created_at, self.updated_at]
             .into_iter()
             .all(|date| (earliest()..=latest()).contains(&date));
@@ -260,7 +262,20 @@ const STATUSES: [Status; 4] = [Status::Draft, Status::Pending, Status::Publish, 
 /// the status `publish`; the second asking takes the spelling as it is written. So a row that
 /// something else stored under a status of its own is that status on no database.
 fn spelled(column: &'static str, status: Status) -> Condition {
-    db::col(column).eq(status.name()) & db::col(column).like_case_sensitive(status.name())
+    db::col(column).eq(status.name()) & to_the_letter(column, status.name())
+}
+
+/// Whether `column` holds `name` letter for letter.
+///
+/// MySQL and MariaDB compare the bytes. A comparison in a collation of the package's choosing is refused by a server
+/// whose connection speaks another character set, `latin1` or `utf8mb3`, and then nothing of the package works there.
+pub(crate) fn to_the_letter(column: &'static str, name: &'static str) -> Condition {
+    match driver() {
+        Some(Driver::MySql | Driver::MariaDb) => {
+            db::expr(db::raw!(AssertSqlSafe(format!("cast({column} as binary)")))).eq(name)
+        }
+        _ => db::col(column).like_case_sensitive(name),
+    }
 }
 
 /// The database the entries are on.
@@ -435,7 +450,7 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
 /// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
 /// a type this version doesn't know is of neither kind: no screen and no reading finds it.
 pub(crate) fn of_kind(kind: Kind) -> Condition {
-    Entry::kind.eq(kind) & db::col("type").like_case_sensitive(kind.name())
+    Entry::kind.eq(kind) & to_the_letter("type", kind.name())
 }
 
 /// The published entries of one kind, newest first: what the application's own pages may show.

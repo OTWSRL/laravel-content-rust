@@ -462,6 +462,256 @@ def standing_lost_while_a_save_waits(number):
     expect(scenario, "the entry after the password was set anew", row(entry), (title, "draft", 0))
 
 
+def typed(session, entry, title, body="", excerpt="", screen="posts"):
+    """Keeps what is typed into an entry's form, as its page does once a minute: the status, and the answer."""
+    form = {"values[title]": title, "values[body]": body, "values[excerpt]": excerpt}
+    data = urllib.parse.urlencode(form).encode()
+    request = urllib.request.Request(f"{BASE}/admin/{screen}/{entry}/autosave", data=data, method="POST")
+    for name, value in (("Accept", "application/json"), ("Sec-Fetch-Site", "same-origin"), ("Origin", BASE)):
+        request.add_header(name, value)
+    try:
+        answer = session.open(request)
+        return answer.status, json.loads(answer.read().decode())
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def autosaves(entry):
+    """What is kept beside the entry: whose it is, and its title."""
+    return sql(f"select concat(user_id, '|', title) from content_autosaves where entry_id = {entry} order by user_id")
+
+
+def versions(entry):
+    """The titles of the entry's earlier versions, the oldest first."""
+    return sql(f"select title from content_revisions where entry_id = {entry} order by id")
+
+
+def an_autosave_beside_a_change_of_its_entry(number):
+    """While a contributor's draft is being published, scheduled, trashed or given to somebody else, by a change that
+    holds its row, what the contributor types is kept at once: it waits for no change of the entry, and no change waits
+    for it. It is judged by what the entry is until then. From then on the contributor's next one is refused, what is
+    kept is shown to nobody, and nothing of the entry has changed by it."""
+    scenario = "an autosave beside a change of its entry"
+    cys = login("contributor@example.test")
+    title = f"{RUN} typed {number}"
+    entry = add(cys, title)
+    # A row that is there already: the first one asks the entry's row whether there is an entry.
+    expect(scenario, "the first autosave", typed(cys, entry, "Typed")[0], 200)
+    before = (f"status = 'draft', public_slug = null, trashed_status = null, author_id = {CY}, "
+              f"published_at = '2026-12-01 00:00:00'")
+    for what, change, wanted in [
+        ("published", "status = 'publish', public_slug = slug", 403),
+        ("scheduled", "status = 'publish', public_slug = slug, published_at = '2199-01-01 00:00:00'", 403),
+        ("in the Trash", "status = 'trash', trashed_status = 'draft'", 404),
+        ("somebody else's", f"author_id = {PEOPLE['editor@example.test']}", 404),
+    ]:
+        holder = Holder().take(entry)
+        holder.run(f"update {TABLE} set {change} where id = {entry}")
+        (status, _), unheld = answered_while(holder, lambda: typed(cys, entry, f"Typed while it is made {what}"))
+        expect(scenario, f"the autosave while the entry is made {what}, and that it didn't wait",
+               (status, unheld), (200, True))
+        said = [typed(cys, entry, "Typed too late")[0], opens(cys, f"/admin/posts/{entry}/revisions/autosave")]
+        expect(scenario, f"the next one, and a look at the one before, of an entry that is {what}", said, [wanted] * 2)
+        expect(scenario, f"what is kept of an entry that is {what}", autosaves(entry),
+               [f"{CY}|Typed while it is made {what}"])
+        expect(scenario, f"the title of an entry that is {what}", row(entry)[0], title)
+        sql(f"update {TABLE} set {before} where id = {entry}")
+
+    # Deleted for good in the same moment, with something kept beside it and without: there is no such entry, nothing
+    # is made, and nothing is left.
+    for kept in (True, False):
+        other = add(cys, f"{title} to go {kept}")
+        if kept:
+            expect(scenario, "the first autosave of it", typed(cys, other, "Typed")[0], 200)
+        holder = Holder().take(other)
+        holder.run(f"delete from {TABLE} where id = {other}")
+        (status, _), waited = answered_after(holder, lambda: typed(cys, other, "Typed too late"))
+        expect(scenario, "the autosave of an entry that is being deleted", (status, waited), (404, True))
+        expect(scenario, "what is left of an entry that was deleted", (autosaves(other), row(other)), ([], None))
+
+
+def standing_lost_while_an_autosave_waits(number):
+    """What a person types waits for their own account, which is being changed: their role goes, or their password is
+    set anew. It is refused, and nothing is kept."""
+    scenario = "an autosave of someone who lost their standing while it waited"
+    cys = login("contributor@example.test")
+    title = f"{RUN} typed by one who may not {number}"
+    entry = add(cys, title)
+    role_id, model_type = one(f"select concat(role_id, '|', model_type) from model_has_roles "
+                              f"where model_id = {CY}").split("|", 1)
+    keep = lambda: typed(cys, entry, "Typed too late")
+    for what, change, back in [
+        ("without their role", f"delete from model_has_roles where model_id = {CY}",
+         f"insert into model_has_roles (role_id, model_type, model_id) values ({role_id}, '{model_type}', {CY})"),
+        ("with another password", f"update accounts set password = 'set-anew-by-a-manager' where id = {CY}",
+         f"update accounts set password = '{HASH}' where id = {CY}"),
+    ]:
+        try:
+            (status, _), waited = answered_after(Holder().take(CY, "accounts"), keep, change)
+        finally:
+            sql(back)
+        expect(scenario, f"the autosave of someone {what}, and that it waited", (status, waited), (403, True))
+        expect(scenario, f"what is kept for someone {what}", autosaves(entry), [])
+        cys = login("contributor@example.test")
+    # What the entry is by then is asked behind that wait, too.
+    before = f"status = 'draft', public_slug = null, trashed_status = null, author_id = {CY}"
+    for what, change, wanted in [
+        ("published", "status = 'publish', public_slug = slug", 403),
+        ("in the Trash", "status = 'trash', trashed_status = 'draft'", 404),
+        ("somebody else's", f"author_id = {PEOPLE['editor@example.test']}", 404),
+    ]:
+        (status, _), waited = answered_after(Holder().take(CY, "accounts"), keep,
+                                             f"update {TABLE} set {change} where id = {entry}")
+        expect(scenario, f"the autosave of an entry that is {what} by then", (status, waited), (wanted, True))
+        expect(scenario, f"what is kept of an entry that is {what} by then", autosaves(entry), [])
+        sql(f"update {TABLE} set {before} where id = {entry}")
+    # And so is the text it holds: one that an editor wrote, with a script, comes back from its author's page as it is
+    # stored. Cleaned meanwhile, it isn't kept for somebody who may write none.
+    script = "<p>Kept</p><script>run()</script>"
+    sql(f"update {TABLE} set body = '{script}' where id = {entry}")
+    (status, _), waited = answered_after(Holder().take(CY, "accounts"), lambda: typed(cys, entry, "Typed", script),
+                                         f"update {TABLE} set body = '<p>Kept</p>' where id = {entry}")
+    expect(scenario, "the autosave of a script that was taken out", (status, waited, autosaves(entry)), (409, True, []))
+    (status, answer), waited = answered_after(Holder().take(CY, "accounts"), keep)
+    expect(scenario, "the autosave with nothing in its way", (status, waited, "mark" in answer), (200, True, True))
+
+
+def a_writer_deleted_while_their_autosave_waits(number):
+    """The account goes while what it typed waits for it: nothing is kept under a key that is nobody's."""
+    scenario = "a writer deleted while their autosave waits"
+    title = f"{RUN} of one who goes {number}"
+    entry = add(login("editor@example.test"), title)
+    email = f"{RUN}-{number}@example.test"
+    columns = "name, email, password, staff"
+    sql(f"insert into accounts ({columns}) select 'Gone', '{email}', password, staff from accounts where id = {CY}")
+    gone = int(one(f"select id from accounts where email = '{email}'"))
+    sql(f"insert into model_has_roles (role_id, model_type, model_id) select role_id, model_type, {gone} "
+        f"from model_has_roles where model_id = {PEOPLE['editor@example.test']}")
+    session = login(email)
+    expect(scenario, "the first autosave", (typed(session, entry, "Typed")[0], len(autosaves(entry))), (200, 1))
+    holder = Holder()
+    holder.run(f"delete from accounts where id = {gone}")
+    # What the deletion takes with it, as the package's own listener does inside it.
+    holder.run(f"delete from content_autosaves where user_id = {gone}")
+    (status, _), waited = answered_after(holder, lambda: typed(session, entry, "Typed too late"))
+    expect(scenario, "the autosave waited for the account, and its answer", (waited, status), (True, 403))
+    expect(scenario, "what is kept", autosaves(entry), [])
+    sql(f"delete from model_has_roles where model_id = {gone}")
+
+
+def an_autosave_passes_nobody_who_waits(number):
+    """Somebody waits to change an account whose row is held. An autosave of that person's that comes then stands in
+    line behind the change. Held with others, the row would be the autosave's at once on PostgreSQL, and the next one's
+    after it: whoever waits to hold it alone would wait for as long as somebody types."""
+    scenario = "an autosave beside a change that waits for the account"
+    cys = login("contributor@example.test")
+    entry = add(cys, f"{RUN} in line {number}")
+    first, change = Holder(), Holder()
+    held = first.run(f"select id from accounts where id = {CY} {'lock in share mode' if MARIADB else 'for share'}")
+    assert held == [str(CY)], f"the session did not take the row of {CY}: {held}"
+    changed = change.send(f"update accounts set name = name where id = {CY}")
+    once_one_waits()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        autosave = pool.submit(typed, cys, entry, "Typed")
+        concurrent.futures.wait([autosave], timeout=2)
+        expect(scenario, "whether the autosave went first", autosave.done(), False)
+        first.let_go()
+        change.answer(changed)
+        change.let_go()
+        expect(scenario, "its answer, and what is kept", (autosave.result()[0], autosaves(entry)), (200, [f"{CY}|Typed"]))
+
+
+def what_somebody_types_keeps_nobody_waiting(number):
+    """Sixteen windows of one person send what is typed into one entry as fast as they are answered. An editor's saves
+    of the entry, and changes of the person's account, come through beside them. (While an autosave held both with
+    others, PostgreSQL let each next one pass whoever had to hold them alone: an editor's save was given up after eight
+    seconds, and a change of the account took ten.)"""
+    scenario = "what somebody types beside an editor's saves"
+    cys = [login("contributor@example.test") for _ in range(16)]
+    eves = login("editor@example.test")
+    entry = add(cys[0], f"{RUN} busy {number}")
+    body = "<p>" + "Words and more words. " * 9000 + "</p>"
+    # Whoever is passed over waits until the typing ends: it goes on for twice as long as anybody may wait.
+    most = 3
+    ends, kept, slowest = time.monotonic() + 2 * most, [], {"save": 0.0, "account": 0.0}
+
+    def types(session):
+        turn = 0
+        while time.monotonic() < ends:
+            turn += 1
+            kept.append(typed(session, entry, f"Typed {turn}", body)[0])
+
+    def timed(what, send):
+        while time.monotonic() < ends:
+            began = time.monotonic()
+            send()
+            slowest[what] = max(slowest[what], time.monotonic() - began)
+
+    title = f"{RUN} busy {number}"
+    saved = lambda: expect(scenario, "the editor's save", call(eves, "PUT", f"/admin/posts/{entry}/edit",
+                                                              fields(title))[0], 302)
+    threads = [threading.Thread(target=types, args=(session,)) for session in cys]
+    threads += [threading.Thread(target=timed, args=("save", saved)),
+                threading.Thread(target=timed, args=("account", lambda: sql(f"update accounts set staff = staff, "
+                                                                            f"name = name where id = {CY}")))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    expect(scenario, "the autosaves' answers", set(kept), {200})
+    for what, took in slowest.items():
+        if took > most:
+            wrong.append(f"{scenario}: the {what} took {took:.1f}s beside {len(kept)} autosaves")
+
+
+def saves_of_one_entry_at_once_leave_every_version(number):
+    """Eight saves of one entry in the same moment, each with its own title: whatever their order, every title but
+    the last is an earlier version, and none is there twice."""
+    scenario = "eight saves of one entry at once"
+    people = [login(email) for email in ("editor@example.test", "admin@example.test")]
+    title = f"{RUN} reworded {number}"
+    entry = add(people[0], title)
+    names = [f"{title} by {which}" for which in range(8)]
+    answers = at_once(8, lambda which: call(people[which % 2], "PUT", f"/admin/posts/{entry}/edit",
+                                            fields(names[which], body=f"<p>{which}</p>"))[0])
+    expect(scenario, "the answers", answers, [302] * 8)
+    there = versions(entry)
+    expect(scenario, "the first version", there[:1], [title])
+    expect(scenario, "every title, in a version or in the entry", sorted([*there, row(entry)[0]]), sorted([title, *names]))
+    # Each version names whoever wrote it: an even one the editor, an odd one the administrator.
+    wrote = [PEOPLE["editor@example.test"], PEOPLE["admin@example.test"]]
+    by = sql(f"select concat(title, '|', written_by) from content_revisions where entry_id = {entry} order by id")
+    expect(scenario, "who wrote each", by,
+           [f"{name}|{wrote[0] if name == title else wrote[int(name[-1]) % 2]}" for name in there])
+
+
+def two_windows_and_a_save_at_once(number):
+    """One person types in two windows, eight autosaves at once, while somebody else saves the entry and the entry's
+    neighbours are saved: one row is kept for them, nothing fails, and the database ends no transaction."""
+    scenario = "autosaves of one person at once, beside saves"
+    eves, adas = login("editor@example.test"), login("admin@example.test")
+    title = f"{RUN} windows {number}"
+    entries = [add(eves, f"{title} {which}") for which in range(5)]
+    ended = deadlocks()
+
+    def one_of_them(which):
+        if which < 8:
+            return typed(eves, entries[0], f"Typed {which}", f"<p>{which}</p>" * 400)[0]
+        entry = entries[(which - 8) % 5]
+        return call(adas, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} saved {which}"))[0]
+
+    for _ in range(3):
+        answers = at_once(18, one_of_them)
+        expect(scenario, "the answers", sorted(answers), [200] * 8 + [302] * 10)
+        kept = sql(f"select concat(user_id, '|', title, '|', substr(body, 1, 8)) from content_autosaves "
+                   f"where entry_id = {entries[0]}")
+        expect(scenario, "how many are kept", len(kept), 1)
+        whose, words, body = kept[0].split("|")
+        expect(scenario, "whose it is, and that it is of one window", (int(whose), f"<p>{words[-1]}</p>"),
+               (PEOPLE["editor@example.test"], body))
+    expect(scenario, "the transactions the server ended", deadlocks() - ended, 0)
+
+
 def at_once(count, send):
     """Sends `send(number)` `count` times at the same moment, and returns the answers."""
     answers = []
@@ -1901,6 +2151,13 @@ SCENARIOS = [
     a_body_cleaned_while_a_save_waits,
     changed_while_a_form_was_open,
     standing_lost_while_a_save_waits,
+    an_autosave_beside_a_change_of_its_entry,
+    standing_lost_while_an_autosave_waits,
+    a_writer_deleted_while_their_autosave_waits,
+    an_autosave_passes_nobody_who_waits,
+    what_somebody_types_keeps_nobody_waiting,
+    saves_of_one_entry_at_once_leave_every_version,
+    two_windows_and_a_save_at_once,
     many_adds_of_one_title,
     pages_moved_under_each_other,
     a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing,
