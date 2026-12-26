@@ -788,6 +788,19 @@ async fn an_address_that_is_none_stops_the_start() {
         let failed = seen_at(post, page, content()).create().boot().await.expect_err(said);
         assert!(failed.to_string().ends_with(said), "{failed}");
     }
+    // What stops the start is logged, and a password is in no log, whatever else is wrong with the address.
+    for address in [
+        "https://me:only-mine@example.test/{slug}",
+        "https://me:only-mine@example.test/blog",
+    ] {
+        let failed = seen_at(address, "", content()).create().boot().await;
+        let said = failed.expect_err("an address with a password in it").to_string();
+        assert!(
+            said.contains("CONTENT_POST_ADDRESS is an address with an `@` in it, which has"),
+            "{said}"
+        );
+        assert!(!said.contains("only-mine"), "{said}");
+    }
 }
 
 /// A row that something else wrote, in a shape the model can't read, has a form and no preview yet: that is no error.

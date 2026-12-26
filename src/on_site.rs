@@ -69,7 +69,15 @@ impl ContentConfig {
         written
             .map(|written| {
                 SiteAddress::new(written).map_err(|why| {
-                    format!("{setting} is `{written}`, which {why}. Or leave it unset, and nothing in the admin links there.")
+                    // This goes to the log, and what stands before an `@` may be a password.
+                    let shown = if written.contains('@') {
+                        "an address with an `@` in it".to_owned()
+                    } else {
+                        format!("`{written}`")
+                    };
+                    format!(
+                        "{setting} is {shown}, which {why}. Or leave it unset, and nothing in the admin links there."
+                    )
                 })
             })
             .transpose()
