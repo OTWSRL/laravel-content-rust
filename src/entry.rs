@@ -260,7 +260,20 @@ const STATUSES: [Status; 4] = [Status::Draft, Status::Pending, Status::Publish, 
 /// the status `publish`; the second asking takes the spelling as it is written. So a row that
 /// something else stored under a status of its own is that status on no database.
 fn spelled(column: &'static str, status: Status) -> Condition {
-    db::col(column).eq(status.name()) & db::col(column).like_case_sensitive(status.name())
+    db::col(column).eq(status.name()) & to_the_letter(column, status.name())
+}
+
+/// Whether `column` holds `name` letter for letter.
+///
+/// MySQL and MariaDB compare the bytes. A comparison in a collation of the package's choosing is refused by a server
+/// whose connection speaks another character set, `latin1` or `utf8mb3`, and then nothing of the package works there.
+pub(crate) fn to_the_letter(column: &'static str, name: &'static str) -> Condition {
+    match driver() {
+        Some(Driver::MySql | Driver::MariaDb) => {
+            db::expr(db::raw!(AssertSqlSafe(format!("cast({column} as binary)")))).eq(name)
+        }
+        _ => db::col(column).like_case_sensitive(name),
+    }
 }
 
 /// The database the entries are on.
@@ -435,7 +448,7 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
 /// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
 /// a type this version doesn't know is of neither kind: no screen and no reading finds it.
 pub(crate) fn of_kind(kind: Kind) -> Condition {
-    Entry::kind.eq(kind) & db::col("type").like_case_sensitive(kind.name())
+    Entry::kind.eq(kind) & to_the_letter("type", kind.name())
 }
 
 /// The published entries of one kind, newest first: what the application's own pages may show.
