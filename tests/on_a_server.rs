@@ -103,6 +103,74 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Two posts are saved with one new tag, whose address other names have, the first as well as all with a number behind
+/// it or the first alone. The first of the two waits for its category once it has looked for the name, and the other
+/// makes the tag meanwhile: it is one tag, on both.
+#[laravel::test]
+async fn a_tag_that_is_made_meanwhile_is_not_made_beside_it() -> laravel::Result<()> {
+    with_a_database("content_made_meanwhile", str::to_owned, async |app| {
+        let eve = account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let news = add_category(app, &eves, "News", None).await?;
+        let filed = news.to_string();
+        let vowels = |plain: &'static str| {
+            [plain; 5]
+                .into_iter()
+                .zip(["\u{300}", "\u{301}", "\u{302}", "\u{303}", "\u{308}"])
+                .map(|(plain, accent)| format!("{plain}{accent}"))
+        };
+        let every: Vec<String> = vowels("a")
+            .flat_map(|first| vowels("o").map(move |second| format!("m{first}ng{second}")))
+            .take(21)
+            .collect();
+        for (name, others) in [("rio", vec!["ri\u{f3}".to_owned()]), ("mango", every)] {
+            for other in &others {
+                add(app, &eves, "tags", &[("name", other)]).await.assert_redirect();
+            }
+            let waits = format!("Waits with {name}");
+            let post = plant(Kind::Post, &eve, &waits, Status::Draft, moment(NOW)).await?;
+            let (let_go, until) = oneshot::channel::<()>();
+            let holds = laravel::task::spawn(async move {
+                db::transaction(async |_| {
+                    let row = db::table("tags").filter(col("id").eq(news));
+                    row.lock_for_update().pluck::<i64>("id").await?;
+                    let _ = until.await;
+                    Ok(())
+                })
+                .await
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let first = [
+                ("title", &*waits),
+                ("status", "draft"),
+                ("tags", name),
+                ("categories", &*filed),
+            ];
+            let first = save(app, &eves, "posts", post.id, &first);
+            let second = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let title = format!("Goes with {name}");
+                let second = [("title", &*title), ("status", "draft"), ("tags", name)];
+                add(app, &eves, "posts", &second).await.assert_redirect();
+                let _ = let_go.send(());
+
+                titled(&title).await
+            };
+            let (first, second) = tokio::join!(first, second);
+            first.assert_redirect();
+            holds.await??;
+            let made = terms_called(TAG, name).await?;
+            assert_eq!(made.len(), 1, "{name} was made twice: {made:?}");
+            for post in [post.id, second?.id] {
+                assert_eq!(names_on(post).await?, [name], "{name}");
+            }
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 /// Something holds this package's table for long, as the making of an index does, while the application makes tags: it
 /// waits once for all of them, and not at all for the next.
 #[laravel::test]

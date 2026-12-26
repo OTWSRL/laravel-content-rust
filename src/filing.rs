@@ -583,6 +583,29 @@ pub(crate) async fn tag_named(name: &str, own: Option<i64>) -> laravel::Result<b
 /// where another than `own` has it. Past the last number it has a piece of the name's own key behind it: two changes
 /// that make the same name at once ask for the same slug still, so the index lets one of them make it.
 pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<String> {
+    Ok(free(kind, name, own).await?.slug)
+}
+
+/// [`free_slug`] for a tag that somebody types, of which there is one of a name. It was looked for before this, and
+/// another change may have made it since, under the slug this one would have been given: this change is run again then
+/// ([`Again`]), and finds it. The index refuses two that ask for one slug, and here the other's is seen as taken.
+pub(crate) async fn free_slug_of_one(name: &str) -> laravel::Result<String> {
+    let free = free(TermKind::Tag, name, None).await?;
+    if !free.is_first && tag_named(name, None).await? {
+        return Err(Again.into());
+    }
+
+    Ok(free.slug)
+}
+
+/// A slug that nothing has.
+struct Free {
+    slug: String,
+    /// Whether it is the one the name makes, with nothing behind it.
+    is_first: bool,
+}
+
+async fn free(kind: TermKind, name: &str, own: Option<i64>) -> laravel::Result<Free> {
     let base = term::slug_of(kind, name).await?.text;
     let candidates = slug::candidates(&base);
     let mut last = name_key(name);
@@ -595,8 +618,12 @@ pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> l
         // It was given to one that is called something else now.
         last = crate::form::last_resort(laravel::now().timestamp());
     }
+    let slug = slug::first_free(&base, &taken, &last);
 
-    Ok(slug::first_free(&base, &taken, &last))
+    Ok(Free {
+        is_first: slug == base,
+        slug,
+    })
 }
 
 /// The place behind the last one in Spatie's order, for the tags one change makes.
@@ -1489,7 +1516,7 @@ pub(crate) async fn file(entry: i64, was: &Filed, asked: &Asked) -> laravel::Res
             continue;
         }
         let slug = if *taken || look_again {
-            free_slug(TermKind::Tag, name, None).await?
+            free_slug_of_one(name).await?
         } else {
             slug.clone()
         };

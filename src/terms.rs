@@ -438,7 +438,13 @@ async fn name_taken(
 /// the first free one of those its name makes.
 async fn slug_for(kind: TermKind, asked: &Asked, own: Option<i64>) -> laravel::Result<Result<String, Invalid>> {
     if asked.slug.is_empty() {
-        return Ok(Ok(filing::free_slug(kind, &asked.name, own).await?));
+        // One that is there may share its name with another, and keeps it.
+        let free = match (kind, own) {
+            (TermKind::Tag, None) => filing::free_slug_of_one(&asked.name).await?,
+            _ => filing::free_slug(kind, &asked.name, own).await?,
+        };
+
+        return Ok(Ok(free));
     }
     let made = slug::made_from(&asked.slug, kind.noun().0, db::table(TERMS)).await?;
     if made.len() > slug::MAX {

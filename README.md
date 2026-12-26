@@ -830,9 +830,10 @@ Left as it is:
 - **A tag renamed while a post's form is open** makes that form out of date: the save says so and changes nothing,
   since the name in the box is no longer the tag's.
 - **Two tags can come to share a name**, when both are renamed to it in the same moment, or one is while a post
-  that types it is saved, or the application makes one of its own, in a change of its own, in the moment somebody types
-  it. Their slugs differ, and either can be renamed or deleted. Two that are ADDED here at once are one: the index on the
-  slug sees to that.
+  that types it is saved, or two are added in the same moment with different slugs typed, or the application makes one of
+  its own, in a change of its own, in the moment somebody types it. Their slugs differ, and either can be renamed or
+  deleted. Two that are typed on posts in the same moment are one, whatever other names have the address
+  (`a_tag_that_is_made_meanwhile_is_not_made_beside_it`).
 - **On SQLite, capitals outside the Latin alphabet are letters of their own** where tags are searched and suggested:
   `éc` doesn't find `Éclair` there. The three servers find it.
 - **A name is found by the language it was written for.** After `CONTENT_LOCALE` is changed on a site whose tags have

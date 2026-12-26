@@ -1377,6 +1377,20 @@ def a_name_past_the_numbers_typed_at_once(number):
     return added
 
 
+def a_tag_added_eight_times_at_once(number):
+    """One tag sent eight times at the same moment from the Tags screen, its address another's: it is there once, and
+    whoever comes second is told that there is one."""
+    scenario = "a tag whose address is another's added eight times at once"
+    eves = login("editor@example.test")
+    for take in "abcd":
+        call(eves, "POST", "/admin/tags", {"values[name]": f"{RUN} m\u00ednt {number} {take}"})
+        name = f"{RUN} mint {number} {take}"
+        at_once(8, lambda which: call(eves, "POST", "/admin/tags", {"values[name]": name}))
+        key = hashlib.sha256(name.encode()).hexdigest()
+        made = sql(f"select tag_id from content_terms where kind = 'content_tag' and name_key = '{key}'")
+        expect(scenario, "the tags made", len(made), 1)
+
+
 def categories_moved_under_each_other(number):
     """Categories moved under each other at the same moment, in the shapes the pages are: a pair, a ring of
     three, and two lines of five of which each top goes under the other's bottom. Every change of the tree
@@ -1900,6 +1914,7 @@ SCENARIOS = [
     a_change_that_waits_too_long_is_given_up_at_the_server_too,
     one_new_tag_typed_on_many_posts_at_once,
     a_name_past_the_numbers_typed_at_once,
+    a_tag_added_eight_times_at_once,
     categories_moved_under_each_other,
     categories_added_with_one_name_at_once,
     a_category_added_from_a_posts_form_eight_times_at_once,
