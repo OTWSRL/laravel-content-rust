@@ -776,8 +776,10 @@ have neither.
   made of its name; one that is given a type of the application's own is in no page and on no screen, and its row stays, so
   that it has its address again if it comes back. What this
   package writes for it is written after that change, never inside it, and can't make it fail. The application waits for it, a
-  moment for each tag. While something holds the table (an index that is being made), it waits five seconds, once: what it
-  makes in the next half minute is left without a row, which the log says. A listener of the
+  moment for each tag. While something holds the table (an index that is being made), it waits five seconds, once; and for many
+  tags together, such as an import of ten thousand in one change, it waits five seconds as well
+  (`a_pause_begins_after_one_that_is_slow_or_many_that_are_not`). What it makes in the next half minute is left without a
+  row, which the log says: run `content:mend-tags` then. A listener of the
   application's that makes or renames a tag inside a change of this package's (`listen_at_dispatch`) has its row with
   that change, and a post that was given the same name in its box carries that tag.
 - **A model of the application's own over Spatie's table** (`Tags::for_model`) is heard as `Tag` is when it is named in a
@@ -786,12 +788,21 @@ have neither.
   told, or that wasn't come to because an earlier listener of the application's failed after the same change. The Tags
   screen and a post that carries it show it; it has no address, and the box doesn't suggest it. It is given its row by the
   first who types its name on a post, or saves it on its screen, or by `cargo run -- content:mend-tags`, which does it for all of
-  them. The screens say in the log that there are some, once a minute at most.
+  them. Of several with one name whoever types it gets one, the first with the very name
+  (`one_of_many_tags_of_one_name_is_taken_in`). The screens say in the log that there are some, once a minute at most.
 - **`content:mend-tags` only adds.** It can be run while the site is, and any number of times, but not while a backup is being
   put back: rows made meanwhile are in the way of the backup's, whose addresses, parents and descriptions somebody wrote. That
   is why nothing of it begins by itself. It counts what is left of tags and entries that are gone, and takes that away with
   `--forget` alone, each looked at once more behind a lock. Where that is most of what there is, as with half a backup, it
   refuses, and does it with `--forget --most` (`entries_that_are_on_their_way_back_keep_what_they_carry`).
+- **A number that is given again.** Where a tag was deleted without looking after foreign keys and the numbers began anew, or where
+  a backup has put back `content_terms` and not yet `tags`, a new category or tag would get the number of one whose row is there.
+  This package makes none then, and says so in words: the row may be on its way back. If it isn't, `content:mend-tags --forget`
+  takes it away. What the application makes itself gets the number, and nothing of the row
+  (`a_number_that_is_given_again_brings_nothing_with_it`).
+- **Leave the default category to its screen.** A query that deletes it, or gives it another type, leaves its posts under none, and
+  nobody hears of it. A post that needs a default next makes one again, and the log says then that `content:file-posts` puts
+  the others under it (`the_log_says_when_the_default_category_was_lost`).
 - **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
   no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
   entry first, or run `content:mend-tags --forget`. (On MySQL and MariaDB one more way leaves such a row: a tag that somebody

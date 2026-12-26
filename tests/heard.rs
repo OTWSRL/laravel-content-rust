@@ -399,6 +399,56 @@ async fn a_model_nobody_told_of_is_taken_in_by_its_name(app: Application) -> lar
     Ok(())
 }
 
+/// A query made any number of tags of one name: whoever types it gets one of them, and waits for that one alone.
+#[laravel::test(app = create)]
+async fn one_of_many_tags_of_one_name_is_taken_in(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let labels = Tags::<Tag>::for_model::<Label>("en")?;
+    let mut rusts = Vec::new();
+    for name in ["RUST", "rust", "Rust", "Rust", "Rust"] {
+        rusts.push(labels.create(json!({ "en": name }), Some(TAG)).await?.id);
+    }
+    // The first of those with the very name.
+    let types = async |title: &str, name: &str| {
+        let post = [("title", title), ("status", "publish"), ("tags", name)];
+        add(&app, &eves, "posts", &post).await.assert_redirect();
+        let mut on_it = carried(titled(title).await?.id).await?;
+        on_it.retain(|id| rusts.contains(id));
+
+        Ok::<_, laravel::Error>(on_it)
+    };
+    assert_eq!(types("One", "Rust").await?, [rusts[2]]);
+    assert_eq!(db::table("content_terms").filter(col("kind").eq(TAG)).count().await?, 1);
+    assert_eq!(types("Two", "rust").await?, [rusts[2]]);
+    app.command("content:mend-tags").await.assert_exit_code(0);
+    assert_eq!(db::table("content_terms").filter(col("kind").eq(TAG)).count().await?, 5);
+
+    Ok(())
+}
+
+/// The database refuses the row of one: the command says that, and not that all is well.
+#[laravel::test(app = create)]
+async fn the_command_says_that_one_was_refused(app: Application) -> laravel::Result<()> {
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    let labels = Tags::<Tag>::for_model::<Label>("en")?;
+    labels.create(json!({ "en": "Rust" }), Some(TAG)).await?;
+    db::query!(
+        "create trigger no_rust before insert on content_terms when new.slug = 'rust' begin select raise(abort, 'no'); end"
+    )
+    .statement()
+    .await?;
+    let said = app.command("content:mend-tags").await;
+    said.assert_exit_code(1);
+    let said = format!("{}{}", said.output(), said.error_output());
+    assert!(said.contains("The database refused 1 of them"), "{said}");
+    assert!(!said.contains("is found by its name"), "{said}");
+
+    Ok(())
+}
+
 /// Two names that nobody can tell apart on any screen are one tag, for whoever types them and on the Tags screen.
 #[laravel::test(app = create)]
 async fn a_name_that_looks_like_another_is_that_one(app: Application) -> laravel::Result<()> {

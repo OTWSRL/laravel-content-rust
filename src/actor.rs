@@ -14,7 +14,7 @@ use tokio::task::AbortHandle;
 
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::Kind;
-use crate::filing;
+use crate::filing::{self, LeftBehind};
 use crate::rules::{Deleting, Editing};
 
 /// The signed-in person: their key, and what Spatie says they may do.
@@ -395,7 +395,7 @@ fn was_in_the_way(error: &laravel::Error) -> bool {
         })
 }
 
-fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
+pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
     error
         .downcast_ref::<db::DatabaseError>()
         .and_then(db::DatabaseError::as_server_error)
@@ -412,8 +412,17 @@ pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
         return Some(TOO_LONG);
     }
 
+    if error.is::<LeftBehind>() {
+        return Some(LEFT_BEHIND);
+    }
+
     ended_by_the_database(error).then_some(IN_THE_WAY)
 }
+
+/// What a person is told whose new category or tag would have the number of one that is gone ([`LeftBehind`]).
+const LEFT_BEHIND: &str = "What is left of a category or a tag that is gone is in the way of a new one, and nothing was \
+     changed. If a backup is being put back, wait until that is through. Otherwise whoever runs the site takes it away \
+     with `content:mend-tags --forget`.";
 
 /// What a person is told of a change that was given up after [`TAKES`] seconds.
 const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";

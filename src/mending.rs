@@ -316,6 +316,8 @@ impl Command for MendTags {
         let mut mended = Mended::default();
         mended.every_tag().await?;
         match mended.tags {
+            // What was refused is said below.
+            0 if mended.left > 0 => {}
             0 => console.success("Every category and tag is found by its name."),
             1 => console.success("1 category or tag had changed, and is found by its name now."),
             tags => console.success(format!(

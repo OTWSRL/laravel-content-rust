@@ -232,3 +232,45 @@ async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application
 
     Ok(())
 }
+
+/// A query gave the default category another type, or deleted it: its posts are under none, and nothing says so but them. As
+/// soon as a post needs a default again the log names the command that files the others, which does.
+#[laravel::test(app = create)]
+async fn the_log_says_when_the_default_category_was_lost(app: Application) -> laravel::Result<()> {
+    keep_the_log();
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let says = || lines_about("content:file-posts").len();
+    let saves = async |title: &str| {
+        add(&app, &eves, "posts", &[("title", title), ("status", "draft")])
+            .await
+            .assert_redirect();
+        titled(title).await.map(|post| post.id)
+    };
+    lines_about("");
+    saves("First").await?;
+    assert_eq!(says(), 0, "there is no other post it could have been taken off");
+    for (number, is_deleted) in [false, true].into_iter().enumerate() {
+        let default = term("content_category", "Uncategorized").await?;
+        let row = db::table("tags").filter(col("id").eq(default));
+        if is_deleted {
+            row.delete().await?;
+        } else {
+            row.update(values! { type: "colour" }).await?;
+        }
+        lines_about("");
+        let post = saves(&format!("After {number}")).await?;
+        assert_eq!(says(), 1);
+        saves(&format!("After {number} too")).await?;
+        assert_eq!(says(), 0);
+        app.command("content:file-posts").await.assert_exit_code(0);
+        let of_it = carried(post).await?;
+        let first = carried(titled("First").await?.id).await?;
+        assert!(
+            of_it.iter().all(|category| first.contains(category)),
+            "{first:?} {of_it:?}"
+        );
+    }
+
+    Ok(())
+}

@@ -179,8 +179,9 @@ async fn a_name_of_nothing_is_none(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// An import deletes a tag without looking after foreign keys and begins the numbers anew. The next tag has that number, and
-/// nothing else of the one that is gone, whoever makes it.
+/// An import deletes a category without looking after foreign keys and begins the numbers anew. The next one the application
+/// makes has that number, and nothing else of the one that is gone. This package makes none with such a number: a backup
+/// that is being put back looks the same.
 #[laravel::test(app = create)]
 async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -> laravel::Result<()> {
     if driver() != "sqlite" {
@@ -190,9 +191,15 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
     account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     for theirs in [true, false] {
+        // The one that is under it is there first: the numbers go on behind the last.
+        let under = add_category(&app, &eves, "Under it", None).await?;
         let rust = [("name", "Rust"), ("description", "About Rust")];
-        add(&app, &eves, "tags", &rust).await.assert_redirect();
-        let rust = term(TAG, "Rust").await?;
+        add(&app, &eves, "categories", &rust).await.assert_redirect();
+        let rust = term(CATEGORY, "Rust").await?;
+        db::table("content_terms")
+            .filter(col("tag_id").eq(under))
+            .update(values! { parent_id: rust })
+            .await?;
         db::query!("pragma foreign_keys = off").statement().await?;
         db::table("tags").filter(col("id").eq(rust)).delete().await?;
         db::query!("pragma foreign_keys = on").statement().await?;
@@ -201,20 +208,29 @@ async fn a_number_that_is_given_again_brings_nothing_with_it(app: Application) -
             .update(values! { seq: rust - 1 })
             .await?;
         let made = if theirs {
-            Tags::new("en")?.create(json!({ "en": "Pottery" }), Some(TAG)).await?.id
+            let made = Tags::new("en")?
+                .create(json!({ "en": "Pottery" }), Some(CATEGORY))
+                .await?
+                .id;
+            assert_eq!(made, rust, "it has the number of the one that is gone");
+            let under_it = db::table("content_terms").filter(col("parent_id").eq(made));
+            assert_eq!(under_it.count().await?, 0, "and not what was under it");
+            made
         } else {
+            refuses_the_number(&app, &eves, rust).await?;
+            app.command("content:mend-tags --forget --most")
+                .await
+                .assert_exit_code(0);
             add(&app, &eves, "tags", &[("name", "Paint")]).await.assert_redirect();
             term(TAG, "Paint").await?
         };
-        assert_eq!(made, rust, "it has the number of the one that is gone");
         let slug = if theirs { "pottery" } else { "paint" };
         let row = db::table("content_terms").filter(col("tag_id").eq(made));
         assert_eq!(row.clone().value::<String>("slug").await?.as_deref(), Some(slug));
         assert_eq!(row.value::<String>("description").await?.as_deref(), Some(""));
         assert!(find_term(TermKind::Tag, "rust").await?.is_none() || !theirs);
-        db::table("tags").filter(col("id").eq(made)).delete().await?;
-        db::table("content_terms")
-            .filter(col("tag_id").eq(made))
+        db::table("tags")
+            .filter(col("id").is_in([made, under]))
             .delete()
             .await?;
     }
@@ -240,6 +256,14 @@ async fn a_default_category_without_its_mark_is_found_by_its_name(app: Applicati
         assert_eq!(terms_called(CATEGORY, "Uncategorized").await?, [default], "{slug}");
         assert_eq!(carried(titled(&title).await?.id).await?, [default], "{slug}");
     }
+    // Its whole row is gone, and it is a category like one that a query wrote.
+    db::table("content_terms")
+        .filter(col("tag_id").eq(default))
+        .delete()
+        .await?;
+    typed(&app, &eves, "After all", "").await.assert_redirect();
+    assert_eq!(terms_called(CATEGORY, "Uncategorized").await?, [default]);
+    assert_eq!(carried(titled("After all").await?.id).await?, [default]);
 
     Ok(())
 }

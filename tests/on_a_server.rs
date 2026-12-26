@@ -28,7 +28,7 @@ const NOW: &str = "2026-12-22T10:00:00Z";
 /// goes on: posts are added and saved beside it, and it does what it set out to do.
 ///
 /// MySQL and MariaDB lock what is behind the last row where they look for the links of an entry, and that is where every new
-/// post's links go.
+/// post's links go. In a small table they read all there is for a statement that names many of them.
 #[laravel::test]
 async fn a_post_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<()> {
     with_a_database("content_long_transaction", str::to_owned, deletes_and_goes_on).await
@@ -41,19 +41,30 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
     add(app, &eves, "tags", &[("name", "Rust")]).await.assert_redirect();
     let rust = term(TAG, "Rust").await?;
     let mut posts = Vec::new();
-    for title in ["Stays", "With a tag", "With none"] {
+    let mut many = vec![rust];
+    for number in 0..40 {
+        many.push(
+            Tags::new("en")?
+                .create(json!({ "en": format!("Of many {number}") }), Some(TAG))
+                .await?
+                .id,
+        );
+    }
+    for title in ["Stays", "With many tags", "With none"] {
         let post = plant(Kind::Post, &eve, title, Status::Draft, moment(NOW)).await?;
-        if title != "With none" {
-            post.taggable().attach(&[rust]).await?;
+        match title {
+            "Stays" => drop(post.taggable().attach(&[rust]).await?),
+            "With many tags" => drop(post.taggable().attach(&many).await?),
+            _ => {}
         }
         posts.push(post);
     }
-    let (with_none, with_one, stays) = (posts.pop().unwrap(), posts.pop().unwrap(), posts.pop().unwrap().id);
-    let gone = [with_one.id, with_none.id];
+    let (with_none, with_many, stays) = (posts.pop().unwrap(), posts.pop().unwrap(), posts.pop().unwrap().id);
+    let gone = [with_many.id, with_none.id];
     let begun = Instant::now();
     let holds = laravel::task::spawn(async move {
         db::transaction(async move |_| {
-            with_one.delete().await?;
+            with_many.delete().await?;
             with_none.delete().await?;
             tokio::time::sleep(Duration::from_secs(5)).await;
             Ok(())
@@ -298,8 +309,9 @@ async fn at_the_tags(of: &str) -> laravel::Result<u64> {
         .await
 }
 
-/// An import deletes the tags without looking after foreign keys and begins the numbers anew. The next one has the number of
-/// one that is gone, and nothing else of it, whoever makes it.
+/// An import deletes the tags without looking after foreign keys and begins the numbers anew. The next one that the
+/// application makes has the number of one that is gone, and nothing else of it. This package makes none with such a
+/// number: a backup that is being put back looks the same.
 #[laravel::test]
 async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Result<()> {
     with_a_database("content_numbers", str::to_owned, async |app| {
@@ -330,12 +342,17 @@ async fn a_number_that_is_given_again_brings_nothing_with_it() -> laravel::Resul
             .await?;
             run(anew).await?;
             let made = if theirs {
-                Tags::new("en")?.create(json!({ "en": "Pottery" }), Some(TAG)).await?.id
+                let made = Tags::new("en")?.create(json!({ "en": "Pottery" }), Some(TAG)).await?.id;
+                assert_eq!(made, rust, "it has the number of the one that is gone");
+                made
             } else {
+                refuses_the_number(app, &eves, rust).await?;
+                app.command("content:mend-tags --forget --most")
+                    .await
+                    .assert_exit_code(0);
                 add(app, &eves, "tags", &[("name", "Paint")]).await.assert_redirect();
                 term(TAG, "Paint").await?
             };
-            assert_eq!(made, rust, "it has the number of the one that is gone");
             let row = db::table("content_terms").filter(col("tag_id").eq(made));
             let slug = if theirs { "pottery" } else { "paint" };
             assert_eq!(row.clone().value::<String>("slug").await?.as_deref(), Some(slug));

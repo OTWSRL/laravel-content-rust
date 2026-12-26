@@ -577,3 +577,52 @@ pub async fn add_category(
 
     Ok(newest.expect("a category is there"))
 }
+
+/// What is said where the number a new category or tag would get is that of one that is gone, whose row is there still.
+pub const LEFT_BEHIND: &str = "What is left of a category or a tag that is gone is in the way of a new one, and nothing was \
+     changed. If a backup is being put back, wait until that is through. Otherwise whoever runs the site takes it away \
+     with `content:mend-tags --forget`.";
+
+/// Neither a post, nor the Tags screen, makes a tag that would have the number of `gone`, whose row is as it was.
+pub async fn refuses_the_number(app: &Application, session: &TestResponse, gone: i64) -> laravel::Result<()> {
+    let row = || laravel::db::table("content_terms").filter(laravel::db::col("tag_id").eq(gone));
+    let was = (
+        row().value::<String>("slug").await?,
+        row().value::<String>("description").await?,
+    );
+    // On a server each try takes a number, whatever becomes of it.
+    let again = async || {
+        let sql = match driver().as_str() {
+            "postgres" => format!("select setval('tags_id_seq', {gone}, false)"),
+            "sqlite" => return Ok(()),
+            _ => format!("alter table tags auto_increment = {gone}"),
+        };
+        let run = laravel::db::default_connection()?.query(laravel::db::AssertSqlSafe(sql));
+
+        run.unprepared().await.map(drop)
+    };
+    for (screen, fields) in [
+        ("tags", vec![("name", "Paint")]),
+        (
+            "posts",
+            vec![("title", "Never"), ("status", "draft"), ("tags", "Paint")],
+        ),
+    ] {
+        again().await?;
+        let sent = add(app, session, screen, &fields).await;
+        let at = if screen == "tags" {
+            "/admin/tags"
+        } else {
+            "/admin/posts/new"
+        };
+        assert_eq!(errors(app, &sent, at).await["_form"], LEFT_BEHIND, "{screen}");
+        assert_eq!(terms_called("content_tag", "Paint").await?, [0_i64; 0]);
+    }
+    let is = (
+        row().value::<String>("slug").await?,
+        row().value::<String>("description").await?,
+    );
+    assert_eq!(is, was);
+
+    again().await
+}

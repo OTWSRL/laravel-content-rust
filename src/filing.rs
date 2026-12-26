@@ -24,7 +24,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::actor::{self, Again};
-use crate::entry::{Entry, Loose, driver};
+use crate::entry::{Entry, Kind, Loose, TABLE, driver, of_kind};
 use crate::form::{entry_id, written};
 use crate::slug::{self, Slug};
 use crate::term::{self, CARRIER, Filed, Label, MOST, TAGS, TERMS, TermKind, called};
@@ -232,28 +232,50 @@ pub(crate) async fn keep(id: i64, kind: TermKind, name: &str, kept: Kept<'_>) ->
     taken_meanwhile(row.map(|_| ()))
 }
 
-/// The same for a tag this change has just made. A row that is there under its key is one of a tag that is gone: a
-/// program that doesn't look after foreign keys deleted that one, and the database gave its number again. No tag
-/// could ever have that number while the row stands, and nothing of it is this one's.
+/// The error of a change that would make a category or a tag under the number of one that is gone and whose row is there
+/// still: a program that doesn't look after foreign keys deleted that one, and the database gives its number again. Or
+/// that one is on its way back: a backup that is put back table by table has this package's rows before Spatie's.
+/// Made now, the new one would be in the way of it, so nothing is made until somebody says which it is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LeftBehind;
+
+impl std::fmt::Display for LeftBehind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("what is left of a category or a tag that is gone has the number of a new one")
+    }
+}
+
+impl std::error::Error for LeftBehind {}
+
+/// Writes this package's row for a tag this change has just made.
 async fn keep_new(id: i64, kind: TermKind, name: &str, kept: Kept<'_>) -> laravel::Result<()> {
-    let row = || row_of(id, kind, name, &kept);
+    let Err(error) = db::table(TERMS).insert(row_of(id, kind, name, &kept)).await else {
+        return Ok(());
+    };
+    if db::is_unique_violation(&error) && is_of_another(id, &error).await? {
+        tracing::error!(
+            term = %id,
+            "Content: a category or a tag wasn't made, since its number is that of one that is gone, whose row is there \
+             still. Where no backup is being put back, `content:mend-tags --forget` takes that away"
+        );
+
+        return Err(LeftBehind.into());
+    }
+
+    taken_meanwhile(Err(error))
+}
+
+/// Whether a row was refused for its number, and not for its slug, which another has just taken.
+async fn is_of_another(id: i64, error: &laravel::Error) -> laravel::Result<bool> {
     if driver() == Some(Driver::Postgres) {
-        // A row it refuses ends the change, so it is told what to do with one that is there. The slug has an index of
-        // its own, and one that another has is refused as ever.
-        let all = ["kind", "slug", "name_key", "parent_id", "description", "default_of"];
-        let written = db::table(TERMS).upsert(row(), ["tag_id"], all).await;
-
-        return taken_meanwhile(written.map(|_| ()));
+        // It answers nothing more in this change, and names what refused.
+        return Ok(
+            actor::server_error(error).and_then(|server| server.constraint.as_deref()) == Some("content_terms_pkey"),
+        );
     }
-    let written = db::table(TERMS).insert(row()).await;
-    if let Err(error) = &written
-        && db::is_unique_violation(error)
-        && db::table(TERMS).filter(col("tag_id").eq(id)).delete().await? > 0
-    {
-        return taken_meanwhile(db::table(TERMS).insert(row()).await.map(|_| ()));
-    }
+    let row: Option<i64> = db::table(TERMS).filter(col("tag_id").eq(id)).value("tag_id").await?;
 
-    taken_meanwhile(written.map(|_| ()))
+    Ok(row.is_some())
 }
 
 /// Writes this package's row for the category or tag `id`, which is a `kind` called `name` now, again.
@@ -748,7 +770,8 @@ impl Beside {
 /// ([`mending`](crate::mending)): where an earlier listener of the application's fails after the same change, this
 /// isn't come to.
 ///
-/// The application waits for it, for each tag it made: once one took long, the next are left for a while ([`Pause`]).
+/// The application waits for it, for each tag it made: once one took long, or all of them together, the next are left for a
+/// while ([`Pause`]).
 async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
     db::after_commit(move || async move {
         let pause = match laravel::resolve::<Pause>().await {
@@ -762,18 +785,16 @@ async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
             return Ok(());
         }
         let began = Instant::now();
-        let fitted = fit_now(id, heard).await;
-        let slow = began.elapsed() > FITS_FAST;
-        if let Err(error) = fitted {
+        if let Err(error) = fit_now(id, heard).await {
             not_fitted(id, &error);
         }
-        if slow && pause.begin() {
+        if pause.begins_after(began.elapsed()) {
             tracing::error!(
                 term = %id,
                 seconds = %PAUSE_LASTS.as_secs(),
-                "Content: what this package keeps of a category or a tag the application changed took too long to write. \
-                 The application waits for it, so what it makes or changes in the next seconds is left without: run \
-                 `content:mend-tags` afterwards"
+                "Content: what this package keeps of the categories and tags the application changed took too long to \
+                 write. The application waits for it, so what it makes or changes in the next seconds is left without: \
+                 run `content:mend-tags` afterwards"
             );
         }
 
@@ -785,30 +806,50 @@ async fn fits_soon(id: i64, heard: Heard) -> laravel::Result<()> {
 /// How long the row of one tag takes at most where nothing is in its way.
 const FITS_FAST: Duration = Duration::from_secs(2);
 
-/// For how long the rows of what the application makes aren't tried, after one that took longer: whoever makes a
+/// And how long all take together that are written in the time a pause lasts: an import may make ten thousand in one
+/// change, and whoever sent it has their answer after thirty seconds at the latest.
+const FIT_IN_ALL: Duration = Duration::from_secs(5);
+
+/// For how long the rows of what the application makes aren't tried, after that took longer: whoever makes a
 /// thousand tags while something holds the table waits for one of them.
 const PAUSE_LASTS: Duration = Duration::from_secs(30);
 
-/// When the last one began, if ever.
+/// When the last one began, if ever, and what was waited for since a moment before it.
 #[derive(Debug, Default)]
-pub(crate) struct Pause(Mutex<Option<Instant>>);
+pub(crate) struct Pause(Mutex<Waited>);
+
+#[derive(Debug, Default)]
+struct Waited {
+    pause: Option<Instant>,
+    since: Option<Instant>,
+    in_all: Duration,
+}
 
 impl Pause {
     fn is_on(&self) -> bool {
-        let began = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
-        began.is_some_and(|began| began.elapsed() < PAUSE_LASTS)
+        waited.pause.is_some_and(|began| began.elapsed() < PAUSE_LASTS)
     }
 
-    /// Whether this is the one that begins it.
-    fn begin(&self) -> bool {
-        let mut began = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let begins = began.is_none_or(|began| began.elapsed() >= PAUSE_LASTS);
-        if begins {
-            *began = Some(Instant::now());
+    /// Counts what was waited for one more, and says whether that begins a pause.
+    fn begins_after(&self, took: Duration) -> bool {
+        let mut waited = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if waited.since.is_none_or(|since| since.elapsed() >= PAUSE_LASTS) {
+            waited.since = Some(Instant::now());
+            waited.in_all = Duration::ZERO;
         }
+        waited.in_all += took;
+        let is_on = waited.pause.is_some_and(|began| began.elapsed() < PAUSE_LASTS);
+        if is_on || (took <= FITS_FAST && waited.in_all <= FIT_IN_ALL) {
+            return false;
+        }
+        *waited = Waited {
+            pause: Some(Instant::now()),
+            ..Waited::default()
+        };
 
-        begins
+        true
     }
 }
 
@@ -898,7 +939,10 @@ async fn fit(id: i64, heard: Heard) -> laravel::Result<()> {
         }
         has => {
             if has.is_some() {
+                // Of one that is gone, whose number the application's has now. Nothing is under this one yet.
                 row().delete().await?;
+                let under = db::table(TERMS).filter(col("parent_id").eq(id));
+                under.update(db::values! { parent_id: None::<i64> }).await?;
             }
             let slug = free_slug(kind, &name, None).await?;
             keep(id, kind, &name, Kept::under(&slug)).await?;
@@ -987,6 +1031,21 @@ pub(crate) async fn default_category() -> laravel::Result<Option<i64>> {
 /// slug already is made the default instead: someone made it before any post needed one, or something else has taken
 /// the mark off it.
 pub(crate) async fn make_default() -> laravel::Result<(i64, Option<Made>)> {
+    let default = made_or_marked().await?;
+    // The post this is for is there already.
+    let posts = db::table(TABLE).filter(of_kind(Kind::Post)).limit(2).select(["id"]);
+    if posts.pluck::<i64>("id").await?.len() > 1 {
+        tracing::warn!(
+            term = %default.0,
+            "Content: the site had no default category, and has one again. Posts may have lost the one before without \
+             anybody being told, by a query of the application's say: `content:file-posts` puts those under this one"
+        );
+    }
+
+    Ok(default)
+}
+
+async fn made_or_marked() -> laravel::Result<(i64, Option<Made>)> {
     #[derive(db::FromRow)]
     struct Left {
         tag_id: i64,
@@ -1018,6 +1077,9 @@ pub(crate) async fn make_default() -> laravel::Result<(i64, Option<Made>)> {
     let made = term::slug_of(category, UNCATEGORIZED).await?.text;
     let is_it = col("content_terms.slug").eq(made) | col("content_terms.name_key").eq(name_key(UNCATEGORIZED));
     let mut there = found(category, is_it).await?;
+    if there.is_empty() {
+        there = without_a_row(category, &[UNCATEGORIZED]).await?;
+    }
     there.sort_by_key(|category| category.id);
     if let Some(there) = there.first() {
         // Whoever is deleting it holds it, and has read that it isn't the default one.
@@ -1153,7 +1215,7 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     let named = tags_named(names).await?;
     take(names, &named, &mut resolved, &mut unknown);
     if !unknown.is_empty() {
-        let named = without_a_row(&unknown).await?;
+        let named = without_a_row(TermKind::Tag, &unknown).await?;
         take(&std::mem::take(&mut unknown), &named, &mut resolved, &mut unknown);
     }
     if unknown.is_empty() {
@@ -1200,22 +1262,26 @@ async fn resolved(names: &[&str]) -> laravel::Result<Resolved> {
     Ok(resolved)
 }
 
-/// Those of `names` that a tag has which has no row of this package's, or a category's: a query of the application's own
-/// made it, or a model nobody told this package about. Each is given its row, and is found by its name from now on.
+/// Those of `names` that one of `kind` has which has no row of this package's, or one of the other kind: a query of the
+/// application's own made it, or a model nobody told this package about. It is given its row, and is found by its name from
+/// now on. Of several with one name that is one: the first with the very name, or else the first. An import may have made
+/// thousands, and whoever types the name waits for it.
 ///
 /// Spatie's table has no index on the names, nor on the type, so every tag is passed: by its key, and without a
 /// name being read where all have a row. It is asked where a save makes a tag alone, which looks for the last place
 /// among all of them too ([`next_place`]).
-async fn without_a_row(names: &[&str]) -> laravel::Result<Vec<Found>> {
+async fn without_a_row(kind: TermKind, names: &[&str]) -> laravel::Result<Vec<Found>> {
     #[derive(db::FromRow)]
     struct Bare {
         id: i64,
         name: Loose<db::Json<Value>>,
     }
 
-    let (kind, locale) = (TermKind::Tag, term::locale());
+    let locale = term::locale();
     let asked: BTreeSet<String> = names.iter().map(|name| folded(name)).collect();
-    let (mut theirs, mut after) = (Vec::new(), i64::MIN);
+    // By the name: whether it is the very one, and the key.
+    let mut theirs: BTreeMap<String, (bool, i64)> = BTreeMap::new();
+    let mut after = i64::MIN;
     loop {
         let has_one = col("content_terms.tag_id").eq(col("tags.id")) & col("content_terms.kind").eq(kind.name());
         let bare: Vec<Bare> = db::table(TAGS)
@@ -1229,9 +1295,13 @@ async fn without_a_row(names: &[&str]) -> laravel::Result<Vec<Found>> {
         after = bare.last().map_or(after, |tag| tag.id);
         let last = (bare.len() as u64) < BARE_AT_ONCE;
         for tag in bare {
-            if asked.contains(&folded(&called(&tag.name.0.0, &locale))) {
-                fit(tag.id, Heard::Changed).await?;
-                theirs.push(tag.id);
+            let name = called(&tag.name.0.0, &locale);
+            let (is_it, folded) = (names.contains(&name.trim()), folded(&name));
+            if asked.contains(&folded) {
+                let first = theirs.entry(folded).or_insert((is_it, tag.id));
+                if is_it && !first.0 {
+                    *first = (true, tag.id);
+                }
             }
         }
         if last {
@@ -1240,6 +1310,10 @@ async fn without_a_row(names: &[&str]) -> laravel::Result<Vec<Found>> {
     }
     if theirs.is_empty() {
         return Ok(Vec::new());
+    }
+    let theirs: BTreeSet<i64> = theirs.into_values().map(|(_, id)| id).collect();
+    for id in &theirs {
+        fit(*id, Heard::Changed).await?;
     }
 
     found(kind, col("content_terms.tag_id").is_in(theirs)).await
@@ -1436,12 +1510,21 @@ pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Resu
     take_all_off(event.model.id).await.map(|_| ())
 }
 
-/// Takes what the entry `id` carries off it, by the keys, and says how many there were.
+/// Takes what the entry `id` carries off it, and says how many there were. A statement for each, by its key: for one that
+/// names many MySQL and MariaDB read the whole of a small table, and hold its end as well.
 pub(crate) async fn take_all_off(id: i64) -> laravel::Result<u64> {
-    match carried_by(&[id]).await?.get(&id) {
-        Some(tags) => Taggable::<Tag>::for_model(CARRIER, id).detach(tags).await,
-        None => Ok(0),
+    let entry = Taggable::<Tag>::for_model(CARRIER, id);
+    let mut taken = 0;
+    for tag in carried_by(&[id])
+        .await?
+        .into_values()
+        .flatten()
+        .collect::<BTreeSet<i64>>()
+    {
+        taken += entry.detach(&[tag]).await?;
     }
+
+    Ok(taken)
 }
 
 /// The keys of all that `entries` carry in Spatie's table, the application's own tags as well.
@@ -1471,6 +1554,29 @@ async fn carried_by(entries: &[i64]) -> laravel::Result<BTreeMap<i64, Vec<i64>>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One that took long begins a pause, and so do many that took a moment each. It ends, and is counted anew.
+    #[test]
+    fn a_pause_begins_after_one_that_is_slow_or_many_that_are_not() {
+        let (moment, ago) = (
+            Duration::from_millis(100),
+            Instant::now().checked_sub(PAUSE_LASTS).unwrap(),
+        );
+        for took in [vec![FITS_FAST + moment], vec![moment; 51]] {
+            let pause = Pause::default();
+            let (last, before) = took.split_last().unwrap();
+            assert!(!before.iter().any(|took| pause.begins_after(*took)) && !pause.is_on());
+            assert!(pause.begins_after(*last) && pause.is_on());
+            assert!(!pause.begins_after(FIT_IN_ALL + moment), "it is said once");
+            pause.0.lock().unwrap().pause = Some(ago);
+            assert!(!pause.is_on());
+        }
+        let pause = Pause::default();
+        for _ in 0..3 {
+            assert!(!(0..50).any(|_| pause.begins_after(moment)));
+            pause.0.lock().unwrap().since = Some(ago);
+        }
+    }
 
     /// A name is typed with spaces around it and in any capitals, and something else may have stored it so.
     #[test]
