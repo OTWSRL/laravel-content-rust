@@ -1541,10 +1541,13 @@ added under a parent holds nothing.
   waits for it (`whoever_needs_a_held_post_waits_alone`), and no page does: one person's changes go three at a time, and
   everybody's together leave the pages two connections (the admin's README has the numbers for a small pool, beside
   `access.made_within`). Where those that wait are as many as there are turns for changes, everybody's next save waits
-  too, for up to eight seconds at a time. With ten connections those are eight, which takes three people. Measured
+  too, until its turn comes behind theirs. With ten connections those are eight, which takes three people. Measured
   so, with a transaction that held one category and twelve posts of four people's filed under it at the same moment:
-  every page was there at once, eight of them were told after eight seconds and four after sixteen. So an import that
-  changes many entries, categories or tags commits after a few of them, and does nothing slow in between.
+  every page was there at once, eight of them were told after eight seconds and four after sixteen. And with people who
+  kept three such posts each on their way for as long as it was held: a post of somebody else's under no category took
+  7.7 seconds beside three of them and 15.7 beside six. Beside twelve it took 26, and the next was told after 28 that
+  nothing was changed. So an import that changes many entries, categories or tags commits after a few of them, and does
+  nothing slow in between.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):
