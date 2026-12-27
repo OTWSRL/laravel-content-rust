@@ -1323,6 +1323,70 @@ async fn a_change_of_many_holds_those_and_no_others() -> laravel::Result<()> {
     .await
 }
 
+/// Something holds a child page of a page that an editor deletes for good, or a version of the newest post, which goes
+/// with it: the deletion waits for that. Whoever adds a post meanwhile doesn't: MySQL and MariaDB hold the place behind the
+/// rows of a statement that finds them by anything but their keys, and that is where those of a new post belong.
+#[laravel::test]
+async fn a_deletion_that_waits_keeps_no_new_post() -> laravel::Result<()> {
+    with_a_database("content_waits", str::to_owned, async |app| {
+        let eve = account_as("Eve", "editor").await?;
+        account_as("Cy", "contributor").await?;
+        let (eves, cys) = (enter(app, "Eve").await, enter(app, "Cy").await);
+        plant(Kind::Post, &eve, "Before", Status::Draft, moment(NOW)).await?;
+        let parent = plant(Kind::Page, &eve, "Parent", Status::Trash, moment(NOW)).await?.id;
+        let child = plant(Kind::Page, &eve, "Child", Status::Draft, moment(NOW)).await?.id;
+        let under = db::table("content_entries").filter(col("id").eq(child));
+        under.update(values! { parent_id: parent }).await?;
+        let newest = plant(Kind::Post, &eve, "Newest", Status::Draft, moment(NOW)).await?.id;
+        app.command("content:file-posts").await;
+        let old = values! { entry_id: newest, title: "Old", body: "", excerpt: "", written_mark: 0 };
+        let version: i64 = db::table("content_revisions").insert_get_id(old, "id").await?;
+        db::table("content_entries")
+            .filter(col("id").eq(newest))
+            .update(values! { status: "trash" })
+            .await?;
+
+        for (screen, deleted, table, held) in [
+            ("posts", newest, "content_revisions", version),
+            ("pages", parent, "content_entries", child),
+        ] {
+            let mut holds = db::begin().await?;
+            let row = db::table(table).filter(col("id").eq(held)).lock_for_update();
+            assert_eq!(holds.scope(async |_| row.pluck::<i64>("id").await).await?, [held]);
+            let is_there = async || {
+                db::table("content_entries")
+                    .filter(col("id").eq(deleted))
+                    .exists()
+                    .await
+            };
+            let adds = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                for title in ["One", "Another"] {
+                    let begun = Instant::now();
+                    let new = [("title", title), ("status", "draft"), ("tags", "New")];
+                    add(app, &cys, "posts", &new).await.assert_redirect_to("/admin/posts");
+                    assert!(begun.elapsed() < Duration::from_secs(3), "{screen}: a new post waited");
+                }
+                assert!(is_there().await?, "{screen}: the deletion waits");
+                holds.rollback().await
+            };
+            let ticked = [deleted];
+            let (answer, added) = tokio::join!(bulk(app, &eves, screen, "delete", &ticked), adds);
+            added?;
+            answer.assert_redirect();
+            assert!(!is_there().await?, "{screen}: it goes on");
+        }
+        let left: Vec<Option<i64>> = db::table("content_entries")
+            .filter(col("id").eq(child))
+            .pluck("parent_id")
+            .await?;
+        assert_eq!(left, [None]);
+
+        Ok(())
+    })
+    .await
+}
+
 /// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
 /// kept. The work that deletes them has one connection and goes through every entry's: it gives up what is held, is
 /// there for the next save of another entry, and has what was held deleted after the next save of that one.

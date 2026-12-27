@@ -1615,19 +1615,24 @@ async fn stand(had: &Terms, wanted: &Terms, unfiled: bool) -> laravel::Result<Re
     Ok(Ok(()))
 }
 
-/// Takes every category and tag off the posts `entries`, whose rows the change holds and which it
-/// is about to delete: Spatie's table has no link to an entry that would do it. Spatie has no
-/// call for more than one of them, so it is a statement for each, and a bulk action takes two
-/// hundred at most.
-///
-/// What they carry is held first. A category that is being deleted in the same moment is giving its posts another, and
-/// would give it to a post that is no longer there. So all of it is taken off then, what came while this waited
-/// included.
-pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
+/// Holds the categories and tags of the posts `entries`, which the change is about to delete. A category that is being
+/// deleted in the same moment is giving its posts another, and would give it to a post that is no longer there.
+pub(crate) async fn hold_what_they_carry(entries: &[i64]) -> laravel::Result<()> {
     let carried: BTreeSet<i64> = carried_by(entries).await?.into_values().flatten().collect();
     if !carried.is_empty() {
         term::held(term::rows_by_key(carried).shared_lock()).await?;
     }
+
+    Ok(())
+}
+
+/// Takes every category and tag off the posts `entries`, which the change has deleted, and what came while it waited for
+/// those ([`hold_what_they_carry`]) included: Spatie's table has no link to an entry that would do it. Spatie has no call
+/// for more than one of them, so it is a statement for each, and a bulk action takes two hundred at most.
+///
+/// It is the last a change does, and waits for nobody. "All of its rows" ends on MySQL and MariaDB where the next ones
+/// belong, and behind the newest post that is where those of every new one go.
+pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
     for entry in entries {
         Taggable::<Tag>::for_model(CARRIER, *entry).detach_all().await?;
     }

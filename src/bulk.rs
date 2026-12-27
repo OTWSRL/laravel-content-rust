@@ -192,9 +192,11 @@ async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
 ///
 /// - On PostgreSQL it asks for them in the order of their keys, as every statement that holds
 ///   rows here does.
-/// - MySQL and MariaDB hold every row a statement passes, in the order of the index it goes by,
-///   so it is told to go by the index on the parent: it then passes the pages under `from` and
-///   no others, one parent after another, each parent's in the order of their keys.
+/// - MySQL and MariaDB hold every row a statement passes, and by the index on the parent the places
+///   beside those as well, where every entry without a parent goes: no post could be added until the
+///   deletion was through, and that waits for whoever holds one of the child pages. So the keys are
+///   read there first, some at a time, and each page is written by its own, as long as it is under
+///   one of `from` still.
 /// - On SQLite one writer works at a time.
 ///
 /// What that leaves is said at [`actor::change`]: a deletion and another change that each
@@ -219,24 +221,44 @@ async fn give_children(
         .update()
         .await;
     }
-    if holds_what_it_passes() {
-        // By the index the migration made on the parent. The kind is asked for by its own
-        // spelling, as everywhere: these two read `Page` and `page` as one text.
-        let kind = kind.name();
-        return db::query!(
-            "update content_entries force index (content_entries_parent_id_index) \
-             set parent_id = {to}, updated_at = {now} \
-             where type = {kind} and cast(type as binary) = cast({kind} as binary) \
-             and parent_id in ({...from}) and id not in ({...deleted})"
-        )
-        .update()
-        .await;
+    let children =
+        db::table(TABLE).filter(of_kind(kind) & Entry::parent_id.is_in(from.clone()) & Entry::id.is_not_in(deleted));
+    if !holds_what_it_passes() {
+        return children.update(db::values! { parent_id: to, updated_at: now }).await;
     }
+    let (mut given, mut after) = (0, 0);
+    loop {
+        let some = children
+            .clone()
+            .filter(Entry::id.gt(after))
+            .order_by(Entry::id.asc())
+            .limit(AT_A_TIME);
+        let ids: Vec<i64> = some.use_write_connection().pluck("id").await?;
+        let Some(last) = ids.last() else {
+            return Ok(given);
+        };
+        after = *last;
+        let (keys, under) = (as_a_table(&ids), vec!["?"; from.len()].join(", "));
+        let gives = db::default_connection()?.query(AssertSqlSafe(format!(
+            "update ({keys}) held straight_join content_entries entries force index (primary) on entries.id = held.id \
+             set entries.parent_id = ?, entries.updated_at = ? where entries.parent_id in ({under})"
+        )));
+        let gives = ids
+            .into_iter()
+            .fold(gives, |gives, id| gives.bind(id))
+            .bind(to)
+            .bind(now);
+        given += from.iter().fold(gives, |gives, id| gives.bind(*id)).update().await?;
+    }
+}
 
-    db::table(TABLE)
-        .filter(of_kind(kind) & Entry::parent_id.is_in(from) & Entry::id.is_not_in(deleted))
-        .update(db::values! { parent_id: to, updated_at: now })
-        .await
+/// How many child pages are written in one statement where each is named by its key.
+const AT_A_TIME: u64 = 200;
+
+/// As many keys as `ids`, as a table to look each row up from, for a statement of MySQL's or MariaDB's. They are bound in
+/// this order.
+fn as_a_table(ids: &[i64]) -> String {
+    vec!["select cast(? as unsigned) as id"; ids.len()].join(" union all ")
 }
 
 /// Deletes the held entries `ids`.
@@ -247,7 +269,7 @@ async fn give_children(
 /// above take the telling (`a_change_of_many_holds_those_and_no_others`).
 async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
     if holds_what_it_passes() {
-        let keys = vec!["select cast(? as unsigned) as id"; ids.len()].join(" union all ");
+        let keys = as_a_table(&ids);
         let deletion = db::default_connection()?.query(AssertSqlSafe(format!(
             "delete entries from ({keys}) held \
              straight_join content_entries entries force index (primary) on entries.id = held.id"
@@ -561,9 +583,12 @@ async fn run_held<U: AdminUser>(
         Act::Delete => {
             match kind {
                 Kind::Page => done.children = hand_up_children(kind, &parents).await?,
-                Kind::Post => Box::pin(filing::take_off(&all)).await?,
+                Kind::Post => filing::hold_what_they_carry(&all).await?,
             }
             delete_held(all.clone()).await?;
+            if kind == Kind::Post {
+                Box::pin(filing::take_off(&all)).await?;
+            }
         }
     }
     done.changed = all;

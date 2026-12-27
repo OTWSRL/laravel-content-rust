@@ -1399,7 +1399,9 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 A change of an entry holds the rows of the entries it changes: the entry a form saves, and the ticked entries that
 are the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and
-holds each child as it writes it. And a move of a page holds, with its own row and in the same statement, the line of
+holds each child as it writes it. (On MySQL and MariaDB two for every two hundred of them, which are written by their
+keys: held by the page they are under, they would keep every new entry waiting,
+`a_deletion_that_waits_keeps_no_new_post`.) And a move of a page holds, with its own row and in the same statement, the line of
 pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page added under a parent
 holds nothing.
 
