@@ -276,9 +276,10 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first four points are new to
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first five points are new to
 one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
 
+- **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
 - **It needs the admin's 0.2 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
 - **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
@@ -1398,9 +1399,9 @@ later review sent 800 saves of 300 kB each and left after 0.6 s: 575 were carrie
 ## Databases
 
 Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run on all four. The framework asks for
-MySQL 8.0.19 (its own `upsert`, which its sessions in the database go through) and MariaDB 10.5. MySQL and MariaDB read
-`Publish` and `publish` as one text. A status and a kind are compared by their own spelling as well, so a row that
-something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
+MySQL 8.0.19 and MariaDB 10.6: its `upsert`, which its sessions in the database go through, fails on an earlier one.
+MySQL and MariaDB read `Publish` and `publish` as one text. A status and a kind are compared by their own spelling as
+well, so a row that something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
 row under a kind of its own is in neither screen. On SQLite one writer works at a time, whatever the rows.
 
 ### What a change holds
@@ -1409,8 +1410,7 @@ A change of an entry holds the rows of the entries it changes: the entry a form 
 the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds
 each child as it writes it. (On MySQL and MariaDB it is two, however many children there are: their keys are read
 first, and each is written by its own. Held by the page they are under, they would keep every new entry waiting,
-`a_deletion_that_waits_keeps_no_new_post`. MariaDB before 10.6 has no words for it and holds them so after all: there a
-new entry waits until such a deletion is through.) And a move of a page holds, with its own row and in the same
+`a_deletion_that_waits_keeps_no_new_post`.) And a move of a page holds, with its own row and in the same
 statement, the line of pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page
 added under a parent holds nothing.
 
@@ -1613,10 +1613,10 @@ reads the admin with exists. The workflow has never run.
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
-change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and what an older MariaDB
-has no words for on 10.5: the oldest versions the package was run on. The servers are containers from
+change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and all of the Rust tests
+on MariaDB 10.6: the oldest versions the package was run on. The servers are containers from
 `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772 and 33773
-(MariaDB 10.5) of this machine. No variable names another project or port.
+(MariaDB 10.6) of this machine. No variable names another project or port.
 
 Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,

@@ -11,13 +11,14 @@
 # same two databases. It is the whole only when both have passed on one commit, which is what the
 # last line of each names. `parts_of` below says which step is in which.
 #
-# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at
-# once on the three servers. What a migration and a change ask of their server is run on PostgreSQL
-# 11 too, which knows less of it, and what MariaDB 10.5 has no words for is run there. The servers come from tests/databases.yml and have to be running:
-# this script says how to start them, and never starts, stops or removes them itself.
+# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, on the oldest MariaDB the framework
+# runs on (10.6) too, and the check of requests sent at once on the three servers. What a migration
+# and a change ask of their server is run on PostgreSQL 11 too, which knows less of it. The servers
+# come from tests/databases.yml and have to be running: this script says how to start them, and
+# never starts, stops or removes them itself.
 #
 # They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 54772
-# (PostgreSQL 11), 33771 (MySQL), 33772 (MariaDB) and 33773 (MariaDB 10.5), on this machine's own address. No variable names another project or
+# (PostgreSQL 11), 33771 (MySQL), 33772 (MariaDB) and 33773 (MariaDB 10.6), on this machine's own address. No variable names another project or
 # another port: this script makes and drops databases, and they are on these servers and no
 # others.
 #
@@ -68,7 +69,6 @@ parts_of() {
         "Rust: format, lint" | \
             "Rust tests on "* | \
             "What a migration and a change ask of their server, on PostgreSQL 11" | \
-            "What an older server has no words for, on MariaDB 10.5" | \
             "The crate as it is packed") echo rust ;;
         "Requests at once on "*) echo races ;;
     esac
@@ -123,7 +123,7 @@ postgres() { docker exec content-tests-postgres-1 psql -U postgres "$@"; }
 postgres11() { docker exec content-tests-postgres11-1 psql -U postgres "$@"; }
 mysql() { docker exec content-tests-mysql-1 mysql -uroot "$@"; }
 mariadb() { docker exec content-tests-mariadb-1 mariadb -uroot "$@"; }
-mariadb105() { docker exec content-tests-mariadb105-1 mysql -uroot "$@"; }
+mariadb106() { docker exec content-tests-mariadb106-1 mariadb -uroot "$@"; }
 # name | where the server listens | a command that runs SQL in content_e2e
 SERVERS='postgres|postgres://postgres@127.0.0.1:54771|docker exec content-tests-postgres-1 psql -U postgres -At -d content_e2e -c
 mysql|mysql://root@127.0.0.1:33771|docker exec content-tests-mysql-1 mysql -uroot -N -B content_e2e -e
@@ -215,7 +215,7 @@ fi
 # with someone's databases gone. So it asks for all of them, running and healthy, and touches
 # nothing of theirs but its own two databases and the copies the tests make of one of them.
 START="docker compose -p content-tests -f tests/databases.yml up -d --wait"
-for server in postgres postgres11 mysql mariadb mariadb105; do
+for server in postgres postgres11 mysql mariadb mariadb106; do
     state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "content-tests-$server-1" 2>/dev/null || true)
     if [ "$state" != "running healthy" ]; then
         echo "The test database content-tests-$server-1 isn't running and healthy (it is: ${state:-not there})." >&2
@@ -241,7 +241,7 @@ drop() {
         postgres11) postgres11 -qc "DROP DATABASE IF EXISTS \"$2\"" >/dev/null 2>&1 || true ;;
         mysql) mysql -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
         mariadb) mariadb -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
-        mariadb105) mariadb105 -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
+        mariadb106) mariadb106 -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
     esac
 }
 # The copies of the tests' database that the framework makes, one for each test running at once:
@@ -252,7 +252,7 @@ drop_copies() {
             drop "$server" "$copy"
         done
     done
-    for server in mysql mariadb mariadb105; do
+    for server in mysql mariadb mariadb106; do
         for copy in $("$server" -N -B -e "SHOW DATABASES LIKE 'content\_tests\_%'" 2>/dev/null); do
             drop "$server" "$copy"
         done
@@ -263,7 +263,7 @@ tidy_up() {
     if [ -n "$site" ]; then kill "$site" 2>/dev/null || true; fi
     if [ -n "$made_databases" ]; then
         drop_copies
-        for server in postgres postgres11 mysql mariadb mariadb105; do
+        for server in postgres postgres11 mysql mariadb mariadb106; do
             for database in content_tests content_e2e; do drop "$server" "$database"; done
         done
     fi
@@ -274,7 +274,7 @@ trap 'exit 130' INT TERM
 # The tests reach the servers by their ports, and this script by their containers' names. Where
 # the two don't meet (containers of this name made some other way), the tests would run on
 # whatever else listens there: so each container is asked where it listens.
-for server in "postgres 5432 54771" "postgres11 5432 54772" "mysql 3306 33771" "mariadb 3306 33772" "mariadb105 3306 33773"; do
+for server in "postgres 5432 54771" "postgres11 5432 54772" "mysql 3306 33771" "mariadb 3306 33772" "mariadb106 3306 33773"; do
     set -- $server
     listens=$(docker port "content-tests-$1-1" "$2" 2>/dev/null || true)
     if [ "$listens" != "127.0.0.1:$3" ]; then
@@ -291,12 +291,12 @@ for database in content_tests content_e2e; do
     drop postgres11 "$database"
     drop mysql "$database"
     drop mariadb "$database"
-    drop mariadb105 "$database"
+    drop mariadb106 "$database"
     postgres -qc "CREATE DATABASE $database"
     postgres11 -qc "CREATE DATABASE $database"
     mysql -e "CREATE DATABASE $database"
     mariadb -e "CREATE DATABASE $database"
-    mariadb105 -e "CREATE DATABASE $database"
+    mariadb106 -e "CREATE DATABASE $database"
 done
 # The site listens on this port. Something else there would be taken for it, and signed in to
 # with the test accounts' password.
@@ -332,10 +332,9 @@ if here; then
     CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked \
         --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
 fi
-step "What an older server has no words for, on MariaDB 10.5"
+step "Rust tests on MariaDB 10.6"
 if here; then
-    CONTENT_TEST_DATABASE_URL=mariadb://root@127.0.0.1:33773/content_tests cargo test --locked \
-        --test tables --test pages --test queries --test record
+    CONTENT_TEST_DATABASE_URL=mariadb://root@127.0.0.1:33773/content_tests cargo test --workspace --locked
 fi
 
 packed_crate
