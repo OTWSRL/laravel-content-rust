@@ -6,7 +6,7 @@ WordPress's statuses, its five roles' rights and its wording, files posts under 
 application what is published through a few functions.
 
 It is version one: writing, reviewing, publishing, scheduling and trashing posts and pages. What it leaves out is
-listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.5), so expect changes.
+listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.7), so expect changes.
 
 This package has screens in the admin and nothing else: it registers no page of the site's own. The application's
 own pages read content through `published`, `find_published` and the functions beside them, and show it however
@@ -27,7 +27,7 @@ Spatie's tables migrated. Then add the crate:
 otwdesign-laravel-content = "0.2"
 ```
 
-This crate and the admin are built on `laravel-rust` 0.5, and the application has to be on 0.5 too, with that one
+This crate and the admin are built on `laravel-rust` 0.7, and the application has to be on 0.7 too, with that one
 framework in its lock file: the admin's README says under "Installing" when a lock file holds two, which doesn't
 compile, and the step that puts it right.
 
@@ -279,7 +279,7 @@ unfinished. Look at its end and leave it.
 What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first four points are new to
 one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
 
-- **It needs the admin's 0.2 and `laravel-rust` 0.5.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
+- **It needs the admin's 0.2 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
 - **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.

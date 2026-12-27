@@ -111,8 +111,8 @@ one_framework() {
         echo "$lock holds laravel-rust in $# versions ($*), and has to hold exactly one." >&2
         for version in "$@"; do
             case "$version" in
-                0.5.*) ;;
-                *) echo "The package is on 0.5: cargo update -p laravel-rust@$version --precise 0.5.0" >&2 ;;
+                0.7.*) ;;
+                *) echo "The package is on 0.7: cargo update -p laravel-rust@$version --precise 0.7.0" >&2 ;;
             esac
         done
         return 1

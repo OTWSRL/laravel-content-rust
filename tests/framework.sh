@@ -29,7 +29,7 @@ fail() {
     exit 1
 }
 
-lock one 0.5.0
+lock one 0.7.0
 if ! (one_framework "$work/one") 2> "$work/said"; then
     fail "a lock file with one version of the framework was refused: $(cat "$work/said")"
 fi
@@ -37,14 +37,14 @@ fi
 
 # An earlier one, which a lock file keeps for Spatie's crates when the package moves on, and a
 # later one, which a new lock file gives them.
-for other in 0.4.0 0.99.0; do
-    lock two "$other" 0.5.0
+for other in 0.5.0 0.99.0; do
+    lock two "$other" 0.7.0
     if (one_framework "$work/two") 2> "$work/said"; then
         fail "a lock file with two versions of the framework was accepted"
     fi
     grep -q 'in 2 versions (' "$work/said" && grep -qF "$other" "$work/said" \
         || fail "two versions were refused without naming them: $(cat "$work/said")"
-    if [ "$(grep 'cargo update' "$work/said")" != "The package is on 0.5: cargo update -p laravel-rust@$other --precise 0.5.0" ]; then
+    if [ "$(grep 'cargo update' "$work/said")" != "The package is on 0.7: cargo update -p laravel-rust@$other --precise 0.7.0" ]; then
         fail "two versions were refused without the one command that puts it right: $(cat "$work/said")"
     fi
 done
