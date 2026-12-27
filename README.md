@@ -1530,7 +1530,8 @@ added under a parent holds nothing.
   up. Nothing was changed: send it again." (`a_change_the_application_never_ends_is_given_up`). The admin's
   `Access::made_within` does it, for two statements more in each change on PostgreSQL and four on MySQL and MariaDB,
   none on SQLite and none on any page. It also has one person's changes go three at a time (fewer with less than eight
-  database connections), and everybody's together leave the pages two, or one with five or fewer. What any other
+  database connections), and everybody's together leave three to the pages and to the admin's own changes and searches, or
+  one with five or fewer. What any other
   listener does, after the commit, can't take a change back: when it fails, or takes more than five seconds, the
   change is answered as made. While it keeps a database connection, the pages have one fewer: behind as many saves at
   once as the pool has connections it keeps the whole site waiting until it is through. The admin's README says how
@@ -1539,15 +1540,15 @@ added under a parent holds nothing.
 - **What a long transaction of the application's own holds is waited for**, by whoever saves that entry, or files a
   post under that category or tag: for the eight seconds, and then they are told that nothing was changed. Nobody else
   waits for it (`whoever_needs_a_held_post_waits_alone`), and no page does: one person's changes go three at a time, and
-  everybody's together leave the pages two connections (the admin's README has the numbers for a small pool, beside
-  `access.made_within`). Where those that wait are as many as there are turns for changes, everybody's next save waits
-  too, until its turn comes behind theirs. With ten connections those are eight, which takes three people. Measured
-  so, with a transaction that held one category and twelve posts of four people's filed under it at the same moment:
-  every page was there at once, eight of them were told after eight seconds and four after sixteen. And with people who
-  kept three such posts each on their way for as long as it was held: a post of somebody else's under no category took
-  7.7 seconds beside three of them and 15.7 beside six. Beside twelve it took 26, and the next was told after 28 that
-  nothing was changed. So an import that changes many entries, categories or tags commits after a few of them, and does
-  nothing slow in between.
+  everybody's together leave three connections to the pages and to the admin's own changes and searches (the admin's README
+  has the numbers for a small pool, beside `access.made_within`). Where those that wait are as many as there are turns for
+  changes, everybody's next save waits too, until its turn comes behind theirs. With ten connections those are seven, which
+  takes three people. Measured so, with a transaction that held one category and twelve posts of four people's filed under
+  it at the same moment: every page was there at once, seven of them were told after eight seconds and five after sixteen.
+  And with people who kept three such posts each on their way for as long as it was held: a post of somebody else's under no
+  category took 7.7 seconds beside three of them, 15.7 beside six and 26 to 27 beside twelve. One that has waited for 28 is
+  told that nothing was changed. So an import that changes many entries, categories or tags commits after a few of them,
+  and does nothing slow in between.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):
