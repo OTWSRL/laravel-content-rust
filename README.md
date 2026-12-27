@@ -1533,6 +1533,13 @@ holds nothing.
   as many saves at once as the pool has connections it keeps the whole site waiting until it is through. The admin's README
   says how long, beside `DB_MAX_CONNECTIONS`, and what to do instead. What takes long after a save belongs in a queued
   listener.
+- **What a long transaction of the application's own holds is waited for**, by whoever saves that entry, or files a
+  post under that category or tag: for the eight seconds, and then they are told that nothing was changed. Nobody else
+  waits for it (`whoever_needs_a_held_post_waits_alone`), unless there are as many of them at once as the pool has
+  connections, since each has one while it waits. Measured with ten connections and a transaction that held one
+  category: with nine posts filed under it at the same moment every page was there at once, and with ten every page
+  waited until those eight seconds were over, and again behind the next ten. So an import that changes many entries,
+  categories or tags commits after a few of them, and does nothing slow in between.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):
