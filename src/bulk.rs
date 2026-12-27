@@ -197,6 +197,8 @@ async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
 ///   deletion was through, and that waits for whoever holds one of the child pages. So the keys are
 ///   read there first, and each page is written by its own, as long as it is under one of `from`
 ///   still. The keys go in one value, so that there is one statement however many pages there are.
+///   MariaDB before 10.6 and MySQL before 8 can't read a table out of one value, and say so. There
+///   the pages are written by the index after all: whoever adds an entry waits then.
 /// - On SQLite one writer works at a time.
 ///
 /// What that leaves is said at [`actor::change`]: a deletion and another change that each
@@ -221,8 +223,8 @@ async fn give_children(
         .update()
         .await;
     }
-    let children =
-        db::table(TABLE).filter(of_kind(kind) & Entry::parent_id.is_in(from.clone()) & Entry::id.is_not_in(deleted));
+    let children = db::table(TABLE)
+        .filter(of_kind(kind) & Entry::parent_id.is_in(from.clone()) & Entry::id.is_not_in(deleted.clone()));
     if !holds_what_it_passes() {
         return children.update(db::values! { parent_id: to, updated_at: now }).await;
     }
@@ -241,8 +243,20 @@ async fn give_children(
          set entries.parent_id = ?, entries.updated_at = ? where entries.parent_id in ({under})"
     )));
     let gives = gives.bind(serde_json::to_string(&ids)?).bind(to).bind(now);
-
-    from.iter().fold(gives, |gives, id| gives.bind(*id)).update().await
+    match from.iter().fold(gives, |gives, id| gives.bind(*id)).update().await {
+        Err(error) if actor::is_unknown_to_the_server(&error) => {
+            let kind = kind.name();
+            db::query!(
+                "update content_entries force index (content_entries_parent_id_index) \
+                 set parent_id = {to}, updated_at = {now} \
+                 where type = {kind} and cast(type as binary) = cast({kind} as binary) \
+                 and parent_id in ({...from}) and id not in ({...deleted})"
+            )
+            .update()
+            .await
+        }
+        given => given,
+    }
 }
 
 /// As many keys as `ids`, as a table to look each row up from, for a statement of MySQL's or MariaDB's. They are bound in

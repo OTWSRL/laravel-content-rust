@@ -1401,10 +1401,10 @@ A change of an entry holds the rows of the entries it changes: the entry a form 
 the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds
 each child as it writes it. (On MySQL and MariaDB it is two, however many children there are: their keys are read
 first, and each is written by its own. Held by the page they are under, they would keep every new entry waiting,
-`a_deletion_that_waits_keeps_no_new_post`. MariaDB has the words for it from 10.6 on: with an older one a page that
-has child pages can't be deleted for good until they have another parent.) And a move of a page holds, with its own
-row and in the same statement, the line of pages above its new parent: ten rows at most, each fetched by its key (see
-"Pages"). A page added under a parent holds nothing.
+`a_deletion_that_waits_keeps_no_new_post`. MariaDB before 10.6 has no words for it and holds them so after all: there a
+new entry waits until such a deletion is through.) And a move of a page holds, with its own row and in the same
+statement, the line of pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page
+added under a parent holds nothing.
 
 - **Categories and tags are held after the entry, in Spatie's `tags` table, in the order of their keys.** A save that
   changes a post's categories holds those it had and those it gets, and one that changes its tags those it is given
@@ -1596,9 +1596,10 @@ reads the admin with exists. The workflow has never run.
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
-change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, the oldest version the
-package was run on. The servers are containers from `tests/databases.yml`: the Compose project `content-tests`, on ports
-54771, 54772 (PostgreSQL 11), 33771 and 33772 of this machine. No variable names another project or port.
+change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and what an older MariaDB
+has no words for on 10.5: the oldest versions the package was run on. The servers are containers from
+`tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772 and 33773
+(MariaDB 10.5) of this machine. No variable names another project or port.
 
 Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,

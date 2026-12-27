@@ -48,6 +48,7 @@ case "$1 ${2:-}" in
     "port content-tests-postgres11-1") echo 127.0.0.1:54772 ;;
     "port content-tests-mysql-1") echo 127.0.0.1:33771 ;;
     "port content-tests-mariadb-1") echo 127.0.0.1:33772 ;;
+    "port content-tests-mariadb105-1") echo 127.0.0.1:33773 ;;
 esac
 STANDIN
 cat >"$work/bin/git" <<'STANDIN'
