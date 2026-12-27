@@ -2,7 +2,7 @@
 //! one session holds, another waits for, and what one keeps, another sees.
 
 use laravel::db::{self, AssertSqlSafe};
-use laravel::foundation::Application;
+use laravel::foundation::{Application, ApplicationBuilder};
 use laravel::model;
 use laravel::testing::prelude::*;
 
@@ -28,7 +28,7 @@ async fn drops(name: &str) -> laravel::Result<()> {
 
 /// The host application, on the database at `url`, as it is served: in the environment `testing` a change of the admin's
 /// is a part of a test's transaction.
-fn on(connection: &str, url: String) -> Application {
+fn on(connection: &str, url: String) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("APP_ENV", "staging")
@@ -42,7 +42,6 @@ fn on(connection: &str, url: String) -> Application {
             providers.add(otwdesign_admin::service_provider::<Account>());
             providers.add(otwdesign_content::service_provider::<Account>());
         })
-        .create()
 }
 
 /// Runs `test` with the host application on a database `name` that is made for it and dropped after it. The server is
@@ -52,11 +51,21 @@ pub async fn with_a_database(
     by_way_of: impl FnOnce(&str) -> String,
     test: impl AsyncFn(&Application) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    with_a_site(name, by_way_of, |app| app, test).await
+}
+
+/// The same with an application that has what `has` gives it.
+pub async fn with_a_site(
+    name: &str,
+    by_way_of: impl FnOnce(&str) -> String,
+    has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+    test: impl AsyncFn(&Application) -> laravel::Result<()>,
+) -> laravel::Result<()> {
     let (connection, url) = database();
     if connection == "sqlite" {
         return Ok(());
     }
-    let there = on(&connection, url.clone());
+    let there = on(&connection, url.clone()).create();
     let made = there.scope(async || {
         drops(name).await?;
 
@@ -74,7 +83,7 @@ pub async fn with_a_database(
     } else {
         "ssl-mode=DISABLED"
     };
-    let app = on(&connection, format!("{connection}://{user}@{host}/{name}?{plain}"));
+    let app = has(on(&connection, format!("{connection}://{user}@{host}/{name}?{plain}"))).create();
     let ended = app.scope(async || {
         app.command("migrate --force").await.assert_exit_code(0);
         app.command("admin:install").await;
@@ -102,7 +111,7 @@ pub async fn with_any_database(
     }
     let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
     let _ = std::fs::remove_file(&file);
-    let app = on("sqlite", format!("sqlite://{}?mode=rwc", file.display()));
+    let app = on("sqlite", format!("sqlite://{}?mode=rwc", file.display())).create();
 
     app.scope(async || {
         app.command("migrate --force").await.assert_exit_code(0);

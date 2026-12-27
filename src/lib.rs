@@ -200,6 +200,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         // An application that deletes an entry through the model takes its tags with it.
         app.events()
             .listen_at_dispatch(filing::entry_deleted)
+            .listen(filing::entry_is_gone)
             .listen_at_dispatch(history::goes_with::<U>)
             .listen(history::goes_with::<U>);
         filing::listen::<spatie_tags::Tag>(app.events());

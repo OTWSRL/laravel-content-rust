@@ -189,7 +189,9 @@ async fn the_tables_are_made_or_found_or_refused_in_words(_app: Application) -> 
     .expect_err("somebody's rows")
     .to_string();
     assert!(
-        refused.contains("If the application has a table or a view of that name for itself, give it another name"),
+        refused.contains(
+            "If the application has a table, a view or a sequence of that name for itself, give it another name"
+        ),
         "{refused}"
     );
     migrated(async |_| Ok(())).await?;
@@ -360,7 +362,7 @@ async fn gives_way(says: &str, tables: impl Iterator<Item = &str>) -> laravel::R
             .map(drop)
     };
     assert!(
-        says.contains("If the application has a table or a view of that name for itself"),
+        says.contains("If the application has a table, a view or a sequence of that name for itself"),
         "{says}"
     );
     let indexes = says.split_once("They are ").map_or("", |(_, named)| named);
@@ -442,6 +444,52 @@ async fn tables_of_the_applications_own_make_way_as_it_is_said() -> laravel::Res
                 let ours = db::table(format!("{table}_own")).filter(col("ours").eq("ours"));
                 assert_eq!(ours.count().await?, 1, "{table}");
             }
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+/// A view of the application's own that has the name of one of Spatie's two tables: that is said before anything is made,
+/// and the view is as it was.
+#[laravel::test]
+async fn a_view_with_the_name_of_one_of_spaties_tables_is_told_of_first() -> laravel::Result<()> {
+    let _alone = SERVER.lock().await;
+    with_any_database("content_own_view", async |app| {
+        let database = db::default_connection()?;
+        let runs = async |sql: String| database.query(AssertSqlSafe(sql)).unprepared().await.map(drop);
+        const MADE: [&str; 4] = ["content_state", "content_terms", "taggables", "tags"];
+        for view in ["tags", "taggables"] {
+            for table in MADE {
+                database.schema().drop_if_exists(table).await?;
+            }
+            let noted = db::table("migrations").filter(col("migration").eq("2026_12_25_000000_create_content_terms"));
+            noted.delete().await?;
+            runs(format!("CREATE VIEW {view} AS SELECT 7 AS n")).await?;
+            let ran = app.command("migrate --force").await;
+            ran.assert_exit_code(1);
+            let says = ran.error_output();
+            assert!(
+                says.contains(&format!("tables that are there already ({view})")) && !says.contains("cut short"),
+                "{says}"
+            );
+            for table in MADE {
+                assert!(
+                    !database.schema().has_table(table).await?,
+                    "{table} was made beside {view}"
+                );
+            }
+            assert_eq!(db::table(view).value::<i64>("n").await?, Some(7));
+
+            runs(match driver().as_str() {
+                "sqlite" => format!("DROP VIEW {view}"),
+                "postgres" => format!("ALTER VIEW {view} RENAME TO {view}_own"),
+                _ => format!("RENAME TABLE {view} TO {view}_own"),
+            })
+            .await?;
+            let ran = app.command("migrate --force").await;
+            assert_eq!(ran.exit_code(), 0, "{}", ran.error_output());
         }
 
         Ok(())

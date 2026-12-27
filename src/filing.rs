@@ -1642,10 +1642,35 @@ pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
 /// That change is the application's, and may go on for as long as it likes. So they are taken by their keys: MySQL and
 /// MariaDB hold every row a statement passes, and where the entry is the newest one, "all of its rows" ends at the end
 /// of the table, where the rows of every new post go. A tag that somebody put on the entry since that change first
-/// looked at the database isn't seen by it there, and its link is left, of an entry that is gone: `content:mend-tags
-/// --forget`.
+/// looked at the database isn't seen by it there: [`entry_is_gone`].
 pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
     take_all_off(event.model.id).await.map(|_| ())
+}
+
+/// Takes the rest off the entry once that change is kept, on MySQL and MariaDB. Whoever puts a tag on an entry holds it,
+/// so none is put on it any more. What an entry has that was added under the same key since stays on it.
+pub(crate) async fn entry_is_gone(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
+    let id = event.model.id;
+    let rest = async {
+        if holds_what_it_passes()
+            && !carried_by(&[id]).await?.is_empty()
+            && !Entry::query()
+                .filter(Entry::id.eq(id))
+                .use_write_connection()
+                .exists()
+                .await?
+        {
+            take_all_off(id).await?;
+        }
+
+        Ok::<_, laravel::Error>(())
+    };
+    if let Err(error) = rest.await {
+        // Nothing fails for it: what the application does after the deletion is still to come.
+        tracing::warn!(entry = id, %error, "Content: a tag may be left on an entry that was deleted. Run `content:mend-tags --forget`");
+    }
+
+    Ok(())
 }
 
 /// Takes what the entry `id` carries off it, and says how many there were.

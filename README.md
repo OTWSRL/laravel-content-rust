@@ -872,9 +872,10 @@ have neither.
   log says then to run that (`the_log_says_when_the_default_category_was_lost`).
 - **An entry deleted through its model** (`post.delete()`) is taken off its tags in the same change. A deletion that reads
   no model, such as a query's `delete()`, leaves Spatie's rows of it behind: call `post.taggable().detach_all()` for each
-  entry first, or run `content:mend-tags --forget`. (On MySQL and MariaDB one more way leaves such a row: a tag that somebody
-  puts on the entry after the transaction in which the application deletes it has begun to read.) Such a row is counted
-  nowhere and shown nowhere.
+  entry first, or run `content:mend-tags --forget`. Such a row is counted nowhere and shown nowhere. A tag that somebody puts
+  on the entry while the application's transaction goes on is taken off it as well, on MySQL and MariaDB once that is through
+  (`a_tag_put_on_a_post_that_is_being_deleted_goes_with_it`): not where a listener of the application's that waits for the same
+  commit fails first, after which the framework runs no other. `--forget` takes that one.
 - **A name nobody can read,** which only something else can have written into Spatie's table (text that isn't JSON, half
   of an emoji), closes no screen. The tag is found by no name, can be deleted, and is refused another name in words
   (`a_name_that_cannot_be_read_closes_nothing_and_can_be_deleted`).
@@ -1526,7 +1527,10 @@ holds nothing.
   up. Nothing was changed: send it again." (`a_change_the_application_never_ends_is_given_up`). The admin's
   `made_within` does it, for two statements more in each change on PostgreSQL and four on MySQL and MariaDB, none on
   SQLite and none on any page. What any other listener does, after the commit, can't take a change back: when it fails, or takes more
-  than five seconds, the change is answered as made.
+  than five seconds, the change is answered as made. It is counted with a database connection until it is through, so where
+  such listeners hang behind a few saves (six with ten connections, one with five or fewer) every save after them waits its
+  eight seconds and is told that nothing was changed, while the pages go on: the admin's README has the table, beside
+  `DB_MAX_CONNECTIONS`, and what to do instead. What takes long after a save belongs in a queued listener.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):

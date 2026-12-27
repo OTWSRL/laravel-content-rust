@@ -39,6 +39,38 @@ async fn a_post_deleted_in_a_long_transaction_stops_nobody() -> laravel::Result<
     with_a_database("content_long_transaction", str::to_owned, deletes_and_goes_on).await
 }
 
+/// Somebody puts a tag on a post while the application's transaction that deletes it is under way, and has read something
+/// already: on MySQL and MariaDB it doesn't see that one. It is gone with the post all the same.
+#[laravel::test]
+async fn a_tag_put_on_a_post_that_is_being_deleted_goes_with_it() -> laravel::Result<()> {
+    with_a_database("content_tag_meanwhile", str::to_owned, async |app| {
+        let eve = account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let post = plant(Kind::Post, &eve, "Goes", Status::Draft, moment(NOW)).await?;
+        let id = post.id;
+        let mut goes_on = db::begin().await?;
+        goes_on
+            .scope(async |_| db::table("content_entries").count().await)
+            .await?;
+        let form = [("title", "Goes"), ("status", "draft"), ("tags", "Go, Rust")];
+        save(app, &eves, "posts", id, &form).await.assert_redirect();
+        assert_eq!(names_on(id).await?, ["Go", "Rust"]);
+        goes_on.scope(async |_| post.delete().await).await?;
+        goes_on.commit().await?;
+
+        let left = async || db::table("taggables").filter(col("taggable_id").eq(id)).count().await;
+        for _ in 0..50 {
+            if left().await? == 0 {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        panic!("{} links are left of a post that is gone", left().await?);
+    })
+    .await
+}
+
 async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     account_as("Cy", "contributor").await?;

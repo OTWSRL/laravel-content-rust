@@ -100,6 +100,11 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         tx.schema().has_table("tags").await?,
         tx.schema().has_table(&config.table).await?,
     );
+    // A view of either name is the application's, and is looked for before anything is made.
+    let mut to_make = Vec::new();
+    to_make.extend((!tags).then_some("tags"));
+    to_make.extend((!carried).then_some(config.table.as_str()));
+    crate::begin_again(tx, &to_make).await?;
     if tags || carried {
         // A `tags` table is a common thing for an application to have of its own.
         let owner = [
