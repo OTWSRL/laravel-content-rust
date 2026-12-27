@@ -1397,13 +1397,14 @@ row under a kind of its own is in neither screen. On SQLite one writer works at 
 
 ### What a change holds
 
-A change of an entry holds the rows of the entries it changes: the entry a form saves, and the ticked entries that
-are the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and
-holds each child as it writes it. (On MySQL and MariaDB two for every two hundred of them, which are written by their
-keys: held by the page they are under, they would keep every new entry waiting,
-`a_deletion_that_waits_keeps_no_new_post`.) And a move of a page holds, with its own row and in the same statement, the line of
-pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page added under a parent
-holds nothing.
+A change of an entry holds the rows of the entries it changes: the entry a form saves, and the ticked entries that are
+the person's to act on. When pages are deleted, one more statement gives their child pages a new parent, and holds
+each child as it writes it. (On MySQL and MariaDB it is two, however many children there are: their keys are read
+first, and each is written by its own. Held by the page they are under, they would keep every new entry waiting,
+`a_deletion_that_waits_keeps_no_new_post`. MariaDB has the words for it from 10.6 on: with an older one a page that
+has child pages can't be deleted for good until they have another parent.) And a move of a page holds, with its own
+row and in the same statement, the line of pages above its new parent: ten rows at most, each fetched by its key (see
+"Pages"). A page added under a parent holds nothing.
 
 - **Categories and tags are held after the entry, in Spatie's `tags` table, in the order of their keys.** A save that
   changes a post's categories holds those it had and those it gets, and one that changes its tags those it is given

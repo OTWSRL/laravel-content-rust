@@ -195,8 +195,8 @@ async fn write_restored(ids: Vec<i64>, now: Timestamp) -> laravel::Result<()> {
 /// - MySQL and MariaDB hold every row a statement passes, and by the index on the parent the places
 ///   beside those as well, where every entry without a parent goes: no post could be added until the
 ///   deletion was through, and that waits for whoever holds one of the child pages. So the keys are
-///   read there first, some at a time, and each page is written by its own, as long as it is under
-///   one of `from` still.
+///   read there first, and each page is written by its own, as long as it is under one of `from`
+///   still. The keys go in one value, so that there is one statement however many pages there are.
 /// - On SQLite one writer works at a time.
 ///
 /// What that leaves is said at [`actor::change`]: a deletion and another change that each
@@ -226,34 +226,24 @@ async fn give_children(
     if !holds_what_it_passes() {
         return children.update(db::values! { parent_id: to, updated_at: now }).await;
     }
-    let (mut given, mut after) = (0, 0);
-    loop {
-        let some = children
-            .clone()
-            .filter(Entry::id.gt(after))
-            .order_by(Entry::id.asc())
-            .limit(AT_A_TIME);
-        let ids: Vec<i64> = some.use_write_connection().pluck("id").await?;
-        let Some(last) = ids.last() else {
-            return Ok(given);
-        };
-        after = *last;
-        let (keys, under) = (as_a_table(&ids), vec!["?"; from.len()].join(", "));
-        let gives = db::default_connection()?.query(AssertSqlSafe(format!(
-            "update ({keys}) held straight_join content_entries entries force index (primary) on entries.id = held.id \
-             set entries.parent_id = ?, entries.updated_at = ? where entries.parent_id in ({under})"
-        )));
-        let gives = ids
-            .into_iter()
-            .fold(gives, |gives, id| gives.bind(id))
-            .bind(to)
-            .bind(now);
-        given += from.iter().fold(gives, |gives, id| gives.bind(*id)).update().await?;
+    let ids: Vec<i64> = children
+        .order_by(Entry::id.asc())
+        .use_write_connection()
+        .pluck("id")
+        .await?;
+    if ids.is_empty() {
+        return Ok(0);
     }
-}
+    let under = vec!["?"; from.len()].join(", ");
+    let gives = db::default_connection()?.query(AssertSqlSafe(format!(
+        "update json_table(?, '$[*]' columns (id bigint unsigned path '$')) held \
+         straight_join content_entries entries force index (primary) on entries.id = held.id \
+         set entries.parent_id = ?, entries.updated_at = ? where entries.parent_id in ({under})"
+    )));
+    let gives = gives.bind(serde_json::to_string(&ids)?).bind(to).bind(now);
 
-/// How many child pages are written in one statement where each is named by its key.
-const AT_A_TIME: u64 = 200;
+    from.iter().fold(gives, |gives, id| gives.bind(*id)).update().await
+}
 
 /// As many keys as `ids`, as a table to look each row up from, for a statement of MySQL's or MariaDB's. They are bound in
 /// this order.
