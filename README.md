@@ -1529,10 +1529,10 @@ holds nothing.
   up. Nothing was changed: send it again." (`a_change_the_application_never_ends_is_given_up`). The admin's
   `made_within` does it, for two statements more in each change on PostgreSQL and four on MySQL and MariaDB, none on
   SQLite and none on any page. What any other listener does, after the commit, can't take a change back: when it fails, or takes more
-  than five seconds, the change is answered as made. It is counted with a database connection until it is through, so where
-  such listeners hang behind a few saves (six with ten connections, one with five or fewer) every save after them waits its
-  eight seconds and is told that nothing was changed, while the pages go on: the admin's README has the table, beside
-  `DB_MAX_CONNECTIONS`, and what to do instead. What takes long after a save belongs in a queued listener.
+  than five seconds, the change is answered as made. While it keeps a database connection, the pages have one fewer: behind
+  as many saves at once as the pool has connections it keeps the whole site waiting until it is through. The admin's README
+  says how long, beside `DB_MAX_CONNECTIONS`, and what to do instead. What takes long after a save belongs in a queued
+  listener.
 
 Left as it is, and each a page that is read as a top page from then on, as every page whose parent isn't
 there is (see "Pages"):

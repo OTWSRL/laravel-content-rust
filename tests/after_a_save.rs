@@ -1,5 +1,5 @@
-//! What an application does once a post is kept, in a listener that waits for the commit, goes on for as long as it likes, on
-//! a connection of its own. However many posts one person sends meanwhile, everybody's pages have a connection.
+//! What an application does once a post is kept, in a listener that waits for the commit, goes on for as long as it likes,
+//! and so does a transaction of its own that has a post. Nobody waits for either who has nothing to do with it.
 
 mod common;
 
@@ -7,47 +7,43 @@ use std::time::{Duration, Instant};
 
 use common::server::with_a_site;
 use common::*;
-use laravel::db::{self, AssertSqlSafe};
+use laravel::db::{self, col};
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::Created;
 use laravel::task::sleep;
+use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use otwdesign_content::Entry;
+use otwdesign_content::{Entry, Status};
 
-/// Longer than a save waits for its turn, in seconds.
-const TAKES: u8 = 14;
-
-/// Has the search index built again after each post, on a server that is slow today.
-async fn is_indexed(event: Event<Created<Entry>>) -> laravel::Result<()> {
-    if !event.model.title.starts_with("Slow") {
-        return Ok(());
+/// Tells another service of each post, which takes a second to answer.
+async fn is_told_elsewhere(event: Event<Created<Entry>>) -> laravel::Result<()> {
+    if event.model.title.starts_with("Told") {
+        sleep(1.seconds()).await;
     }
-    let waits = if driver() == "postgres" { "pg_sleep" } else { "sleep" };
-    let asked = db::default_connection()?.query(AssertSqlSafe(format!("select {waits}({TAKES})")));
 
-    asked.unprepared().await.map(drop)
+    Ok(())
 }
 
-/// Ten drafts of one contributor at once, on a site with `connections`: `made` of them are, and of any other they are told that
-/// nothing was changed, and so it is. An editor reads the list of posts all the while.
-async fn ten_drafts_at_once(connections: u32, made: usize) -> laravel::Result<()> {
-    let slow = |app: ApplicationBuilder| {
-        app.with_env("DB_MAX_CONNECTIONS", connections.to_string())
-            .with_events(|events, _| {
-                events.listen(is_indexed);
-            })
+/// Ten drafts at the same moment on a site with half as many connections: each is kept after its second, and somebody who
+/// reads or saves beside them doesn't notice.
+#[laravel::test]
+async fn ten_drafts_at_once_are_kept_whatever_follows_them() -> laravel::Result<()> {
+    let small = |app: ApplicationBuilder| {
+        app.with_env("DB_MAX_CONNECTIONS", "5").with_events(|events, _| {
+            events.listen(is_told_elsewhere);
+        })
     };
-    let name = format!("content_slow_{connections}");
-    with_a_site(&name, str::to_owned, slow, async |app| {
+    with_a_site("content_told", str::to_owned, small, async |app| {
         account_as("Cy", "contributor").await?;
         account_as("Eve", "editor").await?;
         let (cys, eves) = (enter(app, "Cy").await, enter(app, "Eve").await);
         let one = async |nth: u8| {
-            let title = format!("Slow {nth}");
+            let title = format!("Told {nth}");
+            let began = Instant::now();
             let sent = add(app, &cys, "posts", &[("title", &title), ("status", "draft")]).await;
 
-            (title, sent)
+            (sent, began.elapsed())
         };
         let drafts = async {
             <[_; 10]>::from(tokio::join!(
@@ -63,45 +59,101 @@ async fn ten_drafts_at_once(connections: u32, made: usize) -> laravel::Result<()
                 one(9)
             ))
         };
-        let reads = async {
-            let mut slowest = Duration::ZERO;
-            for _ in 0..18 {
-                sleep(500.milliseconds()).await;
-                let began = Instant::now();
-                visit(app, &eves, "/admin/posts").await.assert_ok();
-                slowest = slowest.max(began.elapsed());
-            }
+        let beside = async {
+            sleep(300.milliseconds()).await;
+            let began = Instant::now();
+            visit(app, &eves, "/admin/posts").await.assert_ok();
+            let sent = add(app, &eves, "posts", &[("title", "Beside"), ("status", "draft")]).await;
+            sent.assert_redirect_to("/admin/posts");
 
-            slowest
+            began.elapsed()
         };
-        let (drafts, slowest) = tokio::join!(drafts, reads);
-        assert!(slowest < Duration::from_secs(1), "the list of posts took {slowest:?}");
-        let (mut there, mut refused) = (0, None);
-        for (title, sent) in drafts {
-            let is_there = Entry::query().filter(Entry::title.eq(title.as_str())).count().await? == 1;
-            there += usize::from(is_there);
-            sent.assert_redirect_to(if is_there { "/admin/posts" } else { "/admin/posts/new" });
-            refused = refused.or((!is_there).then_some(sent));
+        let (drafts, beside) = tokio::join!(drafts, beside);
+        assert!(beside < Duration::from_millis(700), "beside them it took {beside:?}");
+        for (sent, took) in drafts {
+            sent.assert_redirect_to("/admin/posts");
+            assert!(took < Duration::from_secs(3), "one took {took:?}");
         }
-        // They are of one session, which has the words for the last of them.
-        let says = errors(app, &refused.expect("one is refused"), "/admin/posts/new").await;
-        assert_eq!(
-            says["_form"],
-            "This took too long and was given up. Nothing was changed: send it again."
-        );
-        assert_eq!(there, made, "with {connections} connections");
+        let told = Entry::query().filter(Entry::title.like("Told %")).count().await?;
+        assert_eq!(told, 10);
 
         Ok(())
     })
     .await
 }
 
+/// The application has a post and somebody's account, in a transaction that goes on, on a site with five connections. The
+/// post is saved and trashed meanwhile, and that person's words are kept as they type. These three wait, and nobody else:
+/// whoever does anything beside them is served, and once the transaction is through all of it is made.
 #[laravel::test]
-async fn ten_slow_drafts_leave_everybody_a_connection() -> laravel::Result<()> {
-    ten_drafts_at_once(10, 6).await
-}
+async fn whoever_needs_a_held_post_waits_alone() -> laravel::Result<()> {
+    let small = |app: ApplicationBuilder| app.with_env("DB_MAX_CONNECTIONS", "5");
+    with_a_site("content_held_post", str::to_owned, small, async |app| {
+        let cy = account_as("Cy", "contributor").await?;
+        account_as("Eve", "editor").await?;
+        let (cys, eves) = (enter(app, "Cy").await, enter(app, "Eve").await);
+        for title in ["Held", "Typed", "Binned"] {
+            add(app, &cys, "posts", &[("title", title), ("status", "draft")]).await;
+        }
+        let (held, typed) = (titled("Held").await?.id, titled("Typed").await?.id);
+        let binned = titled("Binned").await?.id;
 
-#[laravel::test]
-async fn ten_slow_drafts_leave_everybody_a_connection_of_five() -> laravel::Result<()> {
-    ten_drafts_at_once(5, 1).await
+        let both = [held, binned];
+        let mut goes_on = db::begin().await?;
+        goes_on
+            .scope(async |_| {
+                let entries = db::table("content_entries").filter(col("id").is_in(both));
+                entries.update(db::values! { excerpt: "Imported" }).await?;
+                let account = db::table("accounts").filter(col("id").eq(cy.id));
+
+                account.update(db::values! { staff: false }).await
+            })
+            .await?;
+        let saves = async || {
+            save(
+                app,
+                &cys,
+                "posts",
+                held,
+                &[("title", "Held again"), ("status", "draft")],
+            )
+            .await
+        };
+        let types = async || {
+            app.post(format!("/admin/posts/{typed}/autosave"))
+                .with_cookies_from(&cys)
+                .header("accept", "application/json")
+                .form(form(&[("title", "Typed on"), ("body", ""), ("excerpt", "")]))
+                .await
+        };
+        let waits = async { tokio::join!(saves(), types(), bulk(app, &eves, "posts", "trash", &both)) };
+        let others = async {
+            let mut slowest = Duration::ZERO;
+            for nth in 0..5 {
+                sleep(500.milliseconds()).await;
+                let began = Instant::now();
+                visit(app, &eves, "/admin/posts").await.assert_ok();
+                let title = format!("Beside {nth}");
+                let sent = add(app, &eves, "posts", &[("title", &title), ("status", "draft")]).await;
+                sent.assert_redirect_to("/admin/posts");
+                slowest = slowest.max(began.elapsed());
+            }
+            goes_on.commit().await?;
+
+            Ok::<_, laravel::Error>(slowest)
+        };
+        let (waited, slowest) = tokio::join!(waits, others);
+        let slowest = slowest?;
+        assert!(slowest < Duration::from_secs(1), "somebody else waited {slowest:?}");
+        waited.1.assert_ok();
+        assert_eq!(db::table("content_autosaves").count().await?, 1);
+        for id in both {
+            let post = stored(id).await?.expect("the post");
+            assert_eq!(post.status, Status::Trash);
+            assert!(post.excerpt == "Imported" || id == held, "{post:?}");
+        }
+
+        Ok(())
+    })
+    .await
 }
