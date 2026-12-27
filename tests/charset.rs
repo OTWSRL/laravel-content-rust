@@ -55,8 +55,10 @@ fn character_sets(shape: &[String]) -> Vec<String> {
     let mut sets: Vec<String> = shape
         .iter()
         .filter(|line| !line.starts_with("table "))
-        .filter_map(|line| line.rsplit(' ').nth(1).map(str::to_owned))
-        .filter(|set| set != "-")
+        .filter_map(|line| line.rsplit(' ').nth(1))
+        .filter(|set| *set != "-")
+        // Older servers' name of it.
+        .map(|set| if set == "utf8" { "utf8mb3" } else { set }.to_owned())
         .collect();
     sets.sort();
     sets.dedup();
