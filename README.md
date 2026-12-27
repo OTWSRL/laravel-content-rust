@@ -1390,7 +1390,8 @@ later review sent 800 saves of 300 kB each and left after 0.6 s: 575 were carrie
 
 ## Databases
 
-Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run on all four. MySQL and MariaDB read
+Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run on all four. The framework asks for
+MySQL 8.0.19 (its own `upsert`, which its sessions in the database go through) and MariaDB 10.5. MySQL and MariaDB read
 `Publish` and `publish` as one text. A status and a kind are compared by their own spelling as well, so a row that
 something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
 row under a kind of its own is in neither screen. On SQLite one writer works at a time, whatever the rows.
