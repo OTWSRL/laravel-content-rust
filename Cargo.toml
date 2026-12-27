@@ -20,7 +20,7 @@ name = "otwdesign_content"
 
 [dependencies]
 # A version that is named to the last number is the first with the fixes of its security holes.
-laravel = { package = "laravel-rust", version = "0.5", default-features = false, features = ["database"] }
+laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 # The admin this package adds its screens to. Here it is its repository, cloned beside this one;
 # a published crate asks for the version, which cargo puts in the path's place.
 otwdesign-laravel-admin = { version = "0.2.0", path = "../laravel-admin-rust" }
@@ -45,7 +45,7 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 
 [dev-dependencies]
 # Every driver, so that the same tests run on each database: `CONTENT_TEST_DATABASE_URL` picks one.
-laravel = { package = "laravel-rust", version = "0.5", default-features = false, features = [
+laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = [
     "inertia",
     "minijinja",
     "database-sqlite",
