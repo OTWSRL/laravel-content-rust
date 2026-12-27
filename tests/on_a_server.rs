@@ -1263,8 +1263,6 @@ async fn a_change_of_many_holds_those_and_no_others() -> laravel::Result<()> {
                 ("delete", "content_entries", "id", 40),
                 // Its tags that are there, and its category.
                 ("forget", "tags", "id", 52),
-                // The first save of all: what a connection has sent once it doesn't send in words again, and the door
-                // reads words.
                 ("give", "tags", "id", 40),
                 ("take off", "taggables", "tag_id", 49),
             ] {

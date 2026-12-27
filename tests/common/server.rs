@@ -83,7 +83,18 @@ pub async fn with_a_site(
     } else {
         "ssl-mode=DISABLED"
     };
-    let app = has(on(&connection, format!("{connection}://{user}@{host}/{name}?{plain}"))).create();
+    // A connection sends the words of a statement once and its number from then on. Whatever stands in front of the
+    // server reads words, so with it every statement is sent in words each time.
+    let words = if rest.starts_with(&host) {
+        ""
+    } else {
+        "&statement_cache_capacity=0"
+    };
+    let app = has(on(
+        &connection,
+        format!("{connection}://{user}@{host}/{name}?{plain}{words}"),
+    ))
+    .create();
     let ended = app.scope(async || {
         app.command("migrate --force").await.assert_exit_code(0);
         app.command("admin:install").await;
