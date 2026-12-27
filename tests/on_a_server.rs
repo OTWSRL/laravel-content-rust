@@ -1387,6 +1387,79 @@ async fn a_deletion_that_waits_keeps_no_new_post() -> laravel::Result<()> {
     .await
 }
 
+/// What others change while a deletion waits for them is what it goes by. A child page that is moved elsewhere stays where
+/// it was put, and a post that is given another category, since its own is being deleted, takes that one with it.
+#[laravel::test]
+async fn a_deletion_goes_by_what_was_changed_while_it_waited() -> laravel::Result<()> {
+    with_a_database("content_waited", str::to_owned, async |app| {
+        let eve = account_as("Eve", "editor").await?;
+        let eves = enter(app, "Eve").await;
+        let parent = plant(Kind::Page, &eve, "Parent", Status::Trash, moment(NOW)).await?.id;
+        let other = plant(Kind::Page, &eve, "Other", Status::Draft, moment(NOW)).await?.id;
+        let child = plant(Kind::Page, &eve, "Child", Status::Draft, moment(NOW)).await?.id;
+        let child = db::table("content_entries").filter(col("id").eq(child));
+        child.clone().update(values! { parent_id: parent }).await?;
+        let post = plant(Kind::Post, &eve, "Post", Status::Trash, moment(NOW)).await?.id;
+        app.command("content:file-posts").await;
+        let carries = db::table("taggables").filter(col("taggable_id").eq(post));
+        let carried: Vec<(i64, String)> = carries.clone().select(("tag_id", "taggable_type")).get().await?;
+        let [(own, carrier)] = &carried[..] else {
+            panic!("it is under one category: {carried:?}")
+        };
+        let new = add_category(app, &eves, "Other", None).await?;
+
+        let mut moves = db::begin().await?;
+        moves
+            .scope(async |_| child.clone().update(values! { parent_id: other }).await)
+            .await?;
+        waits_for(
+            moves,
+            parent,
+            async || Ok(()),
+            bulk(app, &eves, "pages", "delete", &[parent]),
+        )
+        .await?;
+        assert_eq!(child.pluck::<i64>("parent_id").await?, [other]);
+
+        let mut deletes = db::begin().await?;
+        let row = db::table("tags").filter(col("id").eq(*own)).lock_for_update();
+        assert_eq!(deletes.scope(async |_| row.pluck::<i64>("id").await).await?, [*own]);
+        let gives = async || {
+            let given = values! { tag_id: new, taggable_id: post, taggable_type: carrier };
+
+            db::table("taggables").insert(given).await.map(drop)
+        };
+        waits_for(deletes, post, gives, bulk(app, &eves, "posts", "delete", &[post])).await?;
+        assert_eq!(carries.count().await?, 0, "the category it was given is left");
+
+        Ok(())
+    })
+    .await
+}
+
+/// `deletion` of the entry `id` waits for `held`, which does the `rest` meanwhile and is kept.
+async fn waits_for(
+    mut held: db::Transaction<'static>,
+    id: i64,
+    rest: impl AsyncFnOnce() -> laravel::Result<()>,
+    deletion: impl Future<Output = TestResponse>,
+) -> laravel::Result<()> {
+    let entry = db::table("content_entries").filter(col("id").eq(id));
+    let goes_on = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(entry.exists().await?, "the deletion waits");
+        held.scope(async |_| rest().await).await?;
+
+        held.commit().await
+    };
+    let (answer, kept) = tokio::join!(deletion, goes_on);
+    kept?;
+    answer.assert_redirect();
+    assert!(!entry.exists().await?, "it goes on");
+
+    Ok(())
+}
+
 /// Something holds one of the versions that are beyond the setting, or the row where it is written down how many are
 /// kept. The work that deletes them has one connection and goes through every entry's: it gives up what is held, is
 /// there for the next save of another entry, and has what was held deleted after the next save of that one.

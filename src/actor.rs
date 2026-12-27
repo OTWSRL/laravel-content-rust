@@ -382,9 +382,13 @@ where
 {
     let mut tries = 1;
     loop {
-        let seconds = asked_by.map_or(Ok(TAKES), |entered| entered.actor.access.seconds_left(TAKES))?;
         let change = change.clone();
-        match made_within(seconds, async |tx| filing::settled_after(change(tx)).await).await {
+        let settled = async |tx: &mut Transaction<'_>| filing::settled_after(change(tx)).await;
+        let made = match asked_by {
+            Some(entered) => entered.actor.access.made_within(TAKES, settled).await,
+            None => made_within(TAKES, settled).await,
+        };
+        match made {
             Err(error) if tries < ATTEMPTS && was_in_the_way(&error) => tries += 1,
             ended => return ended,
         }

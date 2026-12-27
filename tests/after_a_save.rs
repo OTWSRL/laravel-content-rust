@@ -157,3 +157,68 @@ async fn whoever_needs_a_held_post_waits_alone() -> laravel::Result<()> {
     })
     .await
 }
+
+/// One person sends ten saves of a post at the same moment, on a site with half as many connections, while something has
+/// that post. They wait for each other, a few at a time, and leave the others their connections. Once it is through all
+/// ten are made.
+#[laravel::test]
+async fn one_persons_saves_leave_the_others_their_connections() -> laravel::Result<()> {
+    let small = |app: ApplicationBuilder| app.with_env("DB_MAX_CONNECTIONS", "5");
+    with_a_site("content_many_saves", str::to_owned, small, async |app| {
+        account_as("Cy", "contributor").await?;
+        account_as("Eve", "editor").await?;
+        let (cys, eves) = (enter(app, "Cy").await, enter(app, "Eve").await);
+        add(app, &cys, "posts", &[("title", "Held"), ("status", "draft")]).await;
+        let held = titled("Held").await?.id;
+
+        let mut goes_on = db::begin().await?;
+        let entry = db::table("content_entries").filter(col("id").eq(held));
+        goes_on
+            .scope(async |_| entry.update(db::values! { excerpt: "Imported" }).await)
+            .await?;
+        let one = async |nth: u8| {
+            let title = format!("Held {nth}");
+            let values = [("title", title.as_str()), ("status", "draft")];
+
+            save(app, &cys, "posts", held, &values).await
+        };
+        let saves = async {
+            <[_; 10]>::from(tokio::join!(
+                one(0),
+                one(1),
+                one(2),
+                one(3),
+                one(4),
+                one(5),
+                one(6),
+                one(7),
+                one(8),
+                one(9)
+            ))
+        };
+        let others = async {
+            let mut slowest = Duration::ZERO;
+            for nth in 0..4 {
+                sleep(500.milliseconds()).await;
+                let began = Instant::now();
+                visit(app, &eves, "/admin/posts").await.assert_ok();
+                let title = format!("Beside {nth}");
+                let sent = add(app, &eves, "posts", &[("title", &title), ("status", "draft")]).await;
+                sent.assert_redirect_to("/admin/posts");
+                slowest = slowest.max(began.elapsed());
+            }
+            goes_on.commit().await?;
+
+            Ok::<_, laravel::Error>(slowest)
+        };
+        let (saved, slowest) = tokio::join!(saves, others);
+        let slowest = slowest?;
+        assert!(slowest < Duration::from_secs(1), "somebody else waited {slowest:?}");
+        for sent in saved {
+            sent.assert_redirect_to(format!("/admin/posts/{held}/edit"));
+        }
+
+        Ok(())
+    })
+    .await
+}
