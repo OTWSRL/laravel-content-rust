@@ -6,6 +6,11 @@
 # lint, the Rust tests on SQLite and the crate as it is packed. It is the check before a push;
 # the whole script is the check before a release.
 #
+# ./test-all.sh --part rust and ./test-all.sh --part races are the whole in two parts, for where a
+# run may take only so long: each by itself, on its own copy of the servers, because both empty the
+# same two databases. It is the whole only when both have passed on one commit, which is what the
+# last line of each names. `parts_of` below says which step is in which.
+#
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, and the check of requests sent at
 # once on the three servers. What a migration and a change ask of their server is run on PostgreSQL
 # 11 too, which knows less of it. The servers come from tests/databases.yml and have to be running:
@@ -30,20 +35,67 @@ for name in $(env | sed -n 's/^\(COMPOSE_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$name"
 done
 cd "$(dirname "$0")"
+# Each of them is run with --part, and together they are the whole.
+PARTS='rust races'
+usage() {
+    echo "usage: ./test-all.sh [--quick | --part $(printf '%s' "$PARTS" | tr ' ' '|')]" >&2
+    exit 2
+}
 quick=
+part=
 case "${1:-}" in
     '') ;;
     --quick) quick=1 ;;
-    *)
-        echo "usage: ./test-all.sh [--quick]" >&2
-        exit 2
+    --part)
+        [ "$#" -eq 2 ] || usage
+        for known in $PARTS; do
+            if [ "$2" = "$known" ]; then part=$2; fi
+        done
+        [ -n "$part" ] || usage
         ;;
+    *) usage ;;
 esac
 # The application this script starts, once it has started one. Nothing a shell exported under
 # this name is ever stopped by the script.
 site=
 
-step() { printf '\n== %s\n' "$1"; }
+# The parts a step is run in, by its name. A step that isn't here would be missed by every part, so
+# it stops the script, whichever way it is run: tests/parts.sh.
+parts_of() {
+    case "$1" in
+        "The start script takes a server's name and no address, and runs the binary cargo built" | \
+            "Databases: PostgreSQL, MySQL and MariaDB") echo "$PARTS" ;;
+        "Rust: format, lint" | \
+            "Rust tests on "* | \
+            "What a migration and a change ask of their server, on PostgreSQL 11" | \
+            "The crate as it is packed") echo rust ;;
+        "Requests at once on "*) echo races ;;
+    esac
+}
+in_a_part() {
+    if [ -z "$(parts_of "$1")" ]; then
+        echo "The step \"$1\" is in no part, so ./test-all.sh --part would never run it. Say in parts_of, in test-all.sh, which part runs it." >&2
+        exit 1
+    fi
+}
+# Begins a step. What it runs stands behind `here`, which says whether the step is run this time.
+step() {
+    in_a_part "$1"
+    now=
+    for its in $(parts_of "$1"); do
+        if [ "${part:-$its}" = "$its" ]; then now=1; fi
+    done
+    if [ -n "$now" ]; then printf '\n== %s\n' "$1"; fi
+}
+here() { [ -n "$now" ]; }
+
+# Asked of every step before the first, and not of the last one after most of an hour.
+sed -n 's/^ *step "\(.*\)"$/\1/p' test-all.sh | while IFS= read -r name; do in_a_part "$name"; done
+
+# What is tested, for a part's word: the commit it began on.
+commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then commit="$commit and what isn't committed"; fi
+
 # Refuses <lock file> unless it holds the framework in exactly one version. The package, the
 # admin it builds against and Spatie's crates each name the framework themselves, and Spatie's
 # take the minor before and the next one too: Cargo then keeps both, the build has two frameworks
@@ -106,15 +158,19 @@ esac
 ./tests/built.sh
 ./tests/listener.sh
 ./tests/framework.sh
+./tests/parts.sh
 one_framework Cargo.lock
 
 step "Rust: format, lint"
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+if here; then
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+fi
 
 # The crate as it would be published.
 packed_crate() {
     step "The crate as it is packed"
+    here || return 0
     # `--offline`: the list needs nothing from a registry, and asking one would tell it this crate's
     # name and its admin's before either is published.
     packed=$(cargo package --list --allow-dirty --offline)
@@ -257,16 +313,20 @@ if ! port_is_free; then
 fi
 
 step "Rust tests on SQLite"
-cargo test --workspace --locked
+if here; then cargo test --workspace --locked; fi
 # The list is read on its own descriptor: the commands in the loop have the terminal to themselves.
 while IFS='|' read -r name url _ <&3; do
     step "Rust tests on $name"
+    here || continue
     CONTENT_TEST_DATABASE_URL="$url/content_tests" cargo test --workspace --locked
 done 3<<LIST
 $SERVERS
 LIST
 step "What a migration and a change ask of their server, on PostgreSQL 11"
-CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
+if here; then
+    CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked \
+        --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
+fi
 
 packed_crate
 
@@ -275,6 +335,7 @@ packed_crate
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 while IFS='|' read -r name url sql <&3; do
     step "Requests at once on $name"
+    here || continue
     if ! port_is_free; then
         echo "Something is listening on port $PORT, and it isn't this script's site." >&2
         exit 1
@@ -326,4 +387,8 @@ done 3<<LIST
 $SERVERS
 LIST
 
-printf '\nAll checks passed.\n'
+if [ -n "$part" ]; then
+    printf '\nPart %s of test-all.sh passed, on commit %s.\n' "$part" "$commit"
+else
+    printf '\nAll checks passed.\n'
+fi

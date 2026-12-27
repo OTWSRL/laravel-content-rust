@@ -1607,6 +1607,10 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
 
+`./test-all.sh --part rust` and `./test-all.sh --part races` are the whole in two parts, for a machine that gives a
+run only so long: `races` is the check of requests at once, and `rust` is the rest. Each needs servers of its own, and
+they are the whole only when both have passed on one commit. `tests/parts.sh` checks that no step is in neither.
+
 The script never starts, stops or removes a container. It asks for all of them running and healthy, and otherwise
 prints how to start them and stops:
 
