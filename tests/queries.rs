@@ -717,11 +717,7 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 /// MariaDB can, as PostgreSQL and SQLite do.
 fn changes() -> [(&'static str, usize); 21] {
     let read_back = usize::from(driver() == "mysql");
-    let taken_off = if matches!(driver().as_str(), "mysql" | "mariadb") {
-        2
-    } else {
-        1
-    };
+    let by_its_key = usize::from(matches!(driver().as_str(), "mysql" | "mariadb"));
 
     [
         // A draft has no address yet, and asks nothing about slugs. Five are the post's own. The
@@ -744,7 +740,7 @@ fn changes() -> [(&'static str, usize); 21] {
         // counted and written: two.
         ("save a post with a tag that is new", 19 + read_back),
         // A category and a tag less, held: one. Taken off: one, and one for each on MySQL and MariaDB.
-        ("save a post with less than it had", 12 + taken_off),
+        ("save a post with less than it had", 13 + by_its_key),
         // The author's name again, for what the form showed.
         ("save a post from a form that says what it showed", 13),
         // The slugs that are taken among what is published.
@@ -771,8 +767,9 @@ fn changes() -> [(&'static str, usize); 21] {
         // One status among the ticked: one statement.
         ("trash a page", 8),
         // The children of the deleted page are read, and given to its parent: two more than
-        // for a page that has none to give.
-        ("delete a page that has a child", 10),
+        // for a page that has none to give. MySQL and MariaDB read their keys first, one more,
+        // so that no new entry waits for them.
+        ("delete a page that has a child", 10 + by_its_key),
         ("trash a page that has no child", 8),
         // The children are asked for, and there are none to write.
         ("delete a page that has no child", 9),

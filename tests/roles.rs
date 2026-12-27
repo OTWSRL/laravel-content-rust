@@ -1003,11 +1003,10 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
             ),
             "{handed_on}"
         ),
-        // MySQL and MariaDB hold every row a statement passes: told to go by the index on the
-        // parent, it passes the pages under the deleted one and no others.
+        // MySQL and MariaDB hold every row a statement passes, and by the index on the parent the
+        // places beside those too: it is given the children's keys as a table, and looks each up.
         "mysql" | "mariadb" => assert!(
-            handed_on.contains("force index (content_entries_parent_id_index)")
-                && handed_on.contains("parent_id in (?) and id not in (?)"),
+            handed_on.contains("json_table(?") && handed_on.contains("force index (primary)"),
             "{handed_on}"
         ),
         _ => assert!(asked(handed_on).contains("parent_id in (?)"), "{handed_on}"),
@@ -1025,20 +1024,19 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     // MySQL and MariaDB hold every row a statement passes on its way, and choose the way
     // themselves. There the read that holds rows, and every write of rows named by their keys,
     // is told to go by the key: it then passes the rows it names and no others. A deletion doesn't take
-    // that from a list, and gets the keys as a table
+    // that from a list, and the children of a deleted page may be too many for one: these get the keys as a table
     // (`on_a_server::a_change_of_many_holds_those_and_no_others` asks the server what each holds).
     if ["mysql", "mariadb"].contains(&driver().as_str()) {
         let by_many_keys: Vec<&String> = all
             .iter()
             .filter(|sql| holds(sql) || !sql.starts_with("select"))
-            // By their own keys: the children's statement names the page they are under.
-            .filter(|sql| sql.contains("straight_join") || asked(sql).replace("parent_id in (", "").contains("id in ("))
+            .filter(|sql| sql.contains("straight_join") || asked(sql).contains("id in ("))
             .collect();
         // The four bulk actions' holds (a save's names one key, and is found by it alone), two
-        // moves to the Trash (posts, a page), a restore, and a page deleted.
+        // moves to the Trash (posts, a page), a restore, a page deleted, and its child's new parent.
         assert_eq!(
             by_many_keys.len(),
-            8,
+            9,
             "{:?}",
             by_many_keys.iter().map(|sql| asked(sql)).collect::<Vec<_>>()
         );
@@ -1049,7 +1047,7 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
                 sql.chars().take(120).collect::<String>()
             );
             assert_eq!(
-                sql.starts_with("delete"),
+                sql.starts_with("delete") || sql.contains("json_table"),
                 sql.contains("straight_join"),
                 "{}",
                 asked(sql)

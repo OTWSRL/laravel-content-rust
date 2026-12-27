@@ -1218,7 +1218,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Deleting posts for good | 11, and one more for each post: Spatie's package takes the tags off one post at a time |
 | Adding, saving, deleting a category | 12 (13 on MySQL), 14, 11; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category, where they are fifty at most |
 | Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 8; and one for each tag after the first |
-| Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent |
+| Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent; on MySQL and MariaDB two more for each |
 
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the
@@ -1456,30 +1456,29 @@ row and in the same statement, the line of pages above its new parent: ten rows 
   both, none on any of the three. That load is a round of `tests/concurrency.py`, which reads the server's own
   count of deadlocks, and `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads the
   order and the way from the statements sent, on each database.
-- **One statement names its rows by what they are, and not by their keys:** the one that gives a deleted page's
-  child pages to its parent. A page may have more children than a statement takes values (32,766 on SQLite, 65,535
-  on the three servers), and while that statement named each child, whoever may add pages could make a page of
-  someone else's impossible to delete. Now it names the page they are under. On PostgreSQL it asks for them in the
-  order of their keys; on MySQL and MariaDB it is told to go by the index on the parent, and so passes the pages
-  under the deleted ones and no others. What it can't do is hold the children before the page above them is held.
-  So a deletion and another change over those children can each hold a row the other asks for next, and the
-  database then ends one of the two, which is run again (the next point). **This is the one place left where
-  rows are held in two orders, and a deletion can lose by it.** Measured on a release build, 23 December
-  2026: a page in the Trash with two hundred child pages, whose keys are smaller than its own, deleted for
-  good in the same moment as four people move 24 of those children (half under another child, whose line
-  holds the page being deleted) and two save 12 more, ten times on each server. On PostgreSQL the server
-  ended 64 transactions, and 6 of the 10 deletions and 4 of the 240 moves were told "Other changes to the
-  same entries were in the way, and this one was not made"; on MariaDB 32, and 1 of the 10 deletions; on
-  MySQL 35, and every deletion and move was made. Nobody was answered with an error page, a deletion that
-  was not made left the page and every child as they were, and one that was made left every child under the
-  deleted page's parent. Who can cause it: whoever may move a page that is under the one being deleted, and
-  keeps moving it under another of its children. What it costs the other: the deletion is not made, says so,
-  and is made when it is sent again without the moves beside it. With only bulk actions and saves beside the
-  deletion (`a_page_deleted_while_its_child_pages_are_changed` of `tests/concurrency.py`, forty rounds a
-  server on a debug build) the server ended 42, 35 and 38 transactions, each was run again, and all 1,000
-  requests on each server were made. Closing it means reading a deleted page's children before anything is
-  held and holding them with the page in the order of their keys, a statement more for every deletion of
-  pages and a page's every child in the application's memory: not done in this version.
+- **One statement names its rows by what they are, and not by their keys:** the one that gives a deleted page's child
+  pages to its parent. A page may have more children than a statement takes values (32,766 on SQLite, 65,535 on the
+  three servers), and while that statement named each child, whoever may add pages could make a page of someone else's
+  impossible to delete. Now it names the page they are under. On PostgreSQL it asks for them in the order of their
+  keys. On MySQL and MariaDB the keys are read first, and given to it as one value that it looks each page up from
+  (see above). What it can't do is hold the children before the page above them is held. So a deletion and another
+  change over those children can each hold a row the other asks for next, and the database then ends one of the two,
+  which is run again (the next point). **This is the one place left where rows are held in two orders, and a deletion
+  can lose by it.** Measured on a release build, 23 December 2026: a page in the Trash with two hundred child pages,
+  whose keys are smaller than its own, deleted for good in the same moment as four people move 24 of those children
+  (half under another child, whose line holds the page being deleted) and two save 12 more, ten times on each server.
+  On PostgreSQL the server ended 64 transactions, and 6 of the 10 deletions and 4 of the 240 moves were told "Other
+  changes to the same entries were in the way, and this one was not made"; on MariaDB 32, and 1 of the 10 deletions;
+  on MySQL 35, and every deletion and move was made. Nobody was answered with an error page, a deletion that was not
+  made left the page and every child as they were, and one that was made left every child under the deleted page's
+  parent. Who can cause it: whoever may move a page that is under the one being deleted, and keeps moving it under
+  another of its children. What it costs the other: the deletion is not made, says so, and is made when it is sent
+  again without the moves beside it. With only bulk actions and saves beside the deletion
+  (`a_page_deleted_while_its_child_pages_are_changed` of `tests/concurrency.py`, forty rounds a server on a debug
+  build) the server ended 42, 35 and 38 transactions, each was run again, and all 1,000 requests on each server were
+  made. Closing it means reading a deleted page's children before anything is held and holding them with the page in
+  the order of their keys, a statement more for every deletion of pages and a page's every child in the application's
+  memory: not done in this version.
 - **A move holds its own page and the line above its new parent in one statement, in the order of the keys,**
   as a bulk action holds its rows and through the same function. The line is read before, with nothing held,
   and only a line whose parent is the person's to choose is held at all (see "Pages"). Two moves that cross
