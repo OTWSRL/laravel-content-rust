@@ -33,6 +33,10 @@ pub fn in_front_of(server: &str, does: impl Fn(&[u8]) -> Does + Clone + Send + '
             let Ok(server) = TcpStream::connect(&server) else {
                 continue;
             };
+            // A server that is asked in two small pieces waits for the second, and on Linux that is held back for 40 ms.
+            for side in [&client, &server] {
+                side.set_nodelay(true).expect("a connection");
+            }
             let (from_client, to_client) = (client.try_clone().expect("a copy"), client);
             let (from_server, to_server) = (server.try_clone().expect("a copy"), server);
             let does = does.clone();
