@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::future::poll_fn;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use common::server::with_a_site;
@@ -12,6 +14,7 @@ use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::Created;
 use laravel::task::sleep;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use otwdesign_content::{Entry, Status};
@@ -217,6 +220,70 @@ async fn one_persons_saves_leave_the_others_their_connections() -> laravel::Resu
         for sent in saved {
             sent.assert_redirect_to(format!("/admin/posts/{held}/edit"));
         }
+
+        Ok(())
+    })
+    .await
+}
+
+/// Thirty of one person's wait at the most, each with all that was typed in memory. One more goes back to its form at once,
+/// which says that nothing of it was kept.
+#[laravel::test]
+async fn whoever_has_very_many_on_their_way_goes_back_to_the_form() -> laravel::Result<()> {
+    let small = |app: ApplicationBuilder| app.with_env("DB_MAX_CONNECTIONS", "5");
+    with_a_site("content_very_many", str::to_owned, small, async |app| {
+        account_as("Cy", "contributor").await?;
+        account_as("Eve", "editor").await?;
+        let (cys, eves) = (enter(app, "Cy").await, enter(app, "Eve").await);
+        let elsewhere = enter(app, "Cy").await;
+        add(app, &eves, "categories", &[("name", "Held")]).await;
+        let category = term("content_category", "Held").await?;
+
+        let mut goes_on = db::begin().await?;
+        let row = db::table("tags").filter(col("id").eq(category));
+        goes_on
+            .scope(async |_| row.update(db::values! { order_column: 7 }).await)
+            .await?;
+        let category = category.to_string();
+        let posts = async |by: &TestResponse, title: &str| {
+            let values = [("title", title), ("status", "draft"), ("categories", &category)];
+
+            add(app, by, "posts", &values).await
+        };
+        // Two are made and thirty wait. Each is on the heap: so many in one frame are more than a thread's stack has.
+        let mut on_their_way: Vec<_> = (0..32).map(|_| Box::pin(posts(&cys, "One of many"))).collect();
+        let many = poll_fn(|context| {
+            on_their_way.retain_mut(|one| match one.as_mut().poll(context) {
+                Poll::Ready(answer) => {
+                    answer.assert_redirect_to("/admin/posts");
+                    false
+                }
+                Poll::Pending => true,
+            });
+
+            if on_their_way.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let one_more = async {
+            sleep(1.seconds()).await;
+            let began = Instant::now();
+            let sent = posts(&elsewhere, "One more").await;
+            let took = began.elapsed();
+            goes_on.commit().await?;
+
+            Ok::<_, laravel::Error>((sent, took))
+        };
+        let ((), one_more) = tokio::join!(many, one_more);
+        let (sent, took) = one_more?;
+        assert!(took < Duration::from_secs(1), "it waited: {took:?}");
+        sent.assert_redirect_to("/admin/posts/new");
+        let says = errors(app, &sent, "/admin/posts/new").await["_form"].to_string();
+        assert!(says.contains("nothing was changed by this one"), "{says}");
+        let kept = |title: &'static str| Entry::query().filter(Entry::title.eq(title)).count();
+        assert_eq!((kept("One of many").await?, kept("One more").await?), (32, 0));
 
         Ok(())
     })
