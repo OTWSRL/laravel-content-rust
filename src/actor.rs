@@ -5,7 +5,6 @@ use std::fmt;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
-use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{
     Access, Action, AdminUser, IntegerKey, Library, Made, NotKnown, kept_as_stored, made_within, stored_as_written,
 };
@@ -93,23 +92,6 @@ impl Actor {
     }
 }
 
-/// The password an account had when a request was let in as it: its hash, kept to be held
-/// against the hash the account has later, and for nothing else.
-///
-/// It is printed as whether there was one. A hash in a log line or an error's text can be
-/// guessed at by whoever reads it, away from the server and at their own pace.
-#[derive(Clone, PartialEq, Eq)]
-struct Kept(Option<String>);
-
-impl fmt::Debug for Kept {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self.0 {
-            Some(_) => "a password, not shown",
-            None => "no password",
-        })
-    }
-}
-
 /// How the admin handed a request's body on. It filters a formatted text, or passes it on, by
 /// what was true when the request arrived, and hands over a finished body: there is nothing
 /// left to filter inside a change. So a change asks again whether what let the body through
@@ -125,12 +107,11 @@ enum Body {
     AsStored,
 }
 
-/// The account a request was let in as: who it is, what it held then, the password it had, and
-/// how its body came through.
+/// The account a request was let in as: who it is, what it held then, and how its body came
+/// through.
 #[derive(Debug, Clone)]
 pub(crate) struct Entered {
     actor: Actor,
-    password: Kept,
     body: Body,
 }
 
@@ -196,12 +177,7 @@ impl Entered {
 
 /// The account behind this request, as it was when the request arrived. `body` is the key of
 /// the formatted text the request's form carries, and `None` for a request that carries none.
-pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>) -> laravel::Result<Entered> {
-    let user: Option<U> = request.user().await?;
-    let Some(user) = user else {
-        laravel::abort!(403);
-    };
-
+pub(crate) async fn entered(request: &Request, body: Option<&str>) -> laravel::Result<Entered> {
     let actor = Actor::of(request)?;
     // The admin's own two answers, of what it read when the request arrived: the one it asked
     // before it handed the body on, and what it then did with a body it didn't filter.
@@ -211,11 +187,7 @@ pub(crate) async fn entered<U: AdminUser>(request: &Request, body: Option<&str>)
         _ => Body::Filtered,
     };
 
-    Ok(Entered {
-        actor,
-        password: Kept(user.auth_password().map(|hash| hash.as_str().to_owned())),
-        body,
-    })
+    Ok(Entered { actor, body })
 }
 
 /// The door a change came in by: what the admin asked of the request before it handed it on.
@@ -234,18 +206,16 @@ pub(crate) enum Door<'a> {
 }
 
 impl Door<'_> {
-    /// The capabilities that let a request of `kind` in by this door: the one for the admin
-    /// itself, and the screen's own, as [`let_in`] names them for the admin to ask. A bulk
+    /// The capabilities that let a request of `kind` in by this door, beside the one for the admin
+    /// itself: the screen's own, as [`let_in`] names them for the admin to ask. A bulk
     /// action's controls sit on the list, so the admin asks the list's capability of it too.
     fn asks(self, kind: Kind) -> Vec<&'static str> {
-        let screen = match self {
+        match self {
             Self::Add => vec![let_in(kind, Action::Create)],
             Self::Save | Self::Autosave => vec![let_in(kind, Action::Edit)],
             Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
             Self::Terms => vec![MANAGE_CATEGORIES],
-        };
-
-        [vec![ACCESS_ADMIN], screen].concat()
+        }
     }
 }
 
@@ -264,11 +234,12 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 ///
 /// A request carries what was true when it arrived. A change asks again inside its transaction,
 /// once it holds the rows it changes: while it waited for them, the person may have lost a
-/// role, or the account may have been taken back from whoever held its session by a new
-/// password. Such a change is refused.
+/// role, their session may have been ended, or the account may have been taken back from whoever
+/// held one by a new password. Such a change is refused
+/// ([`Access::now`](otwdesign_admin::Access::now) says where the admin can't see the second).
 ///
 /// What is asked again is everything the request was asked on its way in by `door`: that the
-/// account may enter the admin, and that it may use the screen. What the entry asks of its
+/// account may enter the admin, which the admin's own look asks, and that it may use the screen. What the entry asks of its
 /// writer is the caller's to ask next, of the same reading, and so is whether what let the body
 /// through unfiltered still holds ([`Entered::body_stands`]), for a change that stores one.
 ///
@@ -277,26 +248,12 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// would never be free: on PostgreSQL whoever has to hold it alone, to change the account or to delete it, is passed by
 /// everyone who holds it with others.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
-    let user = match key::<U>(entered.actor.id) {
-        Some(key) => {
-            let user = U::admin_users().filter(U::META.key.eq(key));
-            let user = if door == Door::Autosave {
-                user.lock_for_update()
-            } else {
-                user
-            };
-
-            user.first().await?
-        }
-        None => None,
+    let let_in = &entered.actor.access;
+    let access = if door == Door::Autosave {
+        let_in.now_held::<U>().await?
+    } else {
+        let_in.now::<U>().await?
     };
-    let Some(user) = user else {
-        laravel::abort!(403);
-    };
-    if user.auth_password().map(|hash| hash.as_str()) != entered.password.0.as_deref() {
-        laravel::abort!(403);
-    }
-    let access = Access::for_user(&user).await?;
     for capability in door.asks(kind) {
         if !access.can(capability).await? {
             laravel::abort!(403);
@@ -573,29 +530,5 @@ mod tests {
         for other in ["07", "+7", " 7", "7 ", "7.0", "", "abc"] {
             assert_eq!(spelled(other), None, "{other:?}");
         }
-    }
-
-    #[test]
-    fn a_kept_password_is_compared_and_never_printed() {
-        let hash = "$argon2id$v=19$m=65536,t=4,p=1$c2FsdHNhbHRzYWx0$dGhlLWhhc2gtaXRzZWxm";
-        let kept = Kept(Some(hash.to_owned()));
-
-        assert_eq!(kept, Kept(Some(hash.to_owned())));
-        assert_ne!(kept, Kept(Some(format!("{hash}x"))));
-        assert_ne!(kept, Kept(None));
-        // However it is formatted, and inside whatever holds it.
-        for printed in [
-            format!("{kept:?}"),
-            format!("{kept:#?}"),
-            format!("{:?}", Some(&kept)),
-            format!("{:?}", (1, kept.clone())),
-            format!("{:?}", Kept(None)),
-        ] {
-            for part in [hash, "argon2", "c2FsdHNhbHRzYWx0", "dGhlLWhhc2gtaXRzZWxm"] {
-                assert!(!printed.contains(part), "{printed}");
-            }
-        }
-        // It still says whether there was one: an account without a password is told apart.
-        assert_ne!(format!("{kept:?}"), format!("{:?}", Kept(None)));
     }
 }

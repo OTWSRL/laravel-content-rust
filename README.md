@@ -385,7 +385,9 @@ there takes, however long its body is.
 
 The admin reads a person's grants when their request arrives. A change to an entry reads the account and its
 grants again inside its transaction, once it holds the entry: a save that was waiting while the person's role was
-taken away, or while their password was set anew, is refused. What it asks again is all that the request was
+taken away, or while their password was set anew, is refused. So is one whose sender's session was ended meanwhile,
+with the sessions in the database (the admin's `Access::now`; its README says why the other stores can't be asked:
+"Where your own code asks again"). What it asks again is all that the request was
 asked on its way in: that the account may enter the admin (`access_admin`), the screen's own capability
 (`edit_posts` for an add and a save; `edit_posts` and `delete_posts` for a bulk action, whose controls sit on the
 list), and then what the entry asks of whoever changes it

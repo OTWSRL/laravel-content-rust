@@ -411,7 +411,7 @@ pub(crate) async fn autosave<U: AdminUser>(
     let Some(entry) = form::opened(kind, request, id).await? else {
         return Ok(None);
     };
-    let entered = actor::entered::<U>(request, Some(BODY)).await?;
+    let entered = actor::entered(request, Some(BODY)).await?;
     let (id, values) = (entry.id, values.clone());
     let kept = actor::to_the_end(async move {
         // Made here, where nothing is held.

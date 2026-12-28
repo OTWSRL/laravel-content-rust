@@ -1541,7 +1541,7 @@ async fn added<U: AdminUser>(
     values: Values,
     from: From,
 ) -> laravel::Result<Result<String, Invalid>> {
-    let entered = actor::entered::<U>(request, Some(BODY)).await?;
+    let entered = actor::entered(request, Some(BODY)).await?;
 
     actor::to_the_end(async move {
         let added = actor::change(Some(&entered), async |tx| {
@@ -1904,7 +1904,7 @@ pub(crate) async fn update<U: AdminUser>(
     id: &str,
     values: &Values,
 ) -> laravel::Result<Option<Result<(), Invalid>>> {
-    let entered = actor::entered::<U>(request, Some(BODY)).await?;
+    let entered = actor::entered(request, Some(BODY)).await?;
     // Before the entry's row is held: is it this person's to save at all? A save that held the
     // row first and asked afterwards would let anyone who has the screen hold anyone's row for
     // as long as the asking takes, as often as they like (review f2, F1). The entry is read here

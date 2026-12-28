@@ -646,7 +646,7 @@ pub(crate) async fn run<U: AdminUser>(
     };
     // An id that is no entry's key names nothing, and one ticked twice is one entry.
     let ids: BTreeSet<i64> = ids.iter().filter_map(|id| entry_id(id)).collect();
-    let entered = actor::entered::<U>(request, None).await?;
+    let entered = actor::entered(request, None).await?;
     // What the person held when the request arrived: it decides which rows are held at all.
     let asking = Actor::of(request)?.deleting(kind).await?;
 

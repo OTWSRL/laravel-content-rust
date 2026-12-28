@@ -180,12 +180,15 @@ static READS: AtomicUsize = AtomicUsize::new(0);
 static GOES_AT: AtomicUsize = AtomicUsize::new(0);
 /// Whether the next check sets the first account a new password, as a manager's reset does.
 static RESET: AtomicBool = AtomicBool::new(false);
+/// Whether it ends its session, as somebody does who removes that where the sessions are kept.
+static ENDS: AtomicBool = AtomicBool::new(false);
 static ROOT: Mutex<String> = Mutex::new(String::new());
 
 /// A host whose first account holds no role and no grant, and passes every check through
 /// Spatie's `before` callback, until [`PASSES`] says it no longer does.
 fn with_standing_that_goes() -> Application {
     bare()
+        .with_env("SESSION_DRIVER", "database")
         .with_services(|app| {
             app.singleton(|app| async move {
                 let config = app.config().section::<PermissionConfig>().clone();
@@ -196,6 +199,12 @@ fn with_standing_that_goes() -> Application {
                         db::table("accounts")
                             .filter(db::col("id").eq(root.parse::<i64>().unwrap_or_default()))
                             .update(db::values! { password: "a-new-hash-set-by-a-manager" })
+                            .await?;
+                    }
+                    if subject.id == root && ENDS.swap(false, Ordering::SeqCst) {
+                        db::table("sessions")
+                            .filter(db::col("user_id").eq(root.parse::<i64>().unwrap_or_default()))
+                            .delete()
                             .await?;
                     }
 
@@ -313,14 +322,21 @@ async fn a_change_asks_again_who_is_making_it_once_it_holds_the_entry(app: Appli
     assert_eq!(stored(other.id).await?.unwrap().status, Status::Trash);
     assert_eq!(stored(own.id).await?.unwrap().status, Status::Draft);
 
-    a_change_let_in_before_a_password_reset_is_refused(&app, &root).await
+    for goes in [&RESET, &ENDS] {
+        a_change_let_in_before_its_session_went_is_refused(&app, &root, goes).await?;
+    }
+
+    Ok(())
 }
 
-/// A new password is how an account is taken back from whoever holds a session of it. A change
-/// that was let in before the reset, and reads the account after it, comes from such a session
-/// and is refused. (It follows the test above in one function: the two share the host's
-/// super-user, and so can't run at the same moment.)
-async fn a_change_let_in_before_a_password_reset_is_refused(app: &Application, root: &Account) -> laravel::Result<()> {
+/// A new password, or the end of a session, is how an account is taken back from whoever holds one of it. A change
+/// that was let in before that, and reads the account after it, comes from such a session and is refused. (It follows
+/// the test above in one function: the two share the host's super-user, and so can't run at the same moment.)
+async fn a_change_let_in_before_its_session_went_is_refused(
+    app: &Application,
+    root: &Account,
+    goes: &AtomicBool,
+) -> laravel::Result<()> {
     PASSES.store(true, Ordering::SeqCst);
     let own = plant(
         Kind::Post,
@@ -330,7 +346,22 @@ async fn a_change_let_in_before_a_password_reset_is_refused(app: &Application, r
         moment("2026-12-01T00:00:00Z"),
     )
     .await?;
-    let before = Entry::query().count().await?;
+    let session = enter_again(app, root).await?;
+    app.post("/admin/categories")
+        .with_cookies_from(&session)
+        .form([("values[name]", "World")])
+        .await
+        .assert_redirect_to("/admin/categories");
+    let world: i64 = db::table("tags").max("id").await?.expect("the category");
+    let there_is = async || {
+        let entries = Entry::query().order_by(Entry::id.asc()).get().await?;
+        let entries: Vec<_> = entries.into_iter().map(|entry| (entry.title, entry.status)).collect();
+        let names: Vec<String> = db::table("tags").order_by(db::col("id").asc()).pluck("name").await?;
+        let typed = db::table("content_autosaves").count().await?;
+
+        Ok::<_, laravel::Error>((entries, names, typed))
+    };
+    let before = there_is().await?;
 
     for (number, sent) in [
         app.post("/admin/posts")
@@ -341,33 +372,37 @@ async fn a_change_let_in_before_a_password_reset_is_refused(app: &Application, r
             .form(form(&[("title", "Saved late"), ("status", "draft")])),
         app.post("/admin/posts/bulk")
             .form([("action", "trash".to_owned()), ("ids[]", own.id.to_string())]),
+        app.post(format!("/admin/posts/{}/autosave", own.id))
+            .header("accept", "application/json")
+            .json(json!({ "values": { "title": "Typed late", "body": "", "excerpt": "" } })),
+        app.post("/admin/categories").form([("values[name]", "Added late")]),
+        app.put(format!("/admin/categories/{world}/edit"))
+            .form([("values[name]", "Saved late")]),
+        app.post("/admin/categories/bulk")
+            .form([("action", "delete".to_owned()), ("ids[]", world.to_string())]),
     ]
     .into_iter()
     .enumerate()
     {
-        // A fresh sign-in each time: the reset before ended the session before it.
-        let mut account = Account::find(root.id).await?.unwrap();
-        laravel::model::update!(account { password: PASSWORD }).await?;
-        let session = enter(app, "Root").await;
-        // The password is set anew by the first check of the request: after the request was let
-        // in as the account, and before the change reads the account again.
-        RESET.store(true, Ordering::SeqCst);
+        // A fresh sign-in each time: the one before is over.
+        let session = enter_again(app, root).await?;
+        // It goes at the first check of the request: after the request was let in as the account, and before the
+        // change reads the account again.
+        goes.store(true, Ordering::SeqCst);
         let answered = sent.with_cookies_from(&session).await;
-        assert!(
-            !RESET.load(Ordering::SeqCst),
-            "request {number}: the password was reset under it"
-        );
+        assert!(!goes.load(Ordering::SeqCst), "request {number}: it went under it");
         answered.assert_forbidden();
-        let now = stored(own.id).await?.unwrap();
-        assert_eq!(
-            (now.title.as_str(), now.status),
-            ("Reset under", Status::Draft),
-            "request {number}"
-        );
-        assert_eq!(Entry::query().count().await?, before, "request {number}");
+        assert_eq!(there_is().await?, before, "request {number}");
     }
 
     Ok(())
+}
+
+async fn enter_again(app: &Application, root: &Account) -> laravel::Result<laravel::testing::TestResponse> {
+    let mut account = Account::find(root.id).await?.unwrap();
+    laravel::model::update!(account { password: PASSWORD }).await?;
+
+    Ok(enter(app, "Root").await)
 }
 
 /// Whether the entry's author is given another name at the next asking of what an account holds.
