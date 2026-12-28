@@ -17,7 +17,7 @@ use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Autosaved, Invalid, KeptBeside, Values, Version, Versions, Which, stored_as_written};
 use sha2::{Digest, Sha256};
 
-use crate::actor::{self, Actor, Door, Entered};
+use crate::actor::{self, Actor, Entered};
 use crate::bulk::holds_what_it_passes;
 use crate::entry::{Kind, Loose, TABLE, driver};
 use crate::form::{self, BODY, BODY_LABEL, EXCERPT, Stored, TITLE, entry_id, value};
@@ -417,8 +417,8 @@ pub(crate) async fn autosave<U: AdminUser>(
         // Made here, where nothing is held.
         let (title, body, excerpt) = words_of(&values);
         let written = mark_of(title, body, excerpt);
-        let kept = actor::change(Some(&entered), async |tx| {
-            Box::pin(keep::<U>(tx, kind, id, &entered, &values, written)).await
+        let kept = actor::change_of_what_is_typed::<U, _, _>(&entered, kind, async |tx, actor| {
+            Box::pin(keep(tx, kind, id, (&entered, &actor), &values, written)).await
         })
         .await
         // It leaves no line in the log, kept or not: it is what somebody types.
@@ -441,15 +441,14 @@ pub(crate) async fn autosave<U: AdminUser>(
 /// there by then ([`goes_with`]), and nothing is added after it. Of the entry it holds nothing, and no save waits for
 /// what somebody types: nothing here writes the entry, and an autosave that meets a change of the entry is the same as
 /// one that came a moment before it. What it keeps is judged again when it is read, and when it is restored.
-async fn keep<U: AdminUser>(
+async fn keep(
     tx: &mut Transaction<'_>,
     kind: Kind,
     id: i64,
-    entered: &Entered,
+    (entered, actor): (&Entered, &Actor),
     values: &Values,
     written: i64,
 ) -> laravel::Result<Result<Option<Autosaved>, Invalid>> {
-    let actor = actor::now::<U>(entered, kind, Door::Autosave).await?;
     let editing = actor.editing(kind).await?;
     let entry: Option<Stored> = form::stored(kind, id).first().await?;
     let Some(entry) = entry else {
@@ -460,7 +459,7 @@ async fn keep<U: AdminUser>(
         return Ok(Ok(None));
     }
     let (title, body, excerpt) = words_of(values);
-    if !entered.body_stands(&actor, body, Some(&entry.body.0)).await? {
+    if !entered.body_stands(actor, body, Some(&entry.body.0)).await? {
         return Ok(Err(Invalid::stale()));
     }
     if (title, body, excerpt) == (&entry.title.0, &entry.body.0, &entry.excerpt.0) {

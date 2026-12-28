@@ -195,10 +195,8 @@ pub(crate) async fn entered(request: &Request, body: Option<&str>) -> laravel::R
 pub(crate) enum Door<'a> {
     /// An add.
     Add,
-    /// A save of an entry's form.
+    /// A save of an entry's form, and what is typed into it and kept without one.
     Save,
-    /// What is typed into an entry's form, kept without a save.
-    Autosave,
     /// The bulk action with this key.
     Bulk(&'a str),
     /// Any change of the categories or of the tags.
@@ -212,7 +210,7 @@ impl Door<'_> {
     fn asks(self, kind: Kind) -> Vec<&'static str> {
         match self {
             Self::Add => vec![let_in(kind, Action::Create)],
-            Self::Save | Self::Autosave => vec![let_in(kind, Action::Edit)],
+            Self::Save => vec![let_in(kind, Action::Edit)],
             Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
             Self::Terms => vec![MANAGE_CATEGORIES],
         }
@@ -242,18 +240,14 @@ pub(crate) const fn let_in(kind: Kind, action: Action<'_>) -> &'static str {
 /// account may enter the admin, which the admin's own look asks, and that it may use the screen. What the entry asks of its
 /// writer is the caller's to ask next, of the same reading, and so is whether what let the body
 /// through unfiltered still holds ([`Entered::body_stands`]), for a change that stores one.
-///
-/// An autosave holds the person's own row from here on, and holds it alone: it is deleted with them, and one that is
-/// written while they are being deleted would stay. Held with others, by the sixteen windows of one person at once, it
-/// would never be free: on PostgreSQL whoever has to hold it alone, to change the account or to delete it, is passed by
-/// everyone who holds it with others.
 pub(crate) async fn now<U: AdminUser>(entered: &Entered, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
-    let let_in = &entered.actor.access;
-    let access = if door == Door::Autosave {
-        let_in.now_held::<U>().await?
-    } else {
-        let_in.now::<U>().await?
-    };
+    let access = entered.actor.access.now::<U>().await?;
+
+    let_in_now(entered, access, kind, door).await
+}
+
+/// The person as `access`, a look that was just taken, says they are: a `403` unless `door` lets them in still.
+async fn let_in_now(entered: &Entered, access: Access, kind: Kind, door: Door<'_>) -> laravel::Result<Actor> {
     for capability in door.asks(kind) {
         if !access.can(capability).await? {
             laravel::abort!(403);
@@ -345,11 +339,48 @@ where
             Some(entered) => entered.actor.access.made_within(TAKES, settled).await,
             None => made_within(TAKES, settled).await,
         };
-        match made {
-            Err(error) if tries < ATTEMPTS && was_in_the_way(&error) => tries += 1,
-            ended => return ended,
+        if !begins_again(&made, &mut tries) {
+            return made;
         }
     }
+}
+
+/// The same for what is typed into the form of an entry and kept without a save. It is deleted with whoever typed it, and one
+/// that is written while they are being deleted would stay. So such a change holds the person's own row, from its first
+/// statement to its end, and holds it alone: held with others, by the sixteen windows of one person at once, it would never
+/// be free, since on PostgreSQL whoever has to hold it alone, to change the account or to delete it, is passed by everyone who
+/// holds it with others. `change` is given who they are by then, as [`now`] says it.
+pub(crate) async fn change_of_what_is_typed<U, T, F>(
+    entered: &Entered,
+    kind: Kind,
+    change: F,
+) -> laravel::Result<Made<T>>
+where
+    U: AdminUser,
+    F: AsyncFnOnce(&mut Transaction<'_>, Actor) -> laravel::Result<T> + Clone,
+{
+    let mut tries = 1;
+    loop {
+        let change = change.clone();
+        let typed = async |tx: &mut Transaction<'_>, now: Access| {
+            let actor = let_in_now(entered, now, kind, Door::Save).await?;
+
+            filing::settled_after(change(tx, actor)).await
+        };
+        let access = &entered.actor.access;
+        let made = access.made_held_within::<U, _>(TAKES, typed).await;
+        if !begins_again(&made, &mut tries) {
+            return made;
+        }
+    }
+}
+
+/// Whether a change that ended so is made again: another one was in its way, and it has a try left.
+fn begins_again<T>(made: &laravel::Result<Made<T>>, tries: &mut u32) -> bool {
+    let again = *tries < ATTEMPTS && matches!(made, Err(error) if was_in_the_way(error));
+    *tries += 1;
+
+    again
 }
 
 /// How long a change may take, in seconds, the wait for what others hold included: shorter than a writer on SQLite
