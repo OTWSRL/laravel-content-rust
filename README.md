@@ -1718,7 +1718,7 @@ SQLite and a reading of what the crate would publish. It leaves out one test, wh
 `./test-all.sh --part rust`, `--part races` and `--part browsers` are the whole in three parts, for a machine that gives
 a run only so long: `races` is the check of requests at once, `browsers` the browser tests, and `rust` is the rest. The
 first two need servers of their own, and the third none. They are the whole only when all three have passed on one
-commit. `tests/parts.sh` checks that no step is in neither.
+commit. `tests/parts.sh` checks that every step is in one of them.
 
 The script never starts, stops or removes a container. It asks for all of them running and healthy, and otherwise
 prints how to start them and stops:

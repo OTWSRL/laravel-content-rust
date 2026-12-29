@@ -331,15 +331,17 @@ async fn no_visit_waits_for_a_look() -> laravel::Result<()> {
         tick(one, &adas, true).await.assert_redirect_to(SCREEN);
         let (let_go, holds) = the_settings_are_held().await;
         two.travel(60.seconds());
-        let begun = Instant::now();
-        let first = told(&two.get("/front/page").await);
-        twenty(&two).await;
-        let still = told(&two.get("/front/page").await);
-        let took = begun.elapsed();
+        let visits = tokio::time::timeout(Duration::from_secs(2), async {
+            let first = told(&two.get("/front/page").await);
+            twenty(&two).await;
+
+            (first, told(&two.get("/front/page").await))
+        })
+        .await;
         let _ = let_go.send(());
         holds.await??;
-        assert_eq!((first, still), (Vec::new(), Vec::new()), "the look can't have ended");
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        let nothing: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        assert_eq!(visits.expect("no visit waits"), nothing, "the look can't have ended");
         follows(&two, &DISCOURAGED).await;
 
         Ok(())
@@ -608,6 +610,12 @@ async fn no_page_asks_the_database_for_it() -> laravel::Result<()> {
             let asked = statements.take();
             assert_eq!(asked.len(), 1, "{asked:?}");
         }
+        // In a test a page has no look beside it either, however old the last one is.
+        app.travel(1.hour());
+        app.get("/front/page").await.assert_ok();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asked = statements.take();
+        assert!(asked.is_empty(), "{asked:?}");
 
         Ok(())
     })

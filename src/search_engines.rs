@@ -343,6 +343,8 @@ mod tests {
         ] {
             assert_eq!(known.is_old(noon + later), due, "{later}");
         }
+        // Two that read when the last one began, before either of them took the next.
+        assert!(known.takes_after(noon, noon + 1) && !known.takes_after(noon, noon + 1));
         // One that a save began counts as well.
         known.begins(noon + 30_000);
         assert!(!known.takes(noon + 60_000));
