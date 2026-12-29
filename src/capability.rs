@@ -54,6 +54,11 @@ pub const PAGES: Capabilities = Capabilities {
 /// post under a category or giving it a tag asks only for the right to edit that post.
 pub const MANAGE_CATEGORIES: &str = "manage_categories";
 
+/// Open and save Settings → Reading, which decides whether search engines are asked to stay away.
+/// WordPress asks for `manage_options` there, one capability for the settings of everything; here
+/// each package has one for its own.
+pub const MANAGE_READING: &str = "manage_reading_settings";
+
 impl Kind {
     /// The capabilities that guard this kind of content.
     #[must_use]
@@ -65,7 +70,7 @@ impl Kind {
     }
 }
 
-/// Registers the fifteen capabilities with the admin, each with the roles WordPress gives it
+/// Registers the sixteen capabilities with the admin, each with the roles WordPress gives it
 /// to. The Administrator role gets every one, as it gets every capability registered with the
 /// admin. A subscriber gets none.
 pub(crate) fn register(admin: &mut Admin) {
@@ -105,4 +110,7 @@ pub(crate) fn register(admin: &mut Admin) {
     ] {
         admin.capability(name, label).roles(editors);
     }
+
+    // Nobody's but an administrator's.
+    admin.capability(MANAGE_READING, "Manage reading settings");
 }

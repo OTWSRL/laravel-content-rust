@@ -28,6 +28,8 @@ mod prune;
 mod reading;
 mod rules;
 mod screen;
+mod search_engines;
+mod settings;
 mod slug;
 mod suggest;
 mod term;
@@ -51,6 +53,7 @@ pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published
 pub use filing::listen;
 pub use reading::{Filed, Term, TermLink, categories, filed, find_term, post_counts, tags};
 pub use screen::Entries;
+pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use term::TermKind;
 pub use terms::Terms;
 
@@ -186,6 +189,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             route.get(&format!("/{}", form::SUGGESTED), suggest::names);
         });
         admin.resource(pages).icon("page").order(20);
+        // Where WordPress has it among its settings.
+        admin.settings(settings::Reading).under("settings").order(20);
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
@@ -197,6 +202,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.instance(mending::Said::default());
         app.instance(filing::Pause::default());
         app.instance(prune::Waiting::default());
+        search_engines::register(app);
         // An application that deletes an entry through the model takes its tags with it.
         app.events()
             .listen_at_dispatch(filing::entry_deleted)

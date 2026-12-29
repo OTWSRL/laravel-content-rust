@@ -117,12 +117,21 @@ pub async fn with_any_database(
     name: &str,
     test: impl AsyncFn(&Application) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    with_any_site(name, |app| app, test).await
+}
+
+/// The same with an application that has what `has` gives it.
+pub async fn with_any_site(
+    name: &str,
+    has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+    test: impl AsyncFn(&Application) -> laravel::Result<()>,
+) -> laravel::Result<()> {
     if driver() != "sqlite" {
-        return with_a_database(name, str::to_owned, test).await;
+        return with_a_site(name, str::to_owned, has, test).await;
     }
     let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
     let _ = std::fs::remove_file(&file);
-    let app = on("sqlite", format!("sqlite://{}?mode=rwc", file.display())).create();
+    let app = has(on("sqlite", format!("sqlite://{}?mode=rwc", file.display()))).create();
 
     app.scope(async || {
         app.command("migrate --force").await.assert_exit_code(0);
@@ -130,4 +139,18 @@ pub async fn with_any_database(
         test(&app).await
     })
     .await
+}
+
+/// Another copy of the application `app`, on the same database, with what `has` gives it: what one has in memory the
+/// other doesn't have.
+pub fn another(app: &Application, has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder) -> Application {
+    let database = &app.config().database;
+    let connection = database.connections[&database.default].clone();
+
+    has(on(&database.default, String::new()))
+        .with_config(move |config, _| {
+            let name = config.database.default.clone();
+            config.database.connections.insert(name, connection);
+        })
+        .create()
 }

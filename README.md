@@ -46,7 +46,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions and content_autosaves, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves and content_settings, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -58,7 +58,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are five migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are six migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -265,7 +265,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first thirteen points are new to
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first fourteen points are new to
 a site on 0.1.1, which has done the rest.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
@@ -277,6 +277,7 @@ a site on 0.1.1, which has done the rest.
 - **Posts and pages have a history** ("Earlier versions, and what is typed"). `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
+- **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `migrate` makes the table `content_settings` for it, and `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. Each server asks the database one short statement a minute from now on, ticked or not.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
@@ -312,10 +313,12 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `delete_published_posts` | the same for posts that are published or scheduled | yes | yes | yes | | |
 | `manage_categories` | see the Categories and Tags screens, and add, change and delete there; add a category from a post's form | yes | yes | | | |
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
+| `manage_reading_settings` | see Settings → Reading, and save it | yes | | | | |
 
 So, as in WordPress:
 
-- An **administrator** and an **editor** do everything to every post and page.
+- An **administrator** and an **editor** do everything to every post and page. The settings are the administrator's
+  alone: WordPress asks for `manage_options` there, and this package for a capability of its own.
 - An **author** writes, publishes, schedules, edits and deletes their own posts. Other people's are not theirs to
   change, and they have no Pages screen.
 - A **contributor** writes drafts and hands them in for review (Pending Review). Their form offers Draft and
@@ -1044,6 +1047,71 @@ site's own addresses show no draft, whatever is written behind them.
 `site/` in this repository does it for posts and for pages, with the title, the picture, the excerpt, the text, the
 categories and the tags.
 
+## Discouraging search engines
+
+Settings → Reading has WordPress's "Discourage search engines from indexing this site", for a site that isn't ready
+yet, or is nobody's business. Whoever holds `manage_reading_settings` ticks it, an administrator as installed. As
+WordPress says beside it, it is up to search engines to honor this request: it hides nothing from anybody.
+
+While it is ticked, every page of the site is answered with
+
+```
+X-Robots-Tag: noindex, nofollow
+```
+
+WordPress writes the same words into the page, as a meta tag. A package has no hold on the site's HTML, and to a search
+engine the header says the same. **There is nothing to add for it:** the package's provider puts the header on what the
+framework's `web` group answers, in front of the group's other middleware.
+
+- **It is put on pages**: answers in HTML, an error page among them. A `304 Not Modified` has it too, so that whoever
+  kept the page from before hears of it. Pictures, files, feeds and data go out as they are, as WordPress's meta tag
+  isn't on them either, and so do the files in `public/`.
+- **A page that is in no group,** as one that a shared cache may keep is, takes it by one line:
+  `route.get("/", home).middleware(otwdesign_content::DiscourageSearchEngines)`.
+- **A page that should never have it** leaves it out by
+  `.without_middleware::<otwdesign_content::DiscourageSearchEngines>()`, and a site that writes the meta tag itself takes
+  it off everywhere, in `with_middleware`: `middleware.remove::<otwdesign_content::DiscourageSearchEngines>()`.
+- **What a page says to search engines itself** (an `X-Robots-Tag` of its own) stays beside it. Search engines go by the
+  stricter of the two.
+- **The admin's own pages** don't have it. They are behind the sign-in, and the sign-in page says nothing to search
+  engines, ticked or not.
+
+A site leaves out its sitemap or its feed, or writes the meta tag, by asking:
+
+```rust
+// GET /sitemap.xml
+pub async fn sitemap() -> laravel::Result<Response> {
+    if otwdesign_content::discourages_search_engines().await? {
+        laravel::abort!(404);
+    }
+    // …
+}
+```
+
+**No page asks the database for it.** Each server keeps the setting in memory, and looks at it again beside its requests:
+one statement by a row's key, 45 to 60 seconds after the last. The copy it was changed on has it with the next page, and
+every other one within that minute. `discourages_search_engines` answers from the same memory. In a queue worker, a
+command, the scheduler and a test, which keep nothing, it asks the database, so that a sitemap a job writes is right:
+one statement each time, and an error where the database can't be asked.
+
+What to know:
+
+- **A copy that can't reach the database** goes on with the last it knew. One that never could, because it has just
+  started or `migrate` hasn't made the table yet, says nothing to search engines. The log has a line when the looks begin
+  to fail and one when they work again. A page that is answered in the first moments of a server, before its first look
+  has ended, is without the header too.
+- **A cache of pages in front of the site,** a CDN or a proxy, gives out what it kept, with the header or without it, until
+  it asks again: purge it after ticking the box, and after taking the tick off. A cache that is middleware of the site's
+  own keeps pages without the header when it is added to the `web` group after this package, as `web.append(..)` does,
+  and then they have it at once. One that is added with `web.prepend(..)` or to the global middleware stands in front of
+  this package's, and keeps the header with the page.
+- **Don't shut the pages in `robots.txt` as well.** A search engine that may not fetch a page never sees its header, and
+  may go on showing the address.
+- **A database that goes to sleep when nobody uses it** is kept awake by that statement while a server runs, ticked or
+  not.
+- **A server of the application's own,** made from `Application::into_router`, runs no ticks. It looks when it is told to:
+  call `app.tick("content:search-engines")` about once a minute. `discourages_search_engines` asks the database there.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -1196,6 +1264,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own. The form for a new one, beside the list, takes none more |
 | The form of a category, of a tag | 4, 3 | the one that is edited, and for a category those to choose a parent from |
 | The names the Tags box suggests | 3 | one statement, for twenty names, or for the forty-five most used |
+| Settings → Reading | 3 | the settings |
 
 | Change | Queries |
 | --- | --- |
