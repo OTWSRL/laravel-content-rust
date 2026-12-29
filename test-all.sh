@@ -9,8 +9,9 @@
 # ./test-all.sh --part rust and ./test-all.sh --part races are the whole in two parts, for where a
 # run may take only so long: each by itself, on its own copy of the servers, because both empty the
 # same two databases. It is the whole only when both have passed on one commit, which is what the
-# last line of each names. `parts_of` below says which step is in which, and `servers_of` which servers a
-# part asks for. On GitHub each is a job of its own.
+# last line of each names. Both are in smaller parts again, each run by its own name: rust-postgres (with what needs
+# no server) and rust-mysql (with MariaDB), and the requests on one server (races-postgres). `parts_of` below says which
+# step is in which, and `servers_of` which servers a part asks for. On GitHub each of the smallest is a job of its own.
 #
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, on the oldest MariaDB the framework
 # runs on (10.6) too, and the check of requests sent at once on the three servers. What a migration
@@ -37,8 +38,9 @@ for name in $(env | sed -n 's/^\(COMPOSE_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$name"
 done
 cd "$(dirname "$0")"
-# Each of them is run with --part, and together they are the whole.
-PARTS='rust races'
+# Each of them is run with --part, and together they are the whole. What stands before the hyphen is a part as well:
+# all of those that begin with it.
+PARTS='rust-postgres rust-mysql races-postgres races-mysql races-mariadb'
 usage() {
     echo "usage: ./test-all.sh [--quick | --part $(printf '%s' "$PARTS" | tr ' ' '|')]" >&2
     exit 2
@@ -51,7 +53,7 @@ case "${1:-}" in
     --part)
         [ "$#" -eq 2 ] || usage
         for known in $PARTS; do
-            if [ "$2" = "$known" ]; then part=$2; fi
+            case "$known" in "$2" | "$2"-*) part=$2 ;; esac
         done
         [ -n "$part" ] || usage
         ;;
@@ -68,16 +70,23 @@ parts_of() {
         "The start script takes a server's name and no address, and runs the binary cargo built" | \
             "Databases: PostgreSQL, MySQL and MariaDB") echo "$PARTS" ;;
         "Rust: format, lint" | \
-            "Rust tests on "* | \
+            "Rust tests on SQLite" | \
+            "Rust tests on postgres" | \
             "What a migration and a change ask of their server, on PostgreSQL 11" | \
-            "The crate as it is packed") echo rust ;;
-        "Requests at once on "*) echo races ;;
+            "The crate as it is packed") echo rust-postgres ;;
+        "Rust tests on "*) echo rust-mysql ;;
+        "Requests at once on postgres") echo races-postgres ;;
+        "Requests at once on mysql") echo races-mysql ;;
+        "Requests at once on "*) echo races-mariadb ;;
     esac
 }
 # The servers of tests/databases.yml that a part asks for. The whole asks for all of them.
 servers_of() {
     case "$1" in
+        rust-postgres) echo "postgres postgres11" ;;
+        rust-mysql) echo "mysql mariadb mariadb106" ;;
         races) echo "postgres mysql mariadb" ;;
+        races-*) echo "${1#races-}" ;;
         *) echo "postgres postgres11 mysql mariadb mariadb106" ;;
     esac
 }
@@ -92,7 +101,7 @@ step() {
     in_a_part "$1"
     now=
     for its in $(parts_of "$1"); do
-        if [ "${part:-$its}" = "$its" ]; then now=1; fi
+        case "$its" in "${part:-$its}" | "$part"-*) now=1 ;; esac
     done
     if [ -n "$now" ]; then printf '\n== %s\n' "$1"; fi
 }

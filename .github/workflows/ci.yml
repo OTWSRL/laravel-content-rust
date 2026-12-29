@@ -66,8 +66,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: rust, servers: postgres postgres11 mysql mariadb mariadb106 }
-          - { part: races, servers: postgres mysql mariadb }
+          - { part: rust-postgres, servers: postgres postgres11 }
+          - { part: rust-mysql, servers: mysql mariadb mariadb106 }
+          - { part: races-postgres, servers: postgres }
+          - { part: races-mysql, servers: mysql }
+          - { part: races-mariadb, servers: mariadb }
     defaults:
       run:
         working-directory: laravel-content-rust
@@ -96,7 +99,7 @@ jobs:
         with:
           workspaces: laravel-content-rust
           shared-key: parts
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'rust-postgres' }}
       # The script asks for the servers running and healthy, and starts none itself.
       - name: Servers
         run: docker compose -p content-tests -f tests/databases.yml up -d --wait ${{ matrix.servers }}
