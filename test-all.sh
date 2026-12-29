@@ -348,7 +348,11 @@ if ! port_is_free; then
 fi
 
 step "Rust tests on SQLite"
-if here; then cargo test --workspace --locked; fi
+if here; then
+    cargo test --workspace --locked
+    # The tests that wait for real minutes, which --quick leaves out.
+    cargo test --locked --test search_engines -- --ignored
+fi
 # The list is read on its own descriptor: the commands in the loop have the terminal to themselves.
 while IFS='|' read -r name url _ <&3; do
     step "Rust tests on $name"

@@ -277,7 +277,7 @@ a site on 0.1.1, which has done the rest.
 - **Posts and pages have a history** ("Earlier versions, and what is typed"). `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
-- **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `migrate` makes the table `content_settings` for it, and `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. Each server asks the database one short statement a minute from now on, ticked or not.
+- **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `migrate` makes the table `content_settings` for it, and `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. A server asks the database one short statement for it as it starts, and one in a minute that somebody visits the site in, ticked or not.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
@@ -1088,18 +1088,22 @@ pub async fn sitemap() -> laravel::Result<Response> {
 }
 ```
 
-**No page asks the database for it.** Each server keeps the setting in memory, and looks at it again beside its requests:
-one statement by a row's key, 45 to 60 seconds after the last. The copy it was changed on has it with the next page, and
-every other one within that minute. `discourages_search_engines` answers from the same memory. In a queue worker, a
+**No page waits for the database for it.** Each server keeps the setting in memory. It reads it as it starts, in one
+statement by a row's key, and again beside a visit when the last time is a minute ago or more: once, however many visit.
+The copy it was changed on has it with the next page, and every other one that is visited within about a minute. A copy
+that nobody visited for a while answers its first page with what it knew at its last look, and follows from then on.
+While nobody visits, nothing is asked, so a database that goes to sleep then is left asleep.
+
+`discourages_search_engines` answers from the same memory, and has it read again in the same way. In a queue worker, a
 command, the scheduler and a test, which keep nothing, it asks the database, so that a sitemap a job writes is right:
 one statement each time, and an error where the database can't be asked.
 
 What to know:
 
 - **A copy that can't reach the database** goes on with the last it knew. One that never could, because it has just
-  started or `migrate` hasn't made the table yet, says nothing to search engines. The log has a line when the looks begin
-  to fail and one when they work again. A page that is answered in the first moments of a server, before its first look
-  has ended, is without the header too.
+  started or `migrate` hasn't made the table yet, says nothing to search engines. It is tried again a minute later, and
+  not by every visit. The log has a line when it begins to fail and one when it works again. A page that is answered in
+  the first moments of a server, before its first look has ended, is without the header too.
 - **A cache of pages in front of the site,** a CDN or a proxy, gives out what it kept, with the header or without it, until
   it asks again: purge it after ticking the box, and after taking the tick off. A cache that is middleware of the site's
   own keeps pages without the header when it is added to the `web` group after this package, as `web.append(..)` does,
@@ -1107,10 +1111,10 @@ What to know:
   this package's, and keeps the header with the page.
 - **Don't shut the pages in `robots.txt` as well.** A search engine that may not fetch a page never sees its header, and
   may go on showing the address.
-- **A database that goes to sleep when nobody uses it** is kept awake by that statement while a server runs, ticked or
-  not.
-- **A server of the application's own,** made from `Application::into_router`, runs no ticks. It looks when it is told to:
-  call `app.tick("content:search-engines")` about once a minute. `discourages_search_engines` asks the database there.
+- **A server of the application's own,** made from `Application::into_router`, doesn't look as it starts: its first page
+  begins the first look. `discourages_search_engines` asks the database there.
+- **In a test** (`APP_ENV=testing`) no page begins a look. A save on the screen counts from the next page on, and
+  `app.tick("content:search-engines")` is a look.
 
 ## Reading what is published
 
@@ -1689,7 +1693,8 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `what_somebody_types_keeps_nobody_waiting`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
-SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
+SQLite and a reading of what the crate would publish. It leaves out one test, which waits for real minutes
+(`a_server_that_nobody_visits_asks_nothing_and_a_visited_one_once_a_minute`). Run it before a push, and the whole script before a release.
 
 `./test-all.sh --part rust`, `--part races` and `--part browsers` are the whole in three parts, for a machine that gives
 a run only so long: `races` is the check of requests at once, `browsers` the browser tests, and `rust` is the rest. The
