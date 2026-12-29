@@ -127,9 +127,8 @@ impl Entered {
     ///   filtered, and the entry no longer holds that text: someone cleaned it while this save
     ///   waited for the row. Stored now, the save would put back what was taken out, a script
     ///   among it, by the hand of someone who may write none. The answer is `false`, and the
-    ///   save is refused as one whose form is out of date. (The first fix asked the first of
-    ///   these again and not this one, and a review put a cleaned script back in 13 to 17 of 20
-    ///   tries.)
+    ///   save is refused as one whose form is out of date. (With the first of these asked again
+    ///   and not this one, a cleaned script came back in 13 to 17 of 20 tries.)
     pub(crate) async fn body_stands(&self, now: &Actor, sent: &str, held: Option<&str>) -> laravel::Result<bool> {
         if self.body == Body::Filtered || now.access.writes_any_html().await? {
             return Ok(true);
@@ -462,9 +461,7 @@ const IN_THE_WAY: &str =
 /// `statement_timeout`, `max_execution_time`, `max_statement_time`): where one of them ends a
 /// statement the change is not tried again by this package, since the wait the operator
 /// allowed has been spent once already. (`57014` is also what PostgreSQL says of a statement
-/// an operator cancelled by hand; that is the same "not now", and is told the same.) Twice a
-/// review was answered with an error page by one of these: PostgreSQL's `55P03` (the fourth),
-/// and then the three limits on a statement's time (the fifth).
+/// an operator cancelled by hand; that is the same "not now", and is told the same.)
 ///
 /// After the last try such a refusal is still the database saying "not now", and the change
 /// was undone whole: the framework rolls the transaction back on any error. It is told to the

@@ -278,9 +278,8 @@ const HIDDEN_PARENT: &str = "(a page you are not shown)";
 /// titles that hold `typed` when the picker's search box sent it.
 ///
 /// One statement, and one bounded answer, however many pages there are: no form reads the tree
-/// of pages. Three reviews showed what reading it cost: every title of every page in every
-/// form, 21 MB a form with a hundred thousand pages, and a few forms asked at once held the
-/// site up for everyone.
+/// of pages. Read whole, it would be every title of every page in every form: 21 MB a form with
+/// a hundred thousand pages, and a few forms asked at once would hold the site up for everyone.
 ///
 /// What is asked of the database is what a person is shown on the list ([`shown_to`]), so a
 /// title they aren't shown elsewhere is no choice here and is found by no search. The page's
@@ -480,11 +479,10 @@ const _: () = assert!(MAX_DEPTH == 10);
 /// however many pages there are.
 ///
 /// It is read with nothing held so that a refusal holds nothing, and so that an add holds
-/// nothing at all. An earlier form held the line as it read it, and only then asked whether the
-/// parent was the person's to choose: someone with the least a page's screen asks for, naming
-/// the key of a page they aren't shown, held the rows of that page's line for the time of each
-/// refused request, and a flood of those ended an editor's changes to those pages (the fourth
-/// review). Whoever is refused here has held nothing but, for a move, their own page.
+/// nothing at all. Were the line held as it is read, before it is asked whether the parent is
+/// the person's to choose, someone who names the key of a page they aren't shown would hold the
+/// rows of that page's line for the time of each refused request. Whoever is refused here has
+/// held nothing but, for a move, their own page.
 ///
 /// The walk up goes from a page to the page its row names, by the key, one level past
 /// [`MAX_DEPTH`] at most. Whether a row of the line is a page is read from the row here, by the
@@ -494,10 +492,10 @@ const _: () = assert!(MAX_DEPTH == 10);
 /// the pages under those, nine joins from a page to the pages that name it as their parent, in
 /// the order they are written. Each step asks for rows by the page they are under and by
 /// nothing else, so each goes by the index on the parent, and the work is one look for each
-/// page under the moved one and each level. The statement this replaces walked down with a
-/// second condition beside the parent, and SQLite chose that condition's index: every page of
-/// the site was passed for every page found, and one move of a page with fifty thousand pages
-/// under it held the database for fourteen minutes (the fourth review).
+/// page under the moved one and each level. A walk down with a second condition beside the parent
+/// has SQLite choose that condition's index: every page of the site is then passed for every
+/// page found, and one move of a page with fifty thousand pages under it held the database for
+/// fourteen minutes, measured.
 ///
 /// MySQL and MariaDB are told to go by that index, as they are wherever this package names
 /// one: they choose by their own estimate, which after many rows were written at once is of a
@@ -736,10 +734,9 @@ fn takes(line: &[(i64, Option<i64>)], levels: usize, moved: Option<i64>, offered
 /// line above the parent with nothing held, and nothing more.
 ///
 /// An add holds no row of any page. So it waits for nobody and nobody waits for it: it can't
-/// end an editor's move, and no move can end it or make it fail. (Twice an add held the line
-/// above its parent: walking up, and then by the keys from the lowest. Both times allowed adds
-/// from whoever may add a page ended an editor's changes to the pages of that line; the fourth
-/// and fifth reviews.) What an add gives up for that is said in the README under "Left as it
+/// end an editor's move, and no move can end it or make it fail. (An add that holds the line
+/// above its parent, walking up or by the keys from the lowest, ended an editor's changes to the
+/// pages of that line in a test.) What an add gives up for that is said in the README under "Left as it
 /// is": added in the same moment as a move above it, a page can come to stand an eleventh level
 /// deep, and added under a page that goes to the Trash or is deleted in that moment, it keeps
 /// that parent.
@@ -1130,7 +1127,7 @@ pub(crate) fn value<'a>(values: &'a Values, key: &str) -> &'a str {
 /// The rule is Unicode's filing and nothing more. It says nothing of what a font draws:
 /// Unicode files a few characters that draw as nothing among the letters and the symbols (the
 /// Hangul fillers, the blank Braille pattern), and a title made of those is taken. No list of
-/// such characters is kept here: one was, and the next review found two it didn't have.
+/// such characters is kept here.
 pub(crate) fn written(character: char) -> bool {
     matches!(
         character.general_category_group(),
@@ -1306,8 +1303,7 @@ async fn slug_for(
         Some(entry) if !typed.is_empty() => entry.slug.0.clone(),
         // Left empty, a slug is made from the title: on the add screen, where a person emptied
         // the field, and where the stored slug is itself empty, which an import can leave.
-        // Such a slug used to be kept, and its entry was published at no address at all (the
-        // fourth review).
+        // Kept, such a slug would publish its entry at no address at all.
         _ if typed.is_empty() => slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?),
         _ => {
             let made = slug::made_from(typed, kind.name(), others.clone()).await?;
@@ -1907,7 +1903,7 @@ pub(crate) async fn update<U: AdminUser>(
     let entered = actor::entered(request, Some(BODY)).await?;
     // Before the entry's row is held: is it this person's to save at all? A save that held the
     // row first and asked afterwards would let anyone who has the screen hold anyone's row for
-    // as long as the asking takes, as often as they like (review f2, F1). The entry is read here
+    // as long as the asking takes, as often as they like. The entry is read here
     // as the edit screen reads it, with nothing held, by what the person held when the request
     // arrived; the save asks again once it holds the row.
     let Some(entry) = opened(kind, request, id).await? else {

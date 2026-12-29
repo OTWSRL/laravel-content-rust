@@ -286,11 +286,10 @@ async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
 /// names; the children of a deleted page are written by the page they are under: see
 /// [`actor::change`](crate::actor::change).)
 ///
-/// Twice a change held rows in two orders, and both times allowed requests ended an editor's
-/// changes: a move that walked up the line holding as it went against a bulk action in key
-/// order (the fourth review), and then a move that held its own page first and the line
-/// afterwards, each in key order, against an add that held the line from its lowest key (the
-/// fifth). An order is the whole of what a change holds, from its first row.
+/// An order is the whole of what a change holds, from its first row. A move that walks up the
+/// line holding as it goes has another one than a bulk action in key order. So has one that
+/// holds its own page first and the line afterwards, each in key order, than an add that holds
+/// the line from its lowest key. In a test of each, allowed requests ended an editor's changes.
 ///
 /// One hold for all the pages of a kind, taken first by every such change, would have no order
 /// to get wrong. It is not what this does, for three reasons. There is no row of this
@@ -302,8 +301,8 @@ async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
 pub(crate) fn rows_held_by_key(kind: Kind, ids: Vec<i64>) -> Builder {
     // In the order of their keys, on every database. PostgreSQL holds rows in the order the
     // read returns them, which without this is the order they lie in the table, and that
-    // changes as they are written (review f2, F1: bulk actions over the same posts ended each
-    // other). For MySQL and MariaDB see `by_key`.
+    // changes as they are written: bulk actions over the same posts would end each other. For
+    // MySQL and MariaDB see `by_key`.
     by_key()
         .filter(of_kind(kind) & Entry::id.is_in(ids))
         .order_by(Entry::id.asc())
@@ -334,7 +333,7 @@ fn ticked(rows: Builder) -> Builder {
 /// A locking read holds every row it finds. Asked for all the ticked ids, it would hold, for as
 /// long as the action takes to find out that they aren't the person's, the rows of whoever's
 /// entries the lowest role cares to tick: twenty such requests at a time kept an editor's own
-/// actions and a visitor's page waiting for seconds (review f2, F1). So the entries are read
+/// actions and a visitor's page waiting for seconds, in a test. So the entries are read
 /// first with nothing held, by what the person held when the request arrived, and only those
 /// that are theirs to act on are then held, and asked again.
 ///

@@ -82,11 +82,11 @@ migration converts the table to `utf8mb4` when the table or one of its text colu
 - a table whose rows are in InnoDB's `COMPACT` or `REDUNDANT` format is given `DYNAMIC` rows in the same
   statement, which is what both servers give a new table unless told otherwise. In those two formats an index
   holds 767 bytes of a column, the unique index on the public slug needs 800 in `utf8mb4`, and the conversion
-  alone was refused there, on every run of `migrate` (a review ran it so);
+  alone is refused there, on every run of `migrate`;
 - a table that is in `utf8mb4` already is left exactly as it is, whatever collation its owner chose and whatever
   the server's `sql_mode` says, and so is every table on PostgreSQL and SQLite, where the migration sends
-  nothing. (It asks for the character sets by name. A first version asked with a pattern, which a server
-  with `NO_BACKSLASH_ESCAPES` read as matching nothing, and converted such a table to the server's collation.)
+  nothing. (It asks for the character sets by name and not with a pattern, which a server with
+  `NO_BACKSLASH_ESCAPES` reads as matching nothing.)
 
 `the_table_holds_any_character_whatever_set_its_database_has` runs the migration's own function on a table put back
 into each of the two sets, with a row in it. `migrate` itself was run by hand on MySQL 8.4 and MariaDB 11.4, on
@@ -244,8 +244,8 @@ with the entry as it was and the old body written back first; on MySQL it is the
 ### Bodies that were stored before 0.1.1
 
 Under 0.1.0, on MySQL or MariaDB outside strict mode, a body that didn't fit was stored cut, and it is still in
-the table: until a person finishes it, what a page prints after it can be read as part of what it left open, and an
-Author's next post can be a script there. `content:cut-bodies` lists the entries whose body may end unfinished (inside a
+the table: until a person finishes it, what a page prints after it can be read as part of what it left open, which isn't safe
+to show. `content:cut-bodies` lists the entries whose body may end unfinished (inside a
 tag, an attribute or a comment, or inside the content of a style, a script or the like), one a line on standard
 output: the id, the type, the status and the title, each of the last three as a quoted string, so that nothing a
 row holds is read by the terminal or makes a line of its own, and what to do with it. It reads every row of the table:
@@ -263,34 +263,31 @@ change to the body that leaves its end open is refused, whoever makes it. A body
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
-## Upgrading from 0.2
-
-- **Posts and pages have a history** ("Earlier versions, and what is typed"), and it needs the admin's version that goes with it. `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table. A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
-- **Run `migrate` before the first page.** The new program shows no form of an entry until it has run. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; what it saves meanwhile is not in the history, and who wrote those words is shown as a dash.
-- **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
-- **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
-- **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Everything else costs what it did ("What a page costs").
-- **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
-- **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has two more to fill in.
-- **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
-
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first five points are new to
-one that runs 0.1.1, which has done the rest: it runs `migrate` and then `admin:install`, both, before its first page.
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first thirteen points are new to
+a site on 0.1.1, which has done the rest.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
-- **It needs the admin's 0.2 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1"). Of this package's own behaviour nothing changes.
-- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
-- **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. On the three servers the change waits for whoever is reading or writing the table at that moment, and whoever comes after waits behind it: on a busy site, run `migrate` while no long query or backup is at the table. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then. A query of the application's own that inserts into `content_entries` without naming its columns has to name them.
+- **It needs the admin's 0.2 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1").
+- **Run `migrate` and then `admin:install`, both, before the first page.** Until `migrate` has run the new program can't read an entry: the forms of posts and pages in the admin are errors, and so are the site's own pages of them. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; a post it saves meanwhile is under no category, what it saves is not in the history, and who wrote those words is shown as a dash. On the three servers `migrate` waits for whoever is reading or writing `content_entries` at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table.
+- **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. The log warns that the site had no default category and has one again, and that some posts have none: after this update both are as they should be. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
+- **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then.
 - **The Posts menu has four entries,** All Posts, Add Post, Categories and Tags, as WordPress's does. That is the admin's `MenuItem::under`.
+- **Posts and pages have a history** ("Earlier versions, and what is typed"). `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
+- **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
+- **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
+- **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
+- **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
+- **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
+- **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
 - **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
-- **One change costs a statement more than in 0.1.0, on MySQL, MariaDB and PostgreSQL:** a change that writes a body (an add with a body, and a save whose body is not the one the entry held), whoever makes it, reads the body back from the row it wrote. A save that leaves the body alone costs what it did, for everyone, and writes no body; SQLite is asked nothing. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs"). And every change asks those three which connection it has, one statement, so that it can be ended there after eight seconds.
+- **One change costs a statement more than in 0.1.0, on MySQL, MariaDB and PostgreSQL:** a change that writes a body (an add with a body, and a save whose body is not the one the entry held), whoever makes it, reads the body back from the row it wrote. A save that leaves the body alone costs what it did, for everyone, and writes no body; SQLite is asked nothing. A page added under a parent costs six (seven on MySQL) and a move eleven, as before; everything else costs what it did or less ("What a page costs").
 - **A body is kept only as it was written, whoever wrote it.** After the row is written the body is read back, and where the database holds anything else (a body cut because it didn't fit its column or its connection's character set, or a character stored as another) the save is undone and the form comes back with the body's own error, for an Editor and an Administrator as for an Author. 0.1.0 stored what the database made of it. Nothing changes for a body that fits, in strict mode or outside it.
 - **Run `content:cut-bodies` once after the update, on MySQL or MariaDB.** It lists the entries whose body may end unfinished (inside a tag, a comment, or the content of a style or a script), which is what 0.1.0 left where a server outside strict mode cut a body, and says of each what to do. It changes nothing, and no save finishes such a body by itself: an Editor or an Administrator opens it, finds the tag, comment, style or script that is never finished on the Text tab, finishes it or takes it out, and saves. It can name a whole body with an SVG picture in it.
 - **A body that ends unfinished is refused where it is typed, whoever saves.** One that ends inside a tag, a comment, a style or a script goes back to the form with everything that was typed, and a word that names the piece that is never finished. 0.1.0 stored it as it was for an Administrator and an Editor, and for anyone else dropped the open piece and everything after a forgotten quote. A stored body sent back unchanged is never refused.
@@ -407,9 +404,9 @@ exactly as the entry holds it, whoever sends it, so that an author can mend a ti
 It decides that from its reading of the entry when the request arrives. Where the sender's own text would be
 filtered, the save holds such a body against the entry once more, as the held row has it: when someone changed
 the body meanwhile, the save is refused as one whose form is out of date ("... was changed after this form was
-opened, so nothing was saved"), and nothing is written. A review cleaned a script out of an author's post while
-the author's save of the old body waited for the row, and the script was stored again, in 13 to 17 of 20 tries
-on each server; `what_changed_meanwhile_is_not_undone_by_a_save` cleans the entry at that moment, and
+opened, so nothing was saved"), and nothing is written. Without that, a script that is cleaned out of an author's post while
+the author's save of the old body waits for the row is stored again: in 13 to 17 of 20 tries on each server, in a test.
+`what_changed_meanwhile_is_not_undone_by_a_save` cleans the entry at that moment, and
 `tests/concurrency.py` holds the row while it is cleaned. Both questions are asked in one place
 (`Entered::body_stands`), of the account as it is read behind the row.
 
@@ -526,8 +523,7 @@ a line break, a NUL, and the marks that change the direction text is read in.
 
 That rule is Unicode's filing, and promises nothing about what a font draws. Unicode files a few characters that
 draw as nothing among the letters and the symbols (the Hangul fillers, the blank Braille pattern, the musical
-null notehead), and a title made of those is taken. A list of such characters was kept here once, and the next
-review found two it didn't have; none is kept now
+null notehead), and a title made of those is taken. No list of such characters is kept here
 (`a_title_is_judged_by_unicodes_groups_and_nothing_else`, over every character there is).
 
 ## Slugs
@@ -569,11 +565,11 @@ Which slugs are taken is asked in one query however many entries share a title, 
 isn't being published. Twenty numbers are tried; past those the slug ends in a few characters made from the time of
 the save. When two saves at the same moment choose the same slug, the index refuses the second: that person is
 told, and saves again. The more arrive together, the more are sent back: of eight adds of one title, published in
-the same moment, a review saw two to five added on PostgreSQL and one or two on MySQL and MariaDB, the others
+the same moment, two to five were added on PostgreSQL in a test and one or two on MySQL and MariaDB, the others
 sent back to their forms with that message, and never two rows with one public slug.
 
-Left as it is: scheduled entries hold their slugs, so whoever may publish can use the numbers up. The reviewer had
-an author schedule twenty-one posts called "Summer Sale" for 2031; the editor's "Summer Sale", published that day,
+Left as it is: scheduled entries hold their slugs, so whoever may publish can use the numbers up. In a test an
+author scheduled twenty-one posts called "Summer Sale" for 2031; the editor's "Summer Sale", published that day,
 came out as `summer-sale-hpb10e2i4o`. The editor can type another slug. Nothing here limits how many entries one
 person schedules under one title.
 
@@ -588,8 +584,7 @@ A page has a parent and an order among its siblings. Pages go ten levels deep: a
 eleventh level is refused with a message that says so.
 
 **No request reads the tree of pages.** Until 0.1.1 every form of a page read every page and carried every
-title, and a move read them all again; three reviews found that costly each in its own way, the last one
-enough to hold a site up (the numbers are under "What a page costs"). Now:
+title, and a move read them all again (the numbers are under "What a page costs"). Now:
 
 - **The parent is found by searching.** A page's form is sent the parent the page has, first, and at most a
   hundred pages to choose from, by title; typing in the search box above them asks for the pages whose title
@@ -628,18 +623,13 @@ enough to hold a site up (the numbers are under "What a page costs"). Now:
   and is then told "This page, or a page above that parent, was moved while this was saved. Nothing was
   changed: save again."
 
-  The two forms before this one each had two orders, and two reviews found what that costs. Held as it was
-  read, walking up, the line was held in the order of the tree, and a parent sent by hand held a line its
-  sender isn't shown (the fourth review). Held by its keys after the page's own row, a move held its page
-  first and the line second, and an add held the same line: one account with the least a page's screen asks
-  for, adding pages under a deep page on two to four connections, had the server end an editor's move of a
-  page of that line again and again, until the move was answered "Other changes ... were in the way" (the
-  fifth review: 10 of 12 moves on MySQL with two senders, 12 of 12 with four). With one order there is
-  nothing for the server to end. Run here on a release build, 23 December 2026, on PostgreSQL, MySQL and
-  MariaDB: that review's flood of adds on 1, 2, 4 and 16 connections, all 12 of the editor's moves made
-  each time, the slowest in 0.28 s; its burst of one move and eight adds in the same moment, thirty times,
-  30 moves and 240 adds made; a flood of the same account's moves of its own pages between two pages of
-  that line, all 12 made, the slowest in 0.52 s; and no deadlock on this table in any of them. (MySQL's own
+  With one order there is nothing for the server to end. Two orders are enough for it: in a test, where a move held its
+  own page first and the line second and an add held the same line, adds under a deep page had MySQL end 10 of 12
+  moves of a page of that line with two senders, and 12 of 12 with four. As it is now, on a release build, 23 December
+  2026, on PostgreSQL, MySQL and MariaDB: beside a flood of such adds on 1, 2, 4 and 16 connections all 12 of an
+  editor's moves were made each time, the slowest in 0.28 s; of one move and eight adds in the same moment, thirty times,
+  all 30 moves and 240 adds were made; beside a flood of one account's moves of its own pages between two pages of
+  that line all 12 were made, the slowest in 0.52 s; and no deadlock on this table in any of them. (MySQL's own
   count is not nought at sixteen senders. Its log of every deadlock, switched on for one such run, named
   sixteen, each between two writes of the host's rate limiter to its `cache` table, and none on
   `content_entries`.) `allowed_adds_beside_an_editors_moves`, `moves_beside_an_editors_bulk_actions` and
@@ -665,10 +655,10 @@ enough to hold a site up (the numbers are under "What a page costs"). Now:
 **Two moves at once leave no loop, and make no eleventh level.** Two moves that would each put a page under
 the other both ask for both pages, in the order of the keys: one waits for the other, then finds its own page
 moved and looks again, and at that look finds itself in the line. One of them is refused, and no page becomes
-its own ancestor. The same holds for a line two moves at once would make deeper than ten levels. While nothing
-held the tree a reviewer found loops in 13 to 20 of 20 such tries on each server; `pages_moved_under_each_other`
+its own ancestor. The same holds for a line two moves at once would make deeper than ten levels. With nothing
+held, 13 to 20 of 20 such tries made a loop on each server; `pages_moved_under_each_other`
 sends two pages each under the other, three in a ring and two lines of five levels each under the other's end,
-and a single loop, eleventh level or deadlock is a round that ended wrong. The fifth review's own races
+and a single loop, eleventh level or deadlock is a round that ended wrong. More races
 (forty rounds of each on each server, release build, 23 December 2026): moves against moves in five shapes,
 no page above itself, no eleventh level, every request answered, and no deadlock. Run against 0.1.0 the same
 rounds end with pages above themselves. On SQLite one change is written at a time, and the question does not
@@ -703,14 +693,14 @@ A save that moves nothing, a deletion, an added page and everything about posts 
 (`a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`: an add under a page whose line is held
 is answered while it is held, and a move there waits).
 
-**Left as it is**, each measured with the fifth review's probes and the numbers of 23 December 2026:
+**Left as it is**, each measured on 23 December 2026:
 
 - **An add beside a move can make an eleventh level.** An add holds nothing, so a page added under the
   deepest page of a line, in the same moment that line is moved a level down, is added where it was allowed
   when it looked. In forty rounds of each of three such races that happened in 9, 7 and 7 on PostgreSQL, 19,
   12 and 10 on MySQL and 15, 2 and 5 on MariaDB. It takes two people or one person twice; no loop comes of
   it; the page opens, is listed and published like any other, and can be moved up. Holding the line for an
-  add is what the fifth review found one account can turn against every move of that line, which is worse.
+  add would let one account's adds end every move of that line, which is worse.
 - **Someone who owns a page above other people's pages can keep moves under those pages from being made** by
   moving their own page over and over: each such move changes the line, and a move below it starts again
   from its look, three times. With sixteen connections moving one page between two parents, 1 of an editor's
@@ -735,7 +725,7 @@ down and no further (`a_tree_in_any_shape_opens_and_can_be_mended`). Every scree
 pages of a loop are among the choices like any other page. A page of a loop is moved out of it to the top, or
 under any page outside the loop that has room for it with the pages that then come under it: its own row is
 left out of the count, so round a loop the count ends where it comes back to the page, and the move opens the
-loop. (Until this version only the top was taken.)
+loop.
 A parent that isn't there, or isn't a page, is read as no parent: the page is a top page, and saving its form
 makes it one in the table.
 
@@ -1255,7 +1245,7 @@ a page's is 0.1.0's or below it, and a post's is that and what the table says of
 count includes what the admin itself reads of the form before it hands the save on, and the account and its grants
 read again inside the transaction.
 
-A bulk action reads the ticked entries twice, which is the one query each has more than before the second review:
+A bulk action reads the ticked entries twice:
 once with nothing held, to find the entries that are the person's to act on, and once to hold those. A row this
 version doesn't know, moved to the Trash, takes a statement of its own.
 
@@ -1267,7 +1257,7 @@ Three costs do grow, each inside one query:
   reaches the application but the hundred rows. And a move counts, inside the database, the levels of pages
   under the page being moved: one number comes back, and the work is one look, by the index on the parent, for
   each page under the moved one and each of nine levels.
-  Measured on 23 December 2026 with the last review's probe: a release build, 100,000 draft pages with titles of
+  Measured on 23 December 2026: a release build, 100,000 draft pages with titles of
   200 characters, all of one account that holds `edit_pages` and nothing else, on a twelve-core machine that was
   doing other work, 0.1.0 with the admin of 0.1.1 against this version.
 
@@ -1279,12 +1269,12 @@ Three costs do grow, each inside one query:
   | The process's memory at its peak | 1,395 MB | 41 MB | 1,007 MB | 69 MB |
 
   And a move, on the same build and the same 100,000 pages, with 50,000 of them child pages of the page that is
-  moved under another page (the last review's own case; 0.1.0 read the tree in the application, so its move is
+  moved under another page (0.1.0 read the tree in the application, so its move is
   not in the table):
 
   | | PostgreSQL | MySQL | MariaDB | SQLite |
   | --- | --- | --- | --- | --- |
-  | The move, as the walk down the last review found | 0.05 s | 0.07 s | 0.29 s | 14 minutes, every other request answered with an error meanwhile |
+  | The move, with a walk down the tree in place of the count | 0.05 s | 0.07 s | 0.29 s | 14 minutes, every other request answered with an error meanwhile |
   | The move, now | 0.07 s | 0.09 s | 0.07 s | 0.02 s |
   | The look's statement alone, with a line of nine pages above the parent | 0.09 s | 0.03 s | 0.05 s | 0.02 s |
   | The same with 20,000 pages, 10,000 of them under the moved one | 0.02 s | 0.01 s | 0.01 s | 0.004 s |
@@ -1389,12 +1379,12 @@ save that has to be run again, because somebody moved the page meanwhile, is dro
 work of its own once it stops.
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
-two leaves the change without its line: the reviewer killed the process eight times under load, and 14 of 7,244
+two leaves the change without its line: in a test the process was killed eight times under load, and 14 of 7,244
 adds that were kept had no line. And since a change is carried out after its sender has left, a client that sends
-many and leaves has them all carried out one after the other: nothing here bounds how many wait (the reviewer sent
-3,000 abandoned saves of one entry; 406 were carried out, and a visitor's page was never slower than 0.05 s; a
-later review sent 800 saves of 300 kB each and left after 0.6 s: 575 were carried out, and a visitor's page took
-1.2 s at worst). A limit on requests in front of the admin is the application's to set.
+many and leaves has them all carried out one after the other: nothing here bounds how many wait (measured: of
+3,000 abandoned saves of one entry 406 were carried out, and a visitor's page was never slower than 0.05 s; of
+800 saves of 300 kB each, left after 0.6 s, 575 were carried out, and a visitor's page took 1.2 s at worst). A limit
+on requests in front of the admin is the application's to set.
 
 ## Databases
 
@@ -1430,10 +1420,10 @@ added under a parent holds nothing.
   finds it (`one_new_tag_typed_on_many_posts_at_once`: twelve posts at once with the same three new tags).
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
   held when the request arrived, and hold only rows that are theirs to act on. The rule is then asked again, of the
-  held row and of what the person holds now. Before, every ticked row was held first: a contributor ticking two
-  hundred of an editor's hidden drafts, twenty requests at a time, changed nothing and kept the editor's actions
-  waiting up to 5.1 s and a visitor's page 3.0 s on PostgreSQL (measured here, debug build, the reviewer's probe);
-  now 0.06 s and 0.02 s. `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
+  held row and of what the person holds now. Measured on PostgreSQL (debug build), while a contributor ticks two
+  hundred of an editor's hidden drafts, twenty requests at a time: the editor's actions wait 0.06 s at most, and a
+  visitor's page 0.02 s. With every ticked row held first it was 5.1 s and 3.0 s.
+  `a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_order` reads it from
   the statements sent, and `tests/concurrency.py` has another session hold a hidden row while a contributor ticks
   it, and then ticks forty posts of their own: the answers come back while it is still held.
 - **What somebody types holds nothing of the entry.** An autosave writes one row that is its person's alone, and holds the
@@ -1646,13 +1636,13 @@ docker compose -p content-tests -f tests/databases.yml down --volumes    # when 
 ```
 
 Those servers take no password. Their ports are published on this machine's own address, 127.0.0.1, so nothing
-on the network reaches them. Another container on the same Docker engine does: while the tests ran, the reviewer
-reached the PostgreSQL server from a container at `host.docker.internal:54771`, as a superuser. Keep nothing in
+on the network reaches them. Another container on the same Docker engine does: while the tests ran, the
+PostgreSQL server was reached from a container at `host.docker.internal:54771`, as a superuser. Keep nothing in
 them that a container you run shouldn't read, and remove them when the tests are done.
 
 Before the script asks anything of the site it started, it looks at who listens on the site's port, and stops
-unless that is the one process it started: the site builds, migrates and seeds before it listens, and a review
-put a stand-in on the port in those seconds, which the script took for the site. `tests/listener.sh` holds that
+unless that is the one process it started: the site builds, migrates and seeds before it listens, and a
+stand-in on the port in those seconds would be taken for the site. `tests/listener.sh` holds that
 look to a stand-in on the port and to one beside the site on the machine's other address. The check of requests
 at once is given no head start by the clock either: the session that holds a row says when it holds it, and what
 shows that a request waited is that its answer came after the row was let go.

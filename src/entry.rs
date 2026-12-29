@@ -538,8 +538,7 @@ fn public_now(kind: Kind) -> Builder<Entry> {
 ///
 /// A text the column can't hold is the text of no row in it. So where a visitor's address or
 /// someone's search is held against a column, this refusal means "nothing found", and is no
-/// error of the site's: a review asked a site's page for an emoji on such a table, and was
-/// answered with the server's complaint, a line in the log each time.
+/// error of the site's, with a line in the log each time.
 ///
 /// The two are known by their numbers, each seen on its own server with a statement of this
 /// package: MySQL's 3988 ("Conversion from collation ... impossible for parameter") and

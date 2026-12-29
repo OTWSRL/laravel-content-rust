@@ -125,9 +125,9 @@ pub(crate) fn candidates(base: &str) -> [String; TRIED] {
 /// The database says which, comparing each candidate with the stored slugs its own way, which
 /// is the way its unique index will hold them apart. MySQL and MariaDB hold `Hello`, `héllo`
 /// and `hello` for one slug, PostgreSQL and SQLite for three, and a comparison made here in
-/// Rust was once neither: a slug stored as `accént` passed for free against `accent`, the index
-/// refused the save, and the person was told to save again for as long as they cared to (review
-/// f2, F7). One query, however many entries share a slug.
+/// Rust would be neither: a slug stored as `accént` would pass for free against `accent`, the
+/// index would refuse the save, and the person be told to save again for as long as they cared
+/// to. One query, however many entries share a slug.
 ///
 /// A stored slug the database matched to no candidate is answered as every candidate taken:
 /// nothing is then called free on a guess.

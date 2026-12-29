@@ -18,9 +18,8 @@
 //! collation its owner chose, with one column in another character set, comes out with that
 //! collation on every text column, and so does a table whose own character set is another one
 //! while its columns are `utf8mb4` already. (Converted with no collation named, such a table's
-//! columns took the server's own, and a table its owner had made `utf8mb4_bin` came out with a
-//! unique index on the public slug that folds capitals and accents; the fifth review, and the
-//! check of its fix.) Where no column is `utf8mb4` yet, the table's own collation is named when
+//! columns take the server's own, and a table its owner has made `utf8mb4_bin` comes out with a
+//! unique index on the public slug that folds capitals and accents.) Where no column is `utf8mb4` yet, the table's own collation is named when
 //! the table is `utf8mb4`, and otherwise none: the columns take the one the server gives
 //! `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them there is no
 //! one collation to name: the migration changes nothing, and says which columns are left for
@@ -31,8 +30,8 @@
 //!
 //! A table whose rows are in InnoDB's COMPACT or REDUNDANT format is given DYNAMIC rows in the
 //! same statement. In those two formats an index may hold 767 bytes of a column, the unique
-//! index on the public slug needs 800 in `utf8mb4`, and the conversion alone was refused there
-//! on every run of `migrate`, which then ran nothing that came after it (the fourth review).
+//! index on the public slug needs 800 in `utf8mb4`, and the conversion alone is refused there
+//! on every run of `migrate`, which then runs nothing that comes after it.
 //! DYNAMIC is what both servers give a new table unless they are told otherwise.
 
 use laravel::db::{AssertSqlSafe, Driver, Transaction};
@@ -41,9 +40,9 @@ use laravel::db::{AssertSqlSafe, Driver, Transaction};
 /// whether the table's own default is. The table is looked for in the database the connection
 /// is on.
 ///
-/// Each is asked by a name and by nothing else. A pattern here once read `utf8mb4\_%`, and on
-/// a server whose `sql_mode` holds `NO_BACKSLASH_ESCAPES` that matches no collation: a table
-/// that was `utf8mb4` already was converted, and took another collation (the fourth review).
+/// Each is asked by a name and by nothing else. A pattern, `utf8mb4\_%`, matches no collation on
+/// a server whose `sql_mode` holds `NO_BACKSLASH_ESCAPES`: a table that is `utf8mb4` already
+/// would be converted, and take another collation.
 /// A collation's name begins with its character set's and an underscore.
 const OTHER_COLUMNS: &str = "select coalesce(group_concat(column_name order by ordinal_position separator ', '), '') \
      from information_schema.columns \
