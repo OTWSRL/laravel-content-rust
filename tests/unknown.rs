@@ -3,8 +3,7 @@
 //! slug the public finds it by, and on SQLite, where a column takes anything, a date in another
 //! spelling and a value of another kind.
 //!
-//! Two reviews found such a row answering visitors and editors with an error: first under a
-//! status of its own, then with a date nobody can read. The rule is one for all of them. Such a
+//! The rule is one for all of them, whatever it is that can't be read. Such a
 //! row is an error at no door. It is public nowhere, it is in no answer given to someone who
 //! isn't shown other people's entries (not a row, a count, a month or a search's total), and
 //! whoever edits other people's entries is shown it as a draft, opens it, and by saving it or
@@ -48,7 +47,7 @@ const fn kind_of_value(column: &'static str, value: &'static str) -> Shape {
 
 const DATES: [&str; 3] = ["published_at", "created_at", "updated_at"];
 
-/// Every shape the reviews planted, and its neighbours, in every column it can stand in.
+/// Every shape such a row can have, in every column it can stand in.
 fn shapes() -> Vec<Shape> {
     let mut shapes = vec![
         // On every database: no date at all where the table allows it, and a published row

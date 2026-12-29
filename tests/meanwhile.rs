@@ -83,10 +83,9 @@ async fn body_of(id: i64) -> laravel::Result<String> {
 
 /// A formatted text sent back exactly as it is stored is passed on unfiltered, whoever sends
 /// it: the README says so. The admin decides that when the request arrives, from its reading of
-/// the entry then. A review cleaned the entry between that reading and the save's hold on the
-/// row: an author's waiting save of the old body, script and all, was stored again, 13 to 17
-/// times of 20 on each server, by someone who may write no script. The save now holds such a
-/// body against the row it holds, and is refused as out of date when they differ.
+/// the entry then, and the entry can be cleaned between that reading and the save's hold on the
+/// row. So the save holds such a body against the row it holds, and is refused as out of date when
+/// they differ: the old body, script and all, is not stored again by someone who may write no script.
 async fn a_body_kept_as_stored_is_not_put_back_once_the_entry_was_cleaned(app: &Application) -> laravel::Result<()> {
     role_with(
         "writer",
@@ -190,9 +189,8 @@ async fn a_body_kept_as_stored_is_not_put_back_once_the_entry_was_cleaned(app: &
 /// A form says what it showed, and a save is held to that once it holds the entry's row. For a
 /// page that includes its parent, which the request read on its way in: where the held row
 /// names another parent by then, someone moved the page meanwhile, and the parent is read
-/// again for the comparison. A review took that second reading out and no test noticed: the
-/// form, drawn before the move, was then found to be as the page still was, and the save put
-/// the page back under its old parent.
+/// again for the comparison. Without that second reading the form, drawn before the move, would be
+/// found to be as the page still is, and the save would put the page back under its old parent.
 async fn a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(app: &Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(app, "Eve").await;

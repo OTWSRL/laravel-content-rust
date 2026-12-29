@@ -39,7 +39,7 @@ fn names(props: &Value) -> Vec<String> {
 }
 
 /// Plants `count` pages of `author`, a few hundred rows to a statement: `Bulk 0000`, `Bulk
-/// 0001` and so on, each with a title two hundred characters long, as the review's were.
+/// 0001` and so on, each with a title two hundred characters long.
 async fn many_pages(author: &Account, count: usize, status: &str) -> laravel::Result<()> {
     many_pages_named(author, count, status, "Bulk").await
 }
@@ -109,9 +109,8 @@ impl Statements {
     }
 }
 
-/// What three reviews showed: every form of a page read every page and sent every title, 21 MB
-/// a form with a hundred thousand pages, and a few forms asked at once held the site up for
-/// everyone. A form is now sent the page's own parent and at most a hundred pages to choose
+/// With every page's title in it, a page's form would be 21 MB on a site of a hundred thousand pages,
+/// and a few forms asked at once would hold the site up for everyone. A form is sent the page's own parent and at most a hundred pages to choose
 /// from, whatever the number of pages, in as many statements as it ran with three pages.
 #[laravel::test(app = create)]
 async fn a_pages_form_does_not_grow_with_the_number_of_pages(app: Application) -> laravel::Result<()> {
@@ -315,9 +314,9 @@ fn holds(ran: &[String]) -> usize {
 
 /// A parent typed by hand that the person isn't shown, one that isn't there, one in the Trash
 /// and a post's key are told apart by nothing: one message, and as many statements. And each is
-/// refused with nothing held: a review found that the line of pages above such a parent was
-/// held before the sender was asked whether the parent was theirs to choose, so that someone
-/// with the least a page's screen asks for held other people's rows by naming their keys.
+/// refused with nothing held: with the line of pages above such a parent held before the sender is
+/// asked whether the parent is theirs to choose, someone with the least a page's screen asks for
+/// would hold other people's rows by naming their keys.
 #[laravel::test(app = create)]
 async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));
@@ -428,8 +427,8 @@ async fn a_parent_the_person_is_not_shown_answers_as_one_that_is_not_there(app: 
         assert_eq!(stored(own.id).await?.unwrap().parent_id, None, "{parent}");
     }
     // An add that IS made holds nothing either: it looks at the line above its parent once and
-    // writes the page. A review found that adds which held that line, lowest key first, ended
-    // an editor's moves of the pages in it, which hold their own page first.
+    // writes the page. Adds that hold that line, lowest key first, end an editor's moves of the
+    // pages in it, which hold their own page first.
     statements.take();
     add(
         &app,

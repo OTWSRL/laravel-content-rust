@@ -389,7 +389,7 @@ def a_body_cleaned_while_a_save_waits(number):
     sent back exactly as it is stored is passed on as it is, whoever sends it, and the admin decides
     that when the request arrives. Here the author's save of that body waits for the entry's row while
     the body is cleaned: the save is refused as out of date, and the script is not stored again by
-    someone who may write none. (A review put it back this way in 13 to 17 of 20 tries a server.)
+    someone who may write none. (Without that look at the row it is stored again in 13 to 17 of 20 tries a server.)
 
     The control: with nothing changing, the same save keeps the body as it is stored."""
     scenario = "a body cleaned while its author's save waits"
@@ -813,8 +813,8 @@ def pages_moved_under_each_other(number):
     close a loop ask for the same rows in the same order: one holds them first and is made, and the
     other then finds the line changed, looks again, and finds its own page in it. One of them is
     refused, no page is ever its own ancestor, and the database has no deadlock to break: its own
-    count of them is what it was. A review found loops in 13 to 20 of 20
-    such tries while nothing held the tree: here each shape is sent several times a round, and a single
+    count of them is what it was. With nothing held, 13 to 20 of 20
+    such tries end in a loop: here each shape is sent several times a round, and a single
     loop is a round that ended wrong. Returns how many of the moves were made."""
     scenario = "pages moved under each other at the same moment"
     eves = login("editor@example.test")
@@ -905,9 +905,9 @@ def a_parent_that_is_refused_holds_nothing(number):
     of that line, which is in the Trash, another page is moved under it, and a page is added under a
     key that is no page's. Each is refused, since none of those parents is one to choose, and none
     waits: a parent is judged by a look that holds nothing, and only a move to a parent that is the
-    person's to choose holds anything, its own page included. (A review found the line held first and the question asked
-    afterwards: whoever could add a page held the rows of pages they aren't shown by naming their keys,
-    each refused request for as long as it took, and waited behind whoever was changing that line.)
+    person's to choose holds anything, its own page included. (With the line held first and the question asked
+    afterwards, whoever can add a page would hold the rows of pages they aren't shown by naming their keys,
+    each refused request for as long as it takes, and wait behind whoever is changing that line.)
 
     The control: a page moved under a page of that line that is one to choose does wait for the held
     row, and is then made."""
@@ -1003,8 +1003,8 @@ def refused_parents_beside_an_editors_changes(number):
     a line of ten, while an editor moves the nine pages above it to the Trash and restores them, ten
     times. The refused adds hold nothing, so the editor's actions wait for none of them and the server
     ends no transaction: its own count of deadlocks is what it was. (With the line held before the
-    parent was judged, in the order the walk went, a review counted 13 to 56 transactions ended in such
-    a flood, and an editor's action answered "Other changes ... were in the way".) Returns the slowest
+    parent is judged, in the order the walk goes, 13 to 56 transactions are ended in such
+    a flood, and an editor's action is answered "Other changes ... were in the way".) Returns the slowest
     of the editor's actions, in seconds."""
     scenario = "refused parents beside an editor's changes"
     eves = login("editor@example.test")
@@ -1049,8 +1049,8 @@ ADDS_AT_ONCE = 16
 def pages_added_under_one_deep_page_at_once(number):
     """Sixteen pages added at the same moment under the ninth page of a line. An add holds no row of any
     page: every one is made, none waits for another, and the server ends no transaction. (When an add
-    held the line above its parent in the order a walk up the line read it, a review counted sixteen
-    ended in such a moment.)"""
+    holds the line above its parent in the order a walk up the line reads it, sixteen are ended in such
+    a moment.)"""
     scenario = "pages added under one deep page at once"
     eves = login("editor@example.test")
     line = a_line(eves, f"{RUN} under {number}", 9)
@@ -1072,9 +1072,9 @@ def allowed_adds_beside_an_editors_moves(number):
     """Pages root > A > B > D and root > S. Four senders go on adding pages under D, each add allowed and
     made, while an editor moves B between S and A twelve times. An add holds no row, so no move waits
     for one or is ended by one: every move is made, none is answered "Other changes ... were in the
-    way" or "save again", and the server ends no transaction. (When an add held the line above its parent from its
-    lowest key and a move held its own page first, a review saw 0 to 2 of 12 such moves made on MySQL
-    with two to four senders, and 30 to 220 transactions ended a run.) Returns how many pages were
+    way" or "save again", and the server ends no transaction. (When an add holds the line above its parent from its
+    lowest key and a move holds its own page first, 0 to 2 of 12 such moves are made on MySQL
+    with two to four senders, and 30 to 220 transactions are ended a run.) Returns how many pages were
     added meanwhile."""
     scenario = "allowed adds beside an editor's moves"
     eves = login("editor@example.test")
@@ -1258,10 +1258,10 @@ def bulk_actions_over_the_same_entries_at_once(number):
     others, in the order of their keys, so no two ever each wait for a row the other has: every action is
     answered, none with an error, and the server ends no transaction to break a deadlock.
 
-    This is the load under which they did end each other. On PostgreSQL, with the rows held in the order
-    the table gave them: 78 transactions ended and 12 of 120 actions answered with an error (the second
-    review's F1). On MySQL and MariaDB, with the order asked for and the server left to choose its own
-    way to the rows: 48 and 137 ended. Returns the slowest answer, in seconds."""
+    This is the load under which they end each other where that isn't so. On PostgreSQL, with the rows held in
+    the order the table gives them: 78 transactions ended and 12 of 120 actions answered with an error. On
+    MySQL and MariaDB, with the order asked for and the server left to choose its own way to the rows: 48 and
+    137 ended. Returns the slowest answer, in seconds."""
     scenario = "bulk actions over the same entries at once"
     people = [login("editor@example.test") for _ in range(PILE_PEOPLE)]
     entries = planted(f"{RUN} pile {number}", PILE_ENTRIES, PEOPLE["editor@example.test"])
@@ -1393,8 +1393,8 @@ def nobody_holds_a_row_by_ticking_it(number):
     """While another session holds the row of an editor's draft, a contributor, who isn't shown that
     draft, ticks it beside a post of their own, saves to it, and asks to delete it. A row is held only
     once it is the person's to act on, so none of the three waits for the held row: all are answered while
-    it is still held, and the contributor's own post is moved. (Before, each of them took the row first and
-    asked afterwards: the lowest role could keep anyone's rows held. The second review's F1.)
+    it is still held, and the contributor's own post is moved. (With the row taken first and the question asked
+    afterwards, the lowest role could keep anyone's rows held.)
 
     The contributor then ticks forty posts of their own and nothing else. The rows named are the rows held,
     on every server: MySQL, left to choose its own way to forty of a kind's rows, goes by the index on the

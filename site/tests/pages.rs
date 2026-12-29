@@ -61,9 +61,8 @@ async fn row_at(title: &str, slug: &str, public: &str, body: &str) -> laravel::R
     Ok(())
 }
 
-/// What the reviewer showed: the home page printed a slug as it was stored, and a slug that
-/// something else had planted put its own markup into the page. Everything but the body is
-/// printed as text.
+/// Everything but the body is printed as text, a slug too: something else can have stored one with
+/// markup in it.
 #[laravel::test(app = create)]
 async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -> laravel::Result<()> {
     row(
@@ -112,9 +111,8 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
     Ok(())
 }
 
-/// What the second review showed: one row without a date, which the table allows, answered every
-/// visitor of the home page and of its own page with an error. A row the package can't read is
-/// public nowhere, and the pages answer as if it weren't there.
+/// The table allows a row without a date. A row the package can't read is public nowhere, and the home
+/// page and the row's own answer as if it weren't there.
 #[laravel::test(app = create)]
 async fn a_row_that_cannot_be_read_stops_no_page(app: Application) -> laravel::Result<()> {
     row("Real", "real", "<p>Real</p>").await?;

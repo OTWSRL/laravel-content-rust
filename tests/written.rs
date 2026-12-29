@@ -329,8 +329,8 @@ async fn what_is_typed_is_kept_as_it_was_written_or_not_at_all(app: Application)
 /// anything of such a body, whoever wrote it: on MariaDB the add is undone, and its row removed
 /// first; a save is undone, and the body the row held put back first.
 ///
-/// The last part is round five's finding: an Editor's change to an Author's stored body is a
-/// body that holds what the Author wrote, and it was written unread.
+/// The last part is an Editor's change to an Author's stored body: a body that holds what the Author
+/// wrote, and is read back like the Author's own.
 #[laravel::test(app = in_utf8mb3)]
 async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -398,8 +398,8 @@ fn reads_utf8mb3() -> Application {
     opened_with(&["set character_set_client = utf8mb3", "set session sql_mode = ''"])
 }
 
-/// Round five's finding, through Posts and Pages: an Editor's change to an Author's stored body
-/// is a body that holds what the Author wrote, and it was written unread. Whoever saves, a body
+/// The same through Posts and Pages: an Editor's change to an Author's stored body is a body that
+/// holds what the Author wrote. Whoever saves, a body
 /// the save changes is read back, the save undone where the row holds anything else, and the
 /// body the row held put back first.
 ///

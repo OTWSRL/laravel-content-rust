@@ -805,14 +805,10 @@ fn named(sql: &str) -> usize {
     keys.split(')').next().unwrap_or_default().split(',').count()
 }
 
-/// What the second review showed on PostgreSQL: a contributor who ticked two hundred of the
-/// editor's hidden drafts, twenty requests at a time, changed nothing and kept the editor's own
-/// actions and a visitor's page waiting for seconds, because every ticked row was held before
-/// anyone asked whose it was. And bulk actions over the same posts ended each other, because the
-/// rows were held in whatever order the table gave them.
-///
 /// A row is held only once it is the person's to act on, and rows are asked for in the order of
-/// their keys. Both are read here from what is sent to the database: nothing that holds a row
+/// their keys. Held before anyone asks whose they are, ticked rows would keep an editor's actions
+/// and a visitor's page waiting for somebody who may change none of them; and held in whatever order
+/// the table gives them, bulk actions over the same posts end each other. Both are read here from what is sent to the database: nothing that holds a row
 /// is sent for entries that aren't the person's, and whatever holds rows names their order.
 /// `tests/concurrency.py` sends the requests themselves, at once, on each server.
 #[laravel::test(app = create)]
@@ -1058,9 +1054,7 @@ async fn a_row_is_held_only_once_it_is_the_persons_and_rows_are_held_in_key_orde
     Ok(())
 }
 
-/// What the second review showed: someone who may delete other people's posts, and isn't shown
-/// their drafts, moved another person's published post to the Trash and could not bring it
-/// back. Whoever may move an entry to the Trash is shown it there, and may restore it.
+/// Someone may be let delete other people's posts and not be shown their drafts. Whoever may move an entry to the Trash is shown it there, and may restore it.
 #[laravel::test(app = create)]
 async fn whoever_may_trash_an_entry_may_restore_it(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));

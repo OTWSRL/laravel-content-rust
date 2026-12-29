@@ -513,9 +513,8 @@ async fn the_trash_remembers_what_an_entry_was_and_restores_a_draft(app: Applica
     Ok(())
 }
 
-/// What the reviewer showed: someone who may delete published posts and may not publish sent
-/// their published post to the Trash and restored it, and it was published again by their
-/// hand. Restoring gives a draft, so nothing becomes public that way.
+/// Someone may be let delete published posts and not publish. Restoring from the Trash gives a draft,
+/// so nothing becomes public by their hand that way.
 #[laravel::test(app = create)]
 async fn restoring_publishes_nothing_for_someone_who_may_not_publish(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));

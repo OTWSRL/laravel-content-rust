@@ -226,9 +226,8 @@ async fn a_change_asks_again_what_let_it_into_the_admin_and_onto_the_screen(app:
     assert_eq!(stored(own.id).await?.unwrap().title, "Saved though narrowed");
 
     // What lets a body through as it was written is such a right too. The admin filters a body,
-    // or doesn't, by what the account held when the request arrived, and a review showed the
-    // change storing it by that: an editor made an author while their save waited still
-    // published a script. A body that came through on `unfiltered_html` is not stored for an
+    // or doesn't, by what the account held when the request arrived, and an editor can be made an
+    // author while their save waits. A body that came through on `unfiltered_html` is not stored for an
     // account that no longer holds it, at an add or a save, through the admin or straight at
     // the resource.
     let trusted = [&HELD[..], &["unfiltered_html"]].concat();

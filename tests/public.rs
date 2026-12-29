@@ -192,12 +192,7 @@ async fn a_row_under_another_spelling_of_published_is_not_public(app: Applicatio
     Ok(())
 }
 
-/// What the first reviewer showed on SQLite: a row dated an hour ahead in another spelling of the
-/// date was public at once, because SQLite compares dates as text. And what the second showed:
-/// with the rows read again in Rust, the counts, the months and a search's total still went by
-/// the text, and told a contributor of someone else's scheduled post.
-///
-/// Whatever wrote the row and however its date is spelled, nothing comes out before its time, on
+/// SQLite compares dates as text, and a date has more than one spelling. Whatever wrote the row and however its date is spelled, nothing comes out before its time, on
 /// any database, and every answer about it is the same answer. PostgreSQL, MySQL and MariaDB keep
 /// a date as a moment, however it was written. SQLite keeps the text: a date in another spelling
 /// than the framework's is there a row this version doesn't know, public never and a draft for
@@ -358,8 +353,8 @@ async fn nothing_comes_out_before_its_date_however_the_date_is_spelled(app: Appl
     Ok(())
 }
 
-/// What the reviewer showed: one published row with a remembered status of something else's
-/// making answered every visitor with an error. It is not public, and nothing fails.
+/// A published row with a remembered status of something else's making is not public, and nothing
+/// fails.
 #[laravel::test(app = create)]
 async fn a_published_row_with_a_remembered_status_nobody_knows_is_not_public(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));

@@ -3,8 +3,8 @@
 # ./tests/listener.sh
 #
 # The script starts its site and waits for the port to answer. What answers has to be the
-# process it started: a review put a stand-in on the port in the seconds the site takes to
-# build, migrate and seed, and the script took it for the site. This runs the script's own two
+# process it started: something else can take the port in the seconds the site takes to
+# build, migrate and seed. This runs the script's own two
 # functions, taken from its text, against listeners of its own on a port the system picks:
 # the site alone is accepted, a stand-in is refused, and so is a stand-in beside the site on
 # this machine's other address.

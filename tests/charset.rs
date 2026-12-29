@@ -153,10 +153,8 @@ async fn stored_as(title: &str) -> laravel::Result<Option<Entry>> {
     Entry::query().filter(Entry::title.eq(title)).first().await
 }
 
-/// What a review showed on MySQL and MariaDB, in a database whose character set is `utf8mb3` or
-/// `latin1`: an author's post with an emoji in it was answered with an error, because the table
-/// had taken the database's character set. The conversion makes the table one that holds any
-/// character, keeps the rows it has, and leaves a table that is `utf8mb4` already untouched.
+/// On MySQL and MariaDB a table takes its database's character set, and one that is `utf8mb3` or
+/// `latin1` holds no emoji. The conversion makes the table one that holds any character, keeps the rows it has, and leaves a table that is `utf8mb4` already untouched.
 #[laravel::test(app = create)]
 async fn the_table_holds_any_character_whatever_set_its_database_has(app: Application) -> laravel::Result<()> {
     account_as("Art", "author").await?;
@@ -189,11 +187,11 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
     // its collations and its columns are what they were.
     let before = shape().await?;
     assert_eq!(character_sets(&before), ["utf8mb4"], "{before:?}");
-    // First on a server that takes a backslash for a letter. The question was once asked with a
-    // pattern, which such a server read as matching nothing: a table that was utf8mb4 already
-    // was converted, and took the server's collation in place of its owner's (the fourth
-    // review). It is asked here before the session has seen the migration's statements at all:
-    // a server reads a statement by the mode it was first sent under.
+    // First on a server that takes a backslash for a letter. Asked with a pattern, the question
+    // would match nothing there: a table that is utf8mb4 already would be converted, and take
+    // the server's collation in place of its owner's. It is asked here before the session has
+    // seen the migration's statements at all: a server reads a statement by the mode it was
+    // first sent under.
     let asked = converted_under(&statements, Some("NO_BACKSLASH_ESCAPES")).await?;
     assert!(asked.is_empty(), "a backslash that is no escape: {asked:?}");
     assert_eq!(shape().await?, before);
@@ -214,8 +212,8 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
     assert!(chosen[0].starts_with("table utf8mb4_bin"), "{chosen:?}");
     assert!(converted(&statements).await?.is_empty());
     assert_eq!(shape().await?, chosen);
-    // This is the table the review's server converted: its collation went from the one its
-    // owner chose to the server's own, and its unique index began to fold capitals.
+    // Converted, this table would go from the collation its owner chose to the server's own, and
+    // its unique index would begin to fold capitals.
     let asked = converted_under(&statements, Some("NO_BACKSLASH_ESCAPES")).await?;
     assert!(
         asked.is_empty(),
@@ -224,8 +222,8 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
     assert_eq!(shape().await?, chosen);
     // A table of a chosen collation in which ONE column is in another character set: the
     // column is converted, and every text column has the collation the table's owner chose.
-    // Converted with no collation named, the whole table took the server's own, and its unique
-    // index on the public slug began to fold capitals and accents (the fifth review).
+    // Converted with no collation named, the whole table would take the server's own, and its
+    // unique index on the public slug would begin to fold capitals and accents.
     Entry::query().delete().await?;
     db::connection(&driver())?
         .query(AssertSqlSafe(format!(
@@ -259,7 +257,7 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
     // A table whose own character set is another one while every text column is utf8mb4
     // already, in a collation its owner chose: the columns stay exactly as they are, and the
     // table takes their collation. (Converted with no collation named, such a table's columns
-    // took the server's own: the fifth review's finding by another way in.)
+    // would take the server's own.)
     db::connection(&driver())?
         .query(AssertSqlSafe(format!(
             "alter table {TABLE} default character set latin1"
@@ -359,8 +357,7 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         ("utf8mb3", "dynamic", "שלום, 日本語, Crème brûlée"),
         ("latin1", "dynamic", "Crème brûlée, ÅÄÖ ß"),
         // Rows in the two formats whose indexes hold 767 bytes of a column: the public slug's
-        // unique index needs 800 in utf8mb4, and the conversion alone was refused there (the
-        // fourth review).
+        // unique index needs 800 in utf8mb4, and the conversion alone is refused there.
         ("utf8mb3", "compact", "שלום, 日本語, Crème brûlée"),
         ("latin1", "redundant", "Crème brûlée, ÅÄÖ ß"),
     ] {
@@ -381,8 +378,8 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         // A row written then, in what the set holds.
         written(&app, &arts, holds).await.assert_redirect();
         assert!(stored_as(holds).await?.is_some(), "{set}");
-        // And what the review showed: a title with an emoji is not kept. The server refuses it,
-        // or, told not to be strict, stores something else.
+        // And a title with an emoji is not kept. The server refuses it, or, told not to be strict,
+        // stores something else.
         let refused = written(&app, &arts, any).await;
         assert!(
             refused.status().is_server_error() || stored_as(any).await?.is_none(),
@@ -391,9 +388,8 @@ async fn the_table_holds_any_character_whatever_set_its_database_has(app: Applic
         );
         Entry::query().filter(Entry::title.ne(holds)).delete().await?;
         // Until the table is converted, text its character set can't hold is text no row of
-        // it has: asked for as an address, or searched for, it finds nothing, and is no error.
-        // (A review asked a site's page for an emoji on such a table and was answered with
-        // the server's complaint about collations.)
+        // it has: asked for as an address, or searched for, it finds nothing, and is no error,
+        // though the server complains of the collations when such a text is put to it as it is.
         for asked in ["😀", "𝔗-post", "שלום-日本語"] {
             let found = otwdesign_content::find_published(otwdesign_content::Kind::Post, asked).await;
             assert!(

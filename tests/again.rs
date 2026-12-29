@@ -296,9 +296,8 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
                       changed: send it again.";
     if ["mysql", "mariadb"].contains(&driver().as_str()) {
         // A statement that ran out of the time an operator allows (MySQL's `max_execution_time`,
-        // MariaDB's `max_statement_time`): told as the "not now" it is, at each door, where a
-        // review was answered with an error page, and not tried again: the time allowed was
-        // spent once. (A deadlock and a lock given up on are these servers' own to make:
+        // MariaDB's `max_statement_time`): told as the "not now" it is, at each door, and not
+        // tried again: the time allowed was spent once. (A deadlock and a lock given up on are these servers' own to make:
         // `tests/concurrency.py` has them end a save and two bulk actions for real.)
         REFUSAL.store(OUT_OF_TIME, Ordering::SeqCst);
         let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
@@ -318,8 +317,8 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         return Ok(());
     }
     if driver() == "postgres" {
-        // A statement that ran out of the time `statement_timeout` allows: told as "not now",
-        // where a review was answered with an error page, and not tried again.
+        // A statement that ran out of the time `statement_timeout` allows: told as "not now", and
+        // not tried again.
         REFUSAL.store(OUT_OF_TIME, Ordering::SeqCst);
         let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
         answered.assert_redirect_to(&edit);
@@ -328,9 +327,8 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
         REFUSAL.store(A_LOCK_WAIT, Ordering::SeqCst);
         // PostgreSQL's word for a lock it gave up waiting for, which it says only where an
-        // operator set `lock_timeout`. It is told as the "not now" it is, at each door, where a
-        // review was answered with an error page; and it is not tried again, since the wait
-        // the operator allowed has been spent once.
+        // operator set `lock_timeout`. It is told as the "not now" it is, at each door, and it is
+        // not tried again, since the wait the operator allowed has been spent once.
         let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
         answered.assert_redirect_to(&edit);
         assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);

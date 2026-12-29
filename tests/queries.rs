@@ -706,10 +706,9 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 /// highest number in Spatie's own order read before it.
 ///
 /// A bulk action reads the ticked entries twice: once with nothing held, to find the ones that
-/// are the person's to act on, and once more to hold those. That first reading is the one query
-/// each bulk action has more than it had before the second review (F1): it is what keeps
-/// anyone from holding a row by ticking it. It then writes once for each status among the
-/// entries it sends to the Trash, three at most, and once to restore or to delete, and is
+/// are the person's to act on, and once more to hold those. That first reading is a query of
+/// its own because it is what keeps anyone from holding a row by ticking it. It then writes once
+/// for each status among the entries it sends to the Trash, three at most, and once to restore or to delete, and is
 /// followed by the counts the list is sent back with, and for posts by the categories of its
 /// filter.
 ///
@@ -786,16 +785,12 @@ fn changes() -> [(&'static str, usize); 21] {
 /// doesn't fit, outside strict mode and for some statements in it, or another character where a
 /// column's character set holds none for it; PostgreSQL another character in a database of a
 /// Japanese encoding. A body cut inside a tag is finished by someone's next text with a handler
-/// of their own: a script on the site (the fifth review ran it through the admin's own form).
+/// of their own: a script on the site.
 ///
-/// The history of the number, so that nobody takes it for a slip: until the fourth review of
-/// 0.1.1, MySQL and MariaDB were asked for the connection's `sql_mode` on a save of a body the
-/// filter wrote, one statement; the read-back took its place there and came to PostgreSQL (an
-/// author's add 5 to 6, a save 8 to 9). The sixth review showed that reading back only what
-/// the filter wrote left a door: an Editor's change to a Contributor's stored body holds the
-/// Contributor's markup and was written unread. So since then an Editor's and an
+/// It is read back whoever saves, so that nobody takes the number for a slip: an Editor's change
+/// to a Contributor's stored body holds the Contributor's markup. So an Editor's and an
 /// Administrator's change that writes a body costs the same ONE STATEMENT MORE on the three
-/// servers (an add with a body 5 to 6; a save that changes the body 8 to 9).
+/// servers as an author's (an add with a body 5 to 6; a save that changes the body 8 to 9).
 ///
 /// What does not cost it, and is pinned here so that it stays so: a save that leaves the body
 /// as the row holds it, for ANY role (the statement then names no body: the row keeps the

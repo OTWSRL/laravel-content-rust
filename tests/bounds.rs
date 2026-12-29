@@ -798,11 +798,9 @@ async fn a_permission_the_application_already_has_stops_the_install(_app: Applic
     Ok(())
 }
 
-/// What a review showed: the limit this package's README says to raise for long bodies was
-/// raised for every route of the admin, the sign-in page included, and a stranger's 7 MB
-/// "password" was read whole. The admin now keeps its small forms small and takes a long change
-/// only from someone signed in; the raised limit is for the forms that carry a body. This holds
-/// the README's sentences on a host set up as it says.
+/// The limit this package's README says to raise for long bodies is for the forms that carry one. The
+/// admin keeps its small forms small, the sign-in page's included, and takes a long change only from
+/// someone signed in. This holds the README's sentences on a host set up as it says.
 #[laravel::test(app = roomy)]
 async fn a_raised_limit_is_for_the_forms_that_carry_a_body(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;

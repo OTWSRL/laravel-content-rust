@@ -256,9 +256,8 @@ async fn a_typed_slug_longer_than_the_column_is_refused_not_cut(app: Application
     Ok(())
 }
 
-/// What the reviewer showed: a contributor's drafts took a slug and its numbers, and the
-/// editor's published post came out under a slug nobody could read. And a draft asked for under
-/// a hidden entry's slug got a number that said how many there are.
+/// A contributor's drafts take no slug and none of its numbers from an editor's published post. And a
+/// draft asked for under a hidden entry's slug gets no number that says how many there are.
 #[laravel::test(app = create)]
 async fn what_is_not_public_takes_no_slug_from_anyone_and_tells_nothing(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));
@@ -501,9 +500,9 @@ async fn the_table_refuses_a_second_public_slug_and_any_number_of_private_ones(
 /// `hello`, so a slug that something else stored with a capital or an accent is taken there, and
 /// free on PostgreSQL and SQLite, which tell the spellings apart.
 ///
-/// What the second review showed on MySQL and MariaDB: a stored `pub-accént-x` passed here for
-/// free against `pub-accent-x`, the index refused the save, and the person was told to save
-/// again, every time. The first save is now given the number.
+/// So on MySQL and MariaDB a stored `pub-accént-x` takes `pub-accent-x`, and the first save is given
+/// the number. Passed for free, the index would refuse it, and the person would be told to save again
+/// every time.
 #[laravel::test(app = create)]
 async fn a_slug_another_spelling_holds_is_taken_where_the_database_says_so(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -887,9 +886,8 @@ async fn a_published_entry_keeps_its_address_until_its_slug_is_changed(app: Appl
 }
 
 /// A stored slug that is empty, which an import can leave, is made from the title when the
-/// entry is saved, as a slug left empty is everywhere. Kept as it was, it published a draft at
-/// no address at all: the public slug was empty too, and the example's home page linked to
-/// nothing (the fourth review).
+/// entry is saved, as a slug left empty is everywhere. Kept as it is, it would publish a draft at
+/// no address at all: the public slug would be empty too.
 #[laravel::test(app = create)]
 async fn a_stored_slug_that_is_empty_is_made_from_the_title(app: Application) -> laravel::Result<()> {
     app.travel_to(moment("2026-12-22T10:00:00Z"));

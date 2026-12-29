@@ -265,8 +265,8 @@ async fn parent_of(page: i64) -> laravel::Result<Option<i64>> {
     Ok(stored(page).await?.expect("the page is there").parent_id)
 }
 
-/// What the reviewer showed: someone who may delete their own pages deleted a draft of theirs
-/// that stood above an editor's page, and the editor's page lost its place in the tree. The
+/// Someone who may delete their own pages can delete a draft of theirs that stands above an
+/// editor's page, and the editor's page keeps its place in the tree. The
 /// children of a deleted page go to its own parent, and to the nearest page above that stays
 /// when several levels are deleted together.
 #[laravel::test(app = create)]
@@ -633,9 +633,8 @@ async fn the_parents_offered_are_pages_the_person_is_shown(app: Application) -> 
     Ok(())
 }
 
-/// What the second review showed: a deleted page's children go to its parent, whoever they
-/// belong to, so a page can come to stand under a page its author isn't shown; its form then
-/// showed a parent that was none of its choices, and saved as shown it was refused.
+/// A deleted page's children go to its parent, whoever they belong to, so a page can come to stand
+/// under a page its author isn't shown.
 ///
 /// A page keeps the parent it has among its choices. One its author isn't shown is offered to
 /// that page alone, without its title, and the form saves as it is shown.
@@ -784,11 +783,10 @@ async fn children_under(parent: i64, author: &Account, title: &str, count: usize
     Ok(())
 }
 
-/// What a review showed: a page with more child pages than the database takes values in one
-/// statement could never be deleted, because the deletion named every child by its key, and
-/// anyone who may add pages could put that many under a page of someone else's. The children
-/// are named by what they are, the pages under the deleted one: no statement of a deletion
-/// grows with their number.
+/// A page can have more child pages than the database takes values in one statement, and anyone who
+/// may add pages can put that many under a page of someone else's. A deletion names the children by
+/// what they are, the pages under the deleted one, and not each by its key: no statement of it grows
+/// with their number.
 #[laravel::test(app = create)]
 async fn a_page_is_deleted_however_many_child_pages_it_has(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -853,8 +851,7 @@ async fn a_page_is_deleted_however_many_child_pages_it_has(app: Application) -> 
 /// a choice to take on. This package answers yes for one key of one screen, a page's parent,
 /// whose value its own look judges before anything is written; for every other key, and for
 /// that key at a post, it answers no, so a lookup added to a screen later stores nothing until
-/// it is given a rule of its own. (A review made the answer yes for every key, and no test saw
-/// it.)
+/// it is given a rule of its own.
 #[laravel::test(app = create)]
 async fn only_a_pages_parent_is_a_choice_the_screens_take_on(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
