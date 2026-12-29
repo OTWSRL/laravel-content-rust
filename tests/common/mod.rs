@@ -22,6 +22,7 @@ use spatie_permission::{HasRoles, PermissionRegistrar};
 pub mod log;
 pub mod pictures;
 pub mod proxy;
+pub mod reading;
 pub mod server;
 
 laravel::db::migrations!(pub fn migrations = "tests/migrations");

@@ -11,13 +11,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use common::log::{keep_the_log, logged};
+use common::reading::*;
 use common::server::{another, with_a_site, with_any_site};
 use common::*;
 use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::CacheHeaders;
-use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::view::Html;
@@ -29,35 +28,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-
-const SCREEN: &str = "/admin/settings/reading";
-const TICK: &str = "content:search-engines";
-const DISCOURAGED: [&str; 1] = ["noindex, nofollow"];
-const NOTHING: [&str; 0] = [];
-
-/// What an answer tells search engines.
-fn told(answer: &TestResponse) -> Vec<String> {
-    answer
-        .headers()
-        .get_all("x-robots-tag")
-        .iter()
-        .map(|said| said.to_str().expect("a header in letters").to_owned())
-        .collect()
-}
-
-/// Ticks the box, or takes the tick off, as the screen does it.
-async fn tick(app: &Application, session: &TestResponse, on: bool) -> TestResponse {
-    let screen = page(app, session, SCREEN).await;
-    let seen = screen["options"]["seen"].as_str().expect("the form's mark").to_owned();
-
-    app.put(SCREEN)
-        .with_cookies_from(session)
-        .form([
-            ("seen", seen.as_str()),
-            ("values[discourage_search_engines]", if on { "1" } else { "" }),
-        ])
-        .await
-}
 
 /// A site with pages of every kind an answer can be.
 fn site() -> ApplicationBuilder {
@@ -254,27 +224,6 @@ async fn the_screen_is_wordpresss_and_an_administrators_alone(app: Application) 
     assert!(discourages_search_engines().await?);
 
     Ok(())
-}
-
-/// A site with one page, which reads nothing, and one that asks whether search engines are discouraged.
-fn with_a_page(app: ApplicationBuilder) -> ApplicationBuilder {
-    app.with_routing(|routing, _| {
-        routing.web(|route| {
-            route.get("/front/page", async || Html::raw("<h1>Front</h1>".to_owned()));
-            route.get("/front/asks", async || -> laravel::Result<String> {
-                Ok(discourages_search_engines().await?.to_string())
-            });
-        });
-    })
-}
-
-/// Waits until the pages of `app` say `what`: a look that a visit began ends when it ends.
-async fn follows(app: &Application, what: &[&str]) {
-    let begun = Instant::now();
-    while told(&app.get("/front/page").await) != what {
-        assert!(begun.elapsed() < Duration::from_secs(4), "it never said {what:?}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 /// Sends twenty visits to `app` at once.
@@ -544,61 +493,6 @@ async fn a_server_that_nobody_visits_asks_nothing_and_a_visited_one_once_a_minut
                 "{after:?}"
             );
         }
-
-        Ok(())
-    })
-    .await
-}
-
-/// Renames the table, so that every look at it fails, or gives it its name back.
-async fn renamed(from: &str, to: &str) -> laravel::Result<()> {
-    db::connection(&driver())?.schema().rename(from, to).await
-}
-
-/// A copy that can't read the setting keeps the last value it knew, and one that never could says nothing. The log
-/// hears of it once, and once more when it can be read again.
-#[laravel::test]
-async fn what_cant_be_read_leaves_what_was_known() -> laravel::Result<()> {
-    keep_the_log();
-    with_any_site("content_not_read", with_a_page, async |app| {
-        account_as("Ada", "administrator").await?;
-        let adas = enter(app, "Ada").await;
-        tick(app, &adas, true).await.assert_redirect_to(SCREEN);
-        let new = another(app, with_a_page);
-
-        renamed("content_settings", "elsewhere").await?;
-        for _ in 0..3 {
-            app.tick(TICK).await?;
-            new.tick(TICK).await?;
-        }
-        assert_eq!(told(&app.get("/front/page").await), DISCOURAGED);
-        assert_eq!(told(&new.get("/front/page").await), NOTHING);
-        // Where nothing is kept in memory, not knowing is an error and no answer.
-        assert!(app.scope(discourages_search_engines).await.is_err());
-        let said = |words: &str| logged().iter().filter(|line| line.contains(words)).count();
-        assert_eq!(
-            said("whether search engines are discouraged can't be read"),
-            2,
-            "once for each copy"
-        );
-
-        // A visit has it tried again a minute later, and the ones after it don't.
-        new.travel(60.seconds());
-        assert_eq!(told(&new.get("/front/page").await), NOTHING);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        renamed("elsewhere", "content_settings").await?;
-        new.travel(59.seconds());
-        for _ in 0..5 {
-            assert_eq!(told(&new.get("/front/page").await), NOTHING);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        new.travel(1.second());
-        follows(&new, &DISCOURAGED).await;
-        for _ in 0..2 {
-            app.tick(TICK).await?;
-            new.tick(TICK).await?;
-        }
-        assert_eq!(said("can be read again"), 2, "{:?}", logged());
 
         Ok(())
     })
