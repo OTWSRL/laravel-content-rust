@@ -409,12 +409,6 @@ pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
         .and_then(db::DatabaseError::as_server_error)
 }
 
-/// Whether MySQL or MariaDB refused a statement because it has no such words. It did nothing then, and what the
-/// transaction had done and holds is left as it is.
-pub(crate) fn is_unknown_to_the_server(error: &laravel::Error) -> bool {
-    server_error(error).is_some_and(|server| server.mysql_errno == Some(1064))
-}
-
 /// What a person is told of a change that ended with `error` and may be sent again. `None` for any other
 /// error, which is one of the site's.
 pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {

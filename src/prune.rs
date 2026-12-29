@@ -207,8 +207,8 @@ async fn beyond(id: i64, limit: Limit) -> laravel::Result<u64> {
 async fn delete_by_key(ids: Vec<i64>) -> laravel::Result<u64> {
     match driver() {
         // For a statement that names many keys MySQL reads the whole of a small table, whatever index it is told to use,
-        // and holds the end of it too, where the version of every save goes. So do MariaDB 10.5 and
-        // 10.6. So they are given the keys as a table, and look for a version for each of them.
+        // and holds the end of it too, where the version of every save goes. So does MariaDB 10.6. So they are given the
+        // keys as a table, and look for a version for each of them.
         Some(Driver::MySql | Driver::MariaDb) => {
             let keys = vec!["select cast(? as unsigned) as id"; ids.len()].join(" union all ");
             let deletion = db::default_connection()?.query(AssertSqlSafe(format!(
