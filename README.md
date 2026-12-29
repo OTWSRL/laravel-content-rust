@@ -265,7 +265,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first fourteen points are new to
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first fifteen points are new to
 a site on 0.1.1, which has done the rest.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
@@ -278,6 +278,7 @@ a site on 0.1.1, which has done the rest.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
 - **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `migrate` makes the table `content_settings` for it, and `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. A server asks the database one short statement for it as it starts, and one in a minute that somebody visits the site in, ticked or not.
+- **The Dashboard has two boxes,** At a Glance and Activity ("On the Dashboard"). Nothing has to be set for them.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
@@ -1116,6 +1117,22 @@ What to know:
 - **In a test** (`APP_ENV=testing`) no page begins a look. A save on the screen counts from the next page on, and
   `app.tick("content:search-engines")` is a look.
 
+## On the Dashboard
+
+WordPress's two boxes, with what this package knows of. The Dashboard waits for neither: they are asked for in one request
+behind the page, and one that is slow or fails says so in its place.
+
+- **At a Glance** says how many posts and how many pages are published, for whoever may write posts. Each number leads to
+  that list for whoever has it. Drafts, entries that wait for review, scheduled ones and those in the Trash are in no
+  number, whoever looks, so it tells nobody of an entry they may not read. While search engines are discouraged,
+  **Search engines discouraged** stands under the numbers and leads to Settings → Reading, for whoever may change it.
+- **Activity** is for everybody who may enter the admin. "Recently Published" has the last five posts. "Publishing Soon" has
+  the next five that are scheduled, for whoever writes posts: everybody's for those who may edit other people's posts, and
+  their own for the others. A title leads to the post's form for whoever may edit it, and for everyone else to its page on
+  the site, where the site has said where that is (`CONTENT_POST_ADDRESS`).
+
+WordPress's also has the latest comments, its version and the theme, and this package has none of the three.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -1268,6 +1285,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Categories, Tags | 4, 5 | the page of rows, how many published posts each has; tags are counted by a statement of their own. The form for a new one, beside the list, takes none more |
 | The form of a category, of a tag | 4, 3 | the one that is edited, and for a category those to choose a parent from |
 | The names the Tags box suggests | 3 | one statement, for twenty names, or for the forty-five most used |
+| The Dashboard | 2 | none |
+| Its two boxes, in one request behind it | 5; 3 for a reader | how much is published of each kind; the last five posts; for whoever writes, the next five. Whether search engines are discouraged is in memory |
 | Settings → Reading | 3 | the settings |
 
 | Change | Queries |

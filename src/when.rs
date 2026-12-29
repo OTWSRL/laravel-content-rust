@@ -61,11 +61,42 @@ impl Zone {
         self.local(at).strftime("%Y/%m/%d at %-I:%M %P").to_string()
     }
 
+    /// `at` as WordPress's Dashboard says it at `now`: `Today, 2:30 pm`, `Tomorrow, 9:00 am`, `Dec 22nd, 2:30 pm`, and
+    /// with its year when that is another one.
+    pub(crate) fn near(&self, at: Timestamp, now: Timestamp) -> String {
+        let (local, now) = (self.local(at), self.local(now));
+        let day = match local.date() {
+            date if date == now.date() => "Today".to_owned(),
+            date if now.date().tomorrow().is_ok_and(|tomorrow| date == tomorrow) => "Tomorrow".to_owned(),
+            date => {
+                let day = format!("{} {}{}", local.strftime("%b"), date.day(), ordinal(date.day()));
+                if date.year() == now.date().year() {
+                    day
+                } else {
+                    format!("{day} {}", date.year())
+                }
+            }
+        };
+
+        format!("{day}, {}", local.strftime("%-I:%M %P"))
+    }
+
     /// The year and month `at` falls in, as one number: 202612.
     pub(crate) fn month(&self, at: Timestamp) -> i32 {
         let local = self.local(at);
 
         i32::from(local.year()) * 100 + i32::from(local.month())
+    }
+}
+
+/// What English writes behind the number of a day.
+const fn ordinal(day: i8) -> &'static str {
+    match (day / 10, day % 10) {
+        (1, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
     }
 }
 
@@ -131,6 +162,40 @@ mod tests {
         assert_eq!(rome.shown(moment("2026-12-22T13:30:00Z")), "2026/12/22 at 2:30 pm");
         assert_eq!(rome.shown(moment("2026-12-22T08:05:00Z")), "2026/12/22 at 9:05 am");
         assert_eq!(utc.shown(moment("2026-12-22T00:00:00Z")), "2026/12/22 at 12:00 am");
+    }
+
+    #[test]
+    fn a_time_near_now_is_said_as_people_say_it() {
+        let rome = Zone::named("Europe/Rome").unwrap();
+        // Half past midnight on the 31st in Rome, and still the 30th in UTC.
+        let now = moment("2026-12-30T23:30:00Z");
+        for (at, said) in [
+            ("2026-12-30T23:00:00Z", "Today, 12:00 am"),
+            ("2026-12-31T22:59:00Z", "Today, 11:59 pm"),
+            ("2026-12-30T22:59:00Z", "Dec 30th, 11:59 pm"),
+            ("2026-12-31T23:00:00Z", "Tomorrow, 12:00 am"),
+            ("2027-01-01T23:00:00Z", "Jan 2nd 2027, 12:00 am"),
+            ("2026-01-01T11:05:00Z", "Jan 1st, 12:05 pm"),
+            ("2025-11-13T08:00:00Z", "Nov 13th 2025, 9:00 am"),
+        ] {
+            assert_eq!(rome.near(moment(at), now), said, "{at}");
+        }
+        for (day, end) in [
+            (1, "st"),
+            (2, "nd"),
+            (3, "rd"),
+            (4, "th"),
+            (11, "th"),
+            (12, "th"),
+            (13, "th"),
+            (21, "st"),
+        ] {
+            assert_eq!(ordinal(day), end, "{day}");
+        }
+        assert_eq!(
+            (ordinal(22), ordinal(23), ordinal(30), ordinal(31)),
+            ("nd", "rd", "th", "st")
+        );
     }
 
     #[test]

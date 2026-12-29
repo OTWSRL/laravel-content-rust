@@ -18,6 +18,7 @@ mod bulk;
 pub mod capability;
 mod config;
 mod cut;
+mod dashboard;
 mod entry;
 mod filing;
 mod form;
@@ -172,6 +173,9 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         let settings = app.config().section::<ContentConfig>();
         let posts = Entries::<U>::posts().seen(self.site(Kind::Post, settings));
         let pages = Entries::<U>::pages().seen(self.site(Kind::Page, settings));
+        let activity = dashboard::Activity {
+            seen_at: self.site(Kind::Post, settings).address,
+        };
         let admin = app.admin();
         capability::register(admin);
         admin.resource(posts).icon("post").order(5);
@@ -189,6 +193,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             route.get(&format!("/{}", form::SUGGESTED), suggest::names);
         });
         admin.resource(pages).icon("page").order(20);
+        admin.dashboard(dashboard::AtAGlance).dashboard(activity);
         // Where WordPress has it among its settings.
         admin.settings(settings::Reading).under("settings").order(20);
         app.migrations().add(migrations());

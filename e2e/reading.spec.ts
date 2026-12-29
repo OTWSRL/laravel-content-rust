@@ -30,7 +30,10 @@ test('an administrator discourages search engines, and the site says so until th
     await expect(page.getByText('Settings saved.')).toBeVisible();
     expect(await told(page)).toBe('noindex, nofollow');
 
-    await page.goto('/admin/settings/reading');
+    // The Dashboard says so, and leads back.
+    await page.goto('/admin');
+    await page.getByRole('link', { name: 'Search engines discouraged' }).click();
+    await expect(page).toHaveURL('/admin/settings/reading');
     await expect(box).toBeChecked();
     await box.focus();
     await page.keyboard.press('Space');
@@ -38,6 +41,9 @@ test('an administrator discourages search engines, and the site says so until th
     await page.getByRole('button', { name: 'Save Changes' }).click();
     await expect(page.getByText('Settings saved.')).toBeVisible();
     expect(await told(page)).toBeUndefined();
+    await page.goto('/admin');
+    await expect(page.getByText('Nothing is published yet.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Search engines discouraged' })).toHaveCount(0);
 });
 
 test('an editor has no such screen', async ({ page }) => {
