@@ -280,7 +280,8 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
     let ended = async |ended: usize, first: TestRequest, again: TestRequest| {
         ENDS.store(0, Ordering::SeqCst);
         READS.store(0, Ordering::SeqCst);
-        first.await.assert_redirect();
+        let first = first.await.status().as_u16();
+        assert!([200, 302].contains(&first), "{first}");
         let undisturbed = READS.swap(0, Ordering::SeqCst);
         CHANGE_READS_AT.store(undisturbed, Ordering::SeqCst);
         ENDS.store(ended, Ordering::SeqCst);
@@ -390,6 +391,29 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
     answered.assert_redirect_to("/admin/posts/new");
     assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
     assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
+    // What is typed is kept by a change of its own, which is run again by the same rule: nobody sends it a second time.
+    let typed = |title: &str| {
+        app.post(format!("/admin/posts/{}/autosave", other.id))
+            .with_cookies_from(&eves)
+            .header("accept", "application/json")
+            .json(serde_json::json!({ "values": { "title": title, "body": "", "excerpt": "" } }))
+    };
+    let kept = async || db::table("content_autosaves").value::<String>("title").await;
+    db::table("content_entries")
+        .filter(db::col("id").eq(other.id))
+        .update(db::values! { status: "draft", trashed_status: None::<String> })
+        .await?;
+    for times in [1, 2] {
+        let title = format!("Typed, and kept after {times}");
+        let (answered, more, left) = ended(times, typed("Typed at once"), typed(&title)).await;
+        answered.assert_ok();
+        assert_eq!(left, 0, "the database ended {times} tries");
+        assert!(more >= times, "each try reads the account again");
+        assert_eq!(kept().await?.as_deref(), Some(&*title));
+    }
+    let (answered, _, left) = ended(3, typed("Typed at once"), typed("Never kept")).await;
+    assert_eq!((answered.status().as_u16(), left), (422, 0));
+    assert_eq!(kept().await?.as_deref(), Some("Typed at once"));
     // A bulk action says it where its notices are said, and has moved nothing.
     let another = plant(Kind::Post, &eve, "Not moved", Status::Draft, at).await?;
     let (answered, more, left) = ended(3, binned(other.id), binned(another.id)).await;

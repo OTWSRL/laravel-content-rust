@@ -412,10 +412,13 @@ on each server; `what_changed_meanwhile_is_not_undone_by_a_save` cleans the entr
 `tests/concurrency.py` holds the row while it is cleaned. Both questions are asked in one place
 (`Entered::body_stands`), of the account as it is read behind the row.
 
-Left as it is: of the ways a session ends, a new password is the one that stops a change already let in. Signing
-out, or a session row deleted or run out, while a save waits does not stop that save: two reviews deleted every
-session row while a save waited, and the second also signed out while a bulk action waited, and each change was
-carried out (the session's next request was answered `409`). And an account that the
+A session that ends stops a change that was let in as well: by a new password wherever the sessions are kept, and with
+the sessions in the database by signing out, or by anything else that deletes its row. Where that happens while a save, a
+bulk action, an autosave or bringing a version back waits for the entry or for the account, the change is refused with a
+`403` and nothing is written. A session whose time ran out meanwhile stops nothing for as long as its row is there.
+
+Left as it is: once a change has its rows and has asked, it doesn't ask again. A save that then waits for one of its
+categories, because something else holds it, is made whatever its sender lost meanwhile. And an account that the
 application leaves out of `AdminUser::admin_users()` is drawn its forms and refused every change, since a change
 reads the account again through that query: keep the accounts that work in the admin inside it.
 

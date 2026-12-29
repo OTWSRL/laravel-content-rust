@@ -462,6 +462,36 @@ def standing_lost_while_a_save_waits(number):
     expect(scenario, "the entry after the password was set anew", row(entry), (title, "draft", 0))
 
 
+def a_session_that_ends_while_a_change_waits(number):
+    """While a contributor's change waits for the entry, or for their account, their session's row goes, as it does when they
+    sign out. The change is refused and nothing of it is there, whichever it is."""
+    scenario = "a change whose session ended while it waited"
+    title = f"{RUN} signed out {number}"
+    cys = login("contributor@example.test")
+    entry = add(cys, title)
+    call(cys, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} b"))
+    earlier = f"/admin/posts/{entry}/revisions/" + one(f"select min(id) from content_revisions where entry_id = {entry}")
+
+    def as_shown():
+        """What the compare screen sends with its button."""
+        words = urllib.request.Request(BASE + earlier, headers={"Accept": "application/json"})
+        return {"seen": inertia(cys, f"/admin/posts/{entry}/revisions")["options"]["seen"],
+                "mark": json.loads(cys.open(words).read().decode())["mark"]}
+
+    for what, held, send in [
+        ("a save", (entry, TABLE), lambda: call(cys, "PUT", f"/admin/posts/{entry}/edit", fields("Saved all the same"))),
+        ("a bulk action", (entry, TABLE),
+         lambda: call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry)]})),
+        ("bringing a version back", (entry, TABLE), lambda: call(cys, "POST", f"{earlier}/restore", shown)),
+        ("an autosave", (CY, "accounts"), lambda: typed(cys, entry, "Typed all the same")),
+    ]:
+        before, shown = (row(entry), versions(entry), autosaves(entry)), as_shown()
+        (status, _), waited = answered_after(Holder().take(*held), send, f"delete from sessions where user_id = {CY}")
+        expect(scenario, f"the answer to {what}, and that it waited", (status, waited), (403, True))
+        expect(scenario, f"what is there after {what}", (row(entry), versions(entry), autosaves(entry)), before)
+        cys = login("contributor@example.test")
+
+
 def typed(session, entry, title, body="", excerpt="", screen="posts"):
     """Keeps what is typed into an entry's form, as its page does once a minute: the status, and the answer."""
     form = {"values[title]": title, "values[body]": body, "values[excerpt]": excerpt}
@@ -2181,6 +2211,7 @@ SCENARIOS = [
     a_body_cleaned_while_a_save_waits,
     changed_while_a_form_was_open,
     standing_lost_while_a_save_waits,
+    a_session_that_ends_while_a_change_waits,
     an_autosave_beside_a_change_of_its_entry,
     standing_lost_while_an_autosave_waits,
     a_writer_deleted_while_their_autosave_waits,
