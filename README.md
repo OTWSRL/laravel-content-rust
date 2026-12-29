@@ -414,11 +414,13 @@ on each server; `what_changed_meanwhile_is_not_undone_by_a_save` cleans the entr
 
 A session that ends stops a change that was let in as well: by a new password wherever the sessions are kept, and with
 the sessions in the database by signing out, or by anything else that deletes its row. Where that happens while a save, a
-bulk action, an autosave or bringing a version back waits for the entry or for the account, the change is refused with a
-`403` and nothing is written. A session whose time ran out meanwhile stops nothing for as long as its row is there.
+bulk action or bringing a version back waits for the entry or for the account, or while an autosave waits for the account, the
+change is refused with a `403` and nothing is written. A session whose time ran out meanwhile stops nothing for as long as its row is there.
 
 Left as it is: once a change has its rows and has asked, it doesn't ask again. A save that then waits for one of its
-categories, because something else holds it, is made whatever its sender lost meanwhile. And an account that the
+categories, because something else holds it, is made whatever its sender lost meanwhile. So is the first autosave beside an entry
+that waits for the entry: it is kept for whoever sent it, for up to eight seconds after their session or their role ended. It
+changes nothing of the entry, and nobody else is shown it. And an account that the
 application leaves out of `AdminUser::admin_users()` is drawn its forms and refused every change, since a change
 reads the account again through that query: keep the accounts that work in the admin inside it.
 
@@ -1575,7 +1577,8 @@ there is (see "Pages"):
 
 An entry keeps its author's key: a deleted user's entries stay, with a dash for the author, and are still an editor's
 to open. So do the versions they wrote, with a dash for the name. What they typed and didn't save goes with them, in the
-same transaction: the package listens for `Deleted` of the application's user model. On MySQL and MariaDB words that were
+same transaction: the package listens for `Deleted` of the application's user model. (With the users on a connection of their own,
+an autosave that waited for its entry at that moment can stay. The admin's README says what else is open there.) On MySQL and MariaDB words that were
 kept after that transaction first read something go right after it. Nobody else's words wait for it, however long it takes
 (`a_user_deleted_in_a_long_transaction_stops_nobody`). A user who is deleted without that
 event (raw SQL, a `delete` on a query) leaves what they typed, which nobody can open: `delete from content_autosaves
