@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use laravel::db::{self, Builder, Condition, Driver, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{CreateBuilder, Created, Deleted, Updated};
-use otwdesign_admin::{Invalid, Values, change_within};
+use otwdesign_admin::{Boxes, Invalid, Values, change_within};
 use serde_json::{Value, json};
 use spatie_tags::{Tag, TagModel, Taggable, Tags};
 use unicode_normalization::UnicodeNormalization;
@@ -780,13 +780,19 @@ async fn tag_changed<T: TagModel>(event: Event<Updated<T>>) -> laravel::Result<(
     Ok(())
 }
 
-/// Has the posts that lose their only category, since something else in the application deletes it through Spatie's
-/// package, put under the default one ([`unfiled`]).
+/// Has other packages delete what they keep for a category or a tag that something else in the application deletes
+/// through Spatie's package, and the posts that lose their only category by it put under the default one
+/// ([`unfiled`]).
 async fn tag_deleted<T: TagModel>(event: Event<Deleted<T>>) -> laravel::Result<()> {
     let id = *T::META.key.get(&event.model);
-    if T::TYPE.get(&event.model).as_deref() != Some(TermKind::Category.name())
-        || is_ours(|ours| matches!(ours, Ours::Deleted(tag) if *tag == id))
-    {
+    let Some(kind) = T::TYPE.get(&event.model).as_deref().and_then(TermKind::named) else {
+        return Ok(());
+    };
+    if is_ours(|ours| matches!(ours, Ours::Deleted(tag) if *tag == id)) {
+        return Ok(());
+    }
+    Boxes::gone(kind.noun().1, [id]).await?;
+    if kind != TermKind::Category {
         return Ok(());
     }
 
@@ -1640,16 +1646,19 @@ pub(crate) async fn take_off(entries: &[i64]) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Takes every category and tag off an entry that the application deletes through its model, in the change that deletes
-/// it. What waits for that change to be kept isn't come to where an earlier listener of the application's
-/// fails. The admin's own deletion takes them itself ([`take_off`]).
+/// Takes every category and tag off an entry that the application deletes through its model, and has other packages
+/// delete what they keep for it, in the change that deletes it. What waits for that change to be kept isn't come to
+/// where an earlier listener of the application's fails. The admin's own deletion takes them itself ([`take_off`]).
 ///
 /// That change is the application's, and may go on for as long as it likes. So they are taken by their keys: MySQL and
 /// MariaDB hold every row a statement passes, and where the entry is the newest one, "all of its rows" ends at the end
 /// of the table, where the rows of every new post go. A tag that somebody put on the entry since that change first
 /// looked at the database isn't seen by it there: [`entry_is_gone`].
 pub(crate) async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
-    take_all_off(event.model.id).await.map(|_| ())
+    let entry = &event.model;
+    take_all_off(entry.id).await?;
+
+    Boxes::gone(entry.kind.screen(), [entry.id]).await
 }
 
 /// Takes the rest off the entry once that change is kept, on MySQL and MariaDB. Whoever puts a tag on an entry holds it,

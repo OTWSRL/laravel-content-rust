@@ -1160,6 +1160,31 @@ reader, who has Activity only. The list of posts, for the administrator, is ther
 The time goes to counting what is published. The posts in Activity come straight from an index, however many there are.
 SQLite does without that index once `ANALYZE` was run on the file: a reader's box took 178 ms then.
 
+## Boxes and columns of other packages
+
+A package of its own, or the application, may add a box to the form of a post, a page, a category or a tag, and
+columns to their lists: a title and a description for search engines, say. The admin's README says how, under "Adding
+to another package's screens", and it needs nothing from this one:
+
+```rust
+app.admin().extend("posts", Seo);       // and "pages", "categories", "tags"
+```
+
+`site/src/seo.rs` in this repository is a whole one, with its table in `site/database/seo`, and `site/src/pages.rs`
+prints what it stored in the head of a post's page. This package does its part in each of its own changes:
+
+- **What is typed into a box** is stored in the change that saves the entry, behind its row, or neither is. A category
+  or a tag that was made on the way is undone with it. A change that the database ends and that is made again asks the
+  box again.
+- **The Trash** leaves it. An entry, a category or a tag that is **deleted for good** takes it along, on its list, and
+  where the application deletes one through its model (`Entry`, or Spatie's `Tag`). What a statement of SQL deletes is
+  heard of by nobody: a foreign key of the other package's table covers that.
+- **Earlier versions, autosaves and previews** are without it. A draft that an autosave makes of a new post has
+  nothing in the box until it is saved, and what was typed there is still on the form.
+- **"+ Add Category"** on the form of a post has no box; the form beside the list of categories does.
+
+An extension with a box costs the form one statement and one with a column the list one, however many rows it shows.
+
 ## Reading what is published
 
 The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
@@ -1702,9 +1727,10 @@ entries when you delete a user.
 Categories and tags of pages; quick edit; the most used categories; choosing
 which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
 version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
-for when there is no connection; "somebody else is editing this"; comments; custom fields; languages; changing an entry's author; private and password-protected posts;
-a "Mine" view; the pages above a page in its address; a preview of categories, tags or an image that aren't saved yet;
-sticky posts; page templates.
+for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
+package's are above); languages; changing an entry's author; private and password-protected posts; a "Mine" view; the
+pages above a page in its address; a preview of categories, tags or an image that aren't saved yet; sticky posts; page
+templates.
 
 ## Developing
 

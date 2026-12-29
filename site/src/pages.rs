@@ -14,7 +14,7 @@ use otwdesign_content::{
     Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
 };
 
-use crate::pictures;
+use crate::{pictures, seo};
 
 /// `value` as text in a page, or inside a quoted attribute.
 fn text(value: &str) -> String {
@@ -117,11 +117,26 @@ pub async fn show_post(post: Entry) -> laravel::Result<Html> {
         .unwrap_or_default();
 
     Ok(Html::raw(format!(
-        "{}{}{}",
+        "{}{}{}{}",
+        head(&post).await?,
         written(&post),
         links("In", "category", &filed.categories),
         links("Tagged", "tag", &filed.tags)
     )))
+}
+
+/// What a search engine is told of `post`: what somebody wrote for it, or the post's own title.
+async fn head(post: &Entry) -> laravel::Result<String> {
+    let listing = seo::listing(post.id).await?;
+    let (title, description) = listing.as_ref().map_or(("", ""), |it| (&it.title, &it.description));
+    let title = if title.is_empty() { &post.title } else { title };
+    let description = if description.is_empty() {
+        String::new()
+    } else {
+        format!("<meta name=\"description\" content=\"{}\">", text(description))
+    };
+
+    Ok(format!("<title>{}</title>{description}", text(title)))
 }
 
 /// `GET /{slug}`: one page, found as a post is.

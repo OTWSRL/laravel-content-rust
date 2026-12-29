@@ -33,6 +33,15 @@ impl Kind {
             Self::Page => "page",
         }
     }
+
+    /// The name of its screens in the admin, by which another package's
+    /// [`Extension`](otwdesign_admin::Extension) names what it extends: `posts`.
+    pub(crate) const fn screen(self) -> &'static str {
+        match self {
+            Self::Post => "posts",
+            Self::Page => "pages",
+        }
+    }
 }
 
 /// Where an entry stands. A scheduled entry has no status of its own: it is one that is

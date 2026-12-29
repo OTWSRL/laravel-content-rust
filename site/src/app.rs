@@ -6,6 +6,7 @@ use otwdesign_content::{ContentConfig, Kind};
 use crate::models::Account;
 use crate::pages;
 use crate::pictures::{self, Pictures};
+use crate::seo::SeoServiceProvider;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -27,6 +28,8 @@ pub fn configure() -> ApplicationBuilder {
                     .previews(Kind::Post, pages::show_post)
                     .previews(Kind::Page, pages::show_page),
             );
+            // Another package, with a box on the form of a post and a column on their list.
+            providers.add(SeoServiceProvider);
         })
         // Where the site shows a post and a page: what the admin links to. It is the routes below again.
         .with_config(|config, _| {

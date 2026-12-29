@@ -6,5 +6,6 @@ mod console;
 pub mod models;
 pub mod pages;
 mod pictures;
+pub mod seo;
 
 pub use app::configure;

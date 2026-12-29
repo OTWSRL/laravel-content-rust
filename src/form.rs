@@ -1505,6 +1505,7 @@ async fn add<U: AdminUser>(
     } else {
         Changed::default()
     };
+    entered.boxes.save(entry.id).await?;
 
     Ok(Ok((entry, filed)))
 }
@@ -1883,6 +1884,9 @@ async fn save<U: AdminUser>(
             .await?;
         return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
     }
+    // Also where this save changed nothing of the entry: its row is held all the same, so of two saves of one box the
+    // second finds what the first one stored.
+    entered.boxes.save(entry.id).await?;
 
     Ok(Saved::Done {
         actor: actor.id,

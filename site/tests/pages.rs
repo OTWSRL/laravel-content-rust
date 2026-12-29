@@ -93,7 +93,7 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
     post.assert_ok();
     assert_eq!(
         post.text(),
-        "<h1>&lt;i&gt;Plain slug&lt;/i&gt;</h1><p>Body <em>kept</em></p>"
+        "<title>&lt;i&gt;Plain slug&lt;/i&gt;</title><h1>&lt;i&gt;Plain slug&lt;/i&gt;</h1><p>Body <em>kept</em></p>"
     );
     // A slug that no entry has finds nothing, and the one that something else planted has a
     // page under its own spelling, printed as text like the rest.
@@ -103,7 +103,7 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
         .await;
     planted.assert_ok();
     assert!(
-        planted.text().starts_with("<h1>&lt;b&gt;Loud&lt;/b&gt;") && !planted.text().contains("<script>"),
+        planted.text().contains("<h1>&lt;b&gt;Loud&lt;/b&gt;") && !planted.text().contains("<script>"),
         "{}",
         planted.text()
     );
@@ -185,7 +185,11 @@ async fn the_home_page_links_each_entry_by_the_address_it_answers_at(app: Applic
         );
         let page = app.get(*link).await;
         page.assert_ok();
-        assert_eq!(page.text(), format!("<h1>{title}</h1><p>{title}</p>"), "{link}");
+        assert_eq!(
+            page.text(),
+            format!("<title>{title}</title><h1>{title}</h1><p>{title}</p>"),
+            "{link}"
+        );
         // And the slug that is not its address leads nowhere.
         if slug != public {
             app.get(format!("/blog/{slug}")).await.assert_not_found();
@@ -321,7 +325,15 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
             .await?
             .expect("added");
         let drawn = |title: &str, excerpt: &str, body: &str| {
-            format!("<h1>{title}</h1><img src=\"/pictures/sea.svg\" alt=\"Sea\"><p><em>{excerpt}</em></p>{body}{filed}")
+            let head = if kind == Kind::Post {
+                format!("<title>{title}</title>")
+            } else {
+                String::new()
+            };
+
+            format!(
+                "{head}<h1>{title}</h1><img src=\"/pictures/sea.svg\" alt=\"Sea\"><p><em>{excerpt}</em></p>{body}{filed}"
+            )
         };
         let saved = drawn("Summer &amp; sun", "In short &lt;b&gt;", "<p>At <em>noon</em>.</p>");
         let preview = async |mark: &str| {
@@ -406,11 +418,7 @@ async fn a_preview_runs_nothing_that_a_contributor_typed(app: Application) -> la
         .await;
     preview.assert_ok();
     let page = preview.text();
-    assert_eq!(
-        page.matches("&lt;script&gt;").count(),
-        3,
-        "as text, three times: {page}"
-    );
+    assert_eq!(page.matches("&lt;script&gt;").count(), 4, "as text, four times: {page}");
     for runs in ["<script", "onerror=steal()>", "href=\"javascript:"] {
         assert!(!page.contains(runs), "{runs}: {page}");
     }

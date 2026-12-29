@@ -367,10 +367,7 @@ async fn listed<U: AdminUser>(kind: Kind, editing: Editing, query: ListQuery) ->
 
 impl<U: AdminUser> Resource for Entries<U> {
     fn slug(&self) -> &str {
-        match self.kind {
-            Kind::Post => "posts",
-            Kind::Page => "pages",
-        }
+        self.kind.screen()
     }
 
     fn label(&self) -> &str {
@@ -505,6 +502,12 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// the transaction that wrote it, and are undone where the row holds anything else
     /// (`Entered::body_is_as_written`). A screen that didn't would be handed no filtered text.
     fn checks_what_it_stored(&self) -> bool {
+        true
+    }
+
+    /// Yes: an add and a save have the boxes of other packages kept in their own transaction, behind the entry's row,
+    /// and a deletion has what those keep for it deleted with it.
+    fn extendable(&self) -> bool {
         true
     }
 

@@ -6,7 +6,8 @@ use std::fmt;
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::{
-    Access, Action, AdminUser, IntegerKey, Library, Made, NotKnown, kept_as_stored, made_within, stored_as_written,
+    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, NotKnown, kept_as_stored, made_within,
+    stored_as_written,
 };
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -108,11 +109,13 @@ enum Body {
 }
 
 /// The account a request was let in as: who it is, what it held then, and how its body came
-/// through.
+/// through; and what else it sent.
 #[derive(Debug, Clone)]
 pub(crate) struct Entered {
     actor: Actor,
     body: Body,
+    /// What was typed into the boxes other packages have on the form.
+    pub(crate) boxes: Boxes,
 }
 
 impl Entered {
@@ -186,7 +189,11 @@ pub(crate) async fn entered(request: &Request, body: Option<&str>) -> laravel::R
         _ => Body::Filtered,
     };
 
-    Ok(Entered { actor, body })
+    Ok(Entered {
+        actor,
+        body,
+        boxes: Boxes::of(request),
+    })
 }
 
 /// The door a change came in by: what the admin asked of the request before it handed it on.

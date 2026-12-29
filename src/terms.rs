@@ -18,7 +18,7 @@ use std::marker::PhantomData;
 use laravel::db::{self, Builder, Driver, Json, col};
 use laravel::prelude::Request;
 use otwdesign_admin::{
-    Action, AdminUser, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
+    Action, AdminUser, Boxes, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
     fingerprint, look_in_turn, seen, shown,
 };
 use serde_json::Value;
@@ -587,8 +587,9 @@ async fn add<U: AdminUser>(kind: TermKind, entered: &Entered, asked: &Asked) -> 
         description: &asked.description,
         default: false,
     };
-    done.made
-        .push(filing::make(kind, &asked.name, filing::next_place().await?, kept).await?);
+    let made = filing::make(kind, &asked.name, filing::next_place().await?, kept).await?;
+    entered.boxes.save(made.id).await?;
+    done.made.push(made);
 
     Ok(done)
 }
@@ -667,6 +668,7 @@ async fn save<U: AdminUser>(
     {
         filing::keep_again(id, kind, &asked.name, kept).await?;
     }
+    entered.boxes.save(id).await?;
     done.changed = Some(id);
 
     Ok(Some(done))
@@ -814,6 +816,7 @@ async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Ent
         }
     }
     delete_tags(&done.deleted).await?;
+    Boxes::gone(kind.noun().1, &done.deleted).await?;
 
     Ok(done)
 }
@@ -1127,6 +1130,11 @@ impl<U: AdminUser> Resource for Terms<U> {
 
     /// WordPress's own two screens have the form at the left of the list.
     fn adds_beside_list(&self) -> bool {
+        true
+    }
+
+    /// Yes, as Posts and Pages do.
+    fn extendable(&self) -> bool {
         true
     }
 

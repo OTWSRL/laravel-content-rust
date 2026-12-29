@@ -17,7 +17,7 @@ use laravel::db::{self, AssertSqlSafe, Builder, Driver};
 use laravel::model::update;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
-use otwdesign_admin::{AdminUser, Notice};
+use otwdesign_admin::{AdminUser, Boxes, Notice};
 
 use crate::actor::{self, Actor, Door, Entered};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
@@ -578,6 +578,7 @@ async fn run_held<U: AdminUser>(
             if kind == Kind::Post {
                 Box::pin(filing::take_off(&all)).await?;
             }
+            Boxes::gone(kind.screen(), &all).await?;
         }
     }
     done.changed = all;
