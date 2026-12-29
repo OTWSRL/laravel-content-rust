@@ -466,30 +466,36 @@ def a_session_that_ends_while_a_change_waits(number):
     """While a contributor's change waits for the entry, or for their account, their session's row goes, as it does when they
     sign out. The change is refused and nothing of it is there, whichever it is."""
     scenario = "a change whose session ended while it waited"
-    title = f"{RUN} signed out {number}"
-    cys = login("contributor@example.test")
-    entry = add(cys, title)
-    call(cys, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} b"))
-    earlier = f"/admin/posts/{entry}/revisions/" + one(f"select min(id) from content_revisions where entry_id = {entry}")
 
-    def as_shown():
-        """What the compare screen sends with its button."""
+    def saved(cys, entry):
+        return call(cys, "PUT", f"/admin/posts/{entry}/edit", fields("Saved all the same"))
+
+    def trashed(cys, entry):
+        return call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry)]})
+
+    def brought_back(cys, entry):
+        """The first version there was, with what the compare screen sends with its button."""
+        earlier = f"/admin/posts/{entry}/revisions/{one(f'select min(id) from content_revisions where entry_id = {entry}')}"
         words = urllib.request.Request(BASE + earlier, headers={"Accept": "application/json"})
-        return {"seen": inertia(cys, f"/admin/posts/{entry}/revisions")["options"]["seen"],
-                "mark": json.loads(cys.open(words).read().decode())["mark"]}
+        shown = {"seen": inertia(cys, f"/admin/posts/{entry}/revisions")["options"]["seen"],
+                 "mark": json.loads(cys.open(words).read().decode())["mark"]}
+        return lambda: call(cys, "POST", f"{earlier}/restore", shown)
 
-    for what, held, send in [
-        ("a save", (entry, TABLE), lambda: call(cys, "PUT", f"/admin/posts/{entry}/edit", fields("Saved all the same"))),
-        ("a bulk action", (entry, TABLE),
-         lambda: call(cys, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(entry)]})),
-        ("bringing a version back", (entry, TABLE), lambda: call(cys, "POST", f"{earlier}/restore", shown)),
-        ("an autosave", (CY, "accounts"), lambda: typed(cys, entry, "Typed all the same")),
+    for what, held, change in [
+        ("a save", TABLE, lambda *it: lambda: saved(*it)),
+        ("a bulk action", TABLE, lambda *it: lambda: trashed(*it)),
+        ("bringing a version back", TABLE, brought_back),
+        ("an autosave", "accounts", lambda *it: lambda: typed(*it, "Typed all the same")),
     ]:
-        before, shown = (row(entry), versions(entry), autosaves(entry)), as_shown()
-        (status, _), waited = answered_after(Holder().take(*held), send, f"delete from sessions where user_id = {CY}")
+        cys = login("contributor@example.test")
+        title = f"{RUN} signed out of {what} {number}"
+        entry = add(cys, title)
+        call(cys, "PUT", f"/admin/posts/{entry}/edit", fields(f"{title} b"))
+        before, send = (row(entry), versions(entry), autosaves(entry)), change(cys, entry)
+        holder = Holder().take(CY if held == "accounts" else entry, held)
+        (status, _), waited = answered_after(holder, send, f"delete from sessions where user_id = {CY}")
         expect(scenario, f"the answer to {what}, and that it waited", (status, waited), (403, True))
         expect(scenario, f"what is there after {what}", (row(entry), versions(entry), autosaves(entry)), before)
-        cys = login("contributor@example.test")
 
 
 def typed(session, entry, title, body="", excerpt="", screen="posts"):
