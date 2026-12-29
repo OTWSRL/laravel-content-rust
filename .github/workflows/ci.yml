@@ -1,5 +1,5 @@
 # Everything here is what ./test-all.sh runs on a developer's machine: format, lint, the Rust tests on SQLite,
-# PostgreSQL, MySQL and MariaDB, and requests sent at once on the three servers.
+# PostgreSQL, MySQL and MariaDB, requests sent at once on the three servers, and the browser tests in three engines.
 #
 # Each part that script names is a job of its own, and they run side by side. tests/parts.sh holds that no step falls
 # between the parts, and that each job starts the servers its part asks for and no others.
@@ -71,6 +71,7 @@ jobs:
           - { part: races-postgres, servers: postgres }
           - { part: races-mysql, servers: mysql }
           - { part: races-mariadb, servers: mariadb }
+          - { part: browsers, servers: '' }
     defaults:
       run:
         working-directory: laravel-content-rust
@@ -89,6 +90,10 @@ jobs:
           ref: ${{ needs.admin.outputs.commit }}
           path: laravel-admin-rust
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -100,8 +105,14 @@ jobs:
           workspaces: laravel-content-rust
           shared-key: parts
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'rust-postgres' }}
+      - name: Browsers
+        if: matrix.part == 'browsers'
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox webkit
       # The script asks for the servers running and healthy, and starts none itself.
       - name: Servers
+        if: matrix.servers != ''
         run: docker compose -p content-tests -f tests/databases.yml up -d --wait ${{ matrix.servers }}
       - run: ./test-all.sh --part ${{ matrix.part }}
       - name: What is left of the disk
@@ -115,6 +126,7 @@ jobs:
         with:
           name: ${{ matrix.part }}
           path: |
+            laravel-content-rust/test-results/
             laravel-content-rust/target/*.log
           if-no-files-found: ignore
           retention-days: 5

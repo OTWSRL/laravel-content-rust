@@ -6,15 +6,17 @@
 # lint, the Rust tests on SQLite and the crate as it is packed. It is the check before a push;
 # the whole script is the check before a release.
 #
-# ./test-all.sh --part rust and ./test-all.sh --part races are the whole in two parts, for where a
-# run may take only so long: each by itself, on its own copy of the servers, because both empty the
-# same two databases. It is the whole only when both have passed on one commit, which is what the
-# last line of each names. Both are in smaller parts again, each run by its own name: rust-postgres (with what needs
-# no server) and rust-mysql (with MariaDB), and the requests on one server (races-postgres). `parts_of` below says which
-# step is in which, and `servers_of` which servers a part asks for. On GitHub each of the smallest is a job of its own.
+# ./test-all.sh --part <part> runs one of the parts the whole is in, for where a run may take only so
+# long: rust, races and browsers. The first two run each by itself, on its own copy of the servers,
+# because both empty the same two databases; the browser tests need no server. It is the whole only
+# when every one has passed on one commit, which is what the last line of each names. The first two are in smaller parts
+# again, each run by its own name: rust-postgres (with what needs no server) and rust-mysql (with MariaDB), and the
+# requests on one server (races-postgres). `parts_of` below says which step is in which, and `servers_of` which servers a
+# part asks for. On GitHub each of the smallest is a job of its own.
 #
 # The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, on the oldest MariaDB the framework
-# runs on (10.6) too, and the check of requests sent at once on the three servers. What a migration
+# runs on (10.6) too, the check of requests sent at once on the three servers, and the browser tests
+# in Chromium, Firefox and WebKit. What a migration
 # and a change ask of their server is run on PostgreSQL 11 too, which knows less of it. The servers
 # come from tests/databases.yml and have to be running: this script says how to start them, and
 # never starts, stops or removes them itself.
@@ -43,7 +45,7 @@ cd "$(dirname "$0")"
 for script in test-all.sh tests/*.sh; do sh -n "$script"; done
 # Each of them is run with --part, and together they are the whole. What stands before the hyphen is a part as well:
 # all of those that begin with it.
-PARTS='rust-postgres rust-mysql races-postgres races-mysql races-mariadb'
+PARTS='rust-postgres rust-mysql races-postgres races-mysql races-mariadb browsers'
 usage() {
     echo "usage: ./test-all.sh [--quick | --part $(printf '%s' "$PARTS" | tr ' ' '|')]" >&2
     exit 2
@@ -70,8 +72,8 @@ site=
 # it stops the script, whichever way it is run: tests/parts.sh.
 parts_of() {
     case "$1" in
-        "The start script takes a server's name and no address, and runs the binary cargo built" | \
-            "Databases: PostgreSQL, MySQL and MariaDB") echo "$PARTS" ;;
+        "The start script takes a server's name and no address, and runs the binary cargo built") echo "$PARTS" ;;
+        "Databases: PostgreSQL, MySQL and MariaDB") echo "${PARTS% browsers}" ;;
         "Rust: format, lint" | \
             "Rust tests on SQLite" | \
             "Rust tests on postgres" | \
@@ -81,6 +83,7 @@ parts_of() {
         "Requests at once on postgres") echo races-postgres ;;
         "Requests at once on mysql") echo races-mysql ;;
         "Requests at once on "*) echo races-mariadb ;;
+        "Browser tests in Chromium, Firefox and WebKit") echo browsers ;;
     esac
 }
 # The servers of tests/databases.yml that a part asks for. The whole asks for all of them.
@@ -90,6 +93,8 @@ servers_of() {
         rust-mysql) echo "mysql mariadb mariadb106" ;;
         races) echo "postgres mysql mariadb" ;;
         races-*) echo "${1#races-}" ;;
+        # The browser tests run on SQLite.
+        browsers) ;;
         *) echo "postgres postgres11 mysql mariadb mariadb106" ;;
     esac
 }
@@ -221,12 +226,13 @@ if [ -n "$quick" ]; then
     step "Rust tests on SQLite"
     cargo test --workspace --locked
     packed_crate
-    printf '\nQuick: the three database servers were not run.\n'
+    printf '\nQuick: the three database servers and the browser tests were not run.\n'
     exit 0
 fi
 
+# A part that asks for no server runs through the lines down to the site's port with nothing to do.
 step "Databases: PostgreSQL, MySQL and MariaDB"
-if ! docker info >/dev/null 2>&1; then
+if here && ! docker info >/dev/null 2>&1; then
     echo "Docker isn't running, and the tests need it for PostgreSQL, MySQL and MariaDB. Start Docker and run this again." >&2
     exit 1
 fi
@@ -419,6 +425,13 @@ while IFS='|' read -r name url sql <&3; do
 done 3<<LIST
 $SERVERS
 LIST
+
+step "Browser tests in Chromium, Firefox and WebKit"
+if here; then
+    npm ci --no-audit --no-fund
+    npx tsc --noEmit
+    E2E_ENGINES=all npx playwright test
+fi
 
 if [ -n "$part" ]; then
     printf '\nPart %s of test-all.sh passed, on commit %s.\n' "$part" "$commit"

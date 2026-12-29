@@ -1670,7 +1670,8 @@ reads the admin with exists. The workflow has never run.
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
 port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
-(`tests/concurrency.py`) against the small application in `site/` on each of the three servers. What a migration and a
+(`tests/concurrency.py`) against the small application in `site/` on each of the three servers, and the browser tests
+in `e2e/`, in Chromium, Firefox and WebKit. What a migration and a
 change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and all of the Rust tests
 on MariaDB 10.6: the oldest versions the package was run on. The servers are containers from
 `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772 and 33773
@@ -1690,9 +1691,10 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. Run it before a push, and the whole script before a release.
 
-`./test-all.sh --part rust` and `./test-all.sh --part races` are the whole in two parts, for a machine that gives a
-run only so long: `races` is the check of requests at once, and `rust` is the rest. Each needs servers of its own, and
-they are the whole only when both have passed on one commit. `tests/parts.sh` checks that no step is in neither.
+`./test-all.sh --part rust`, `--part races` and `--part browsers` are the whole in three parts, for a machine that gives
+a run only so long: `races` is the check of requests at once, `browsers` the browser tests, and `rust` is the rest. The
+first two need servers of their own, and the third none. They are the whole only when all three have passed on one
+commit. `tests/parts.sh` checks that no step is in neither.
 
 The script never starts, stops or removes a container. It asks for all of them running and healthy, and otherwise
 prints how to start them and stops:
@@ -1741,7 +1743,16 @@ empties the database it runs on. So it runs on its own SQLite file, or, with `E2
 else: it takes no address and no port, and stops when `E2E_DATABASE_URL` is set. It starts the binary that cargo
 reports it built.
 
-There are no browser tests in this version: the screens are the admin's own pages, which its browser tests cover.
+The browser tests start the same site on SQLite, on the same port, and need Node 22 or later:
+
+```sh
+npm ci
+npx playwright install chromium firefox webkit
+E2E_ENGINES=all npx playwright test
+```
+
+The screens are the admin's own pages, and its browser tests cover what those do. Here is what this package adds to
+them.
 
 ## License
 

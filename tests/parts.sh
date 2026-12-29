@@ -22,7 +22,7 @@ export WORK
 # Writes down its name, what it was given and which database it was told, and does nothing.
 cat >"$work/bin/stand-in" <<'STANDIN'
 #!/bin/sh
-printf '%s %s | %s %s\n' "$(basename "$0")" "$*" "${E2E_DATABASE:-}" "${CONTENT_TEST_DATABASE_URL:-}" >>"$WORK/ran"
+printf '%s %s | %s %s %s\n' "$(basename "$0")" "$*" "${E2E_DATABASE:-}" "${CONTENT_TEST_DATABASE_URL:-}" "${E2E_ENGINES:-}" >>"$WORK/ran"
 STANDIN
 # The start script refuses what the script checks that it refuses. With a server's name it
 # becomes a program that goes on, as the application would.
@@ -61,7 +61,7 @@ cat >"$work/bin/git" <<'STANDIN'
 case "$*" in "rev-parse --short HEAD") echo abc1234 ;; esac
 STANDIN
 chmod +x "$work/bin/"* "$work/e2e/serve.sh"
-for tool in cargo curl python3; do ln -s stand-in "$work/bin/$tool"; done
+for tool in cargo curl npm npx python3; do ln -s stand-in "$work/bin/$tool"; done
 for file in tests/built.sh tests/framework.sh tests/listener.sh tests/parts.sh; do
     ln -s ../bin/stand-in "$work/$file"
 done
