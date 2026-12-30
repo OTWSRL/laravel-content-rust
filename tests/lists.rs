@@ -234,6 +234,7 @@ async fn a_person_is_shown_only_what_is_theirs_to_read(app: Application) -> lara
     assert_eq!(all["shown"]["total"], 5);
     // Cy's draft is open to him. His published piece and everyone else's are shut.
     assert_eq!(locked(&all), ["Ginger snaps", "Banana bread", "Jam tarts", "Apple pie"]);
+    assert_eq!(unticked(&all), locked(&all));
     assert_eq!(
         counts(&all).into_iter().collect::<Vec<_>>(),
         [
@@ -281,6 +282,7 @@ async fn a_person_is_shown_only_what_is_theirs_to_read(app: Application) -> lara
         ["Honey cake", "Ginger snaps", "Banana bread", "Jam tarts", "Apple pie"]
     );
     assert_eq!(locked(&all), ["Banana bread", "Jam tarts", "Apple pie"]);
+    assert_eq!(unticked(&all), locked(&all));
     // When the scheduled entry's time has come, it is public, and so it is shown.
     app.travel_to(moment("2027-01-05T08:00:00Z"));
     let cys = enter(&app, "Cy").await;

@@ -295,7 +295,11 @@ async fn every_door_for(app: &Application, kind: Kind, screen: &str) -> laravel:
             .unwrap_or_else(|| panic!("{what}: not among the drafts: {drafts}"));
         let cell = row["cells"]["date"].as_str().unwrap_or_default();
         assert!(cell.starts_with("Draft"), "{what}: {cell}");
-        assert_eq!(row["locked"], Value::Null, "{what}: open to the editor: {row}");
+        assert_eq!(
+            [&row["locked"], &row["closed"], &row["without"]],
+            [&Value::Null; 3],
+            "{what}: open to the editor: {row}"
+        );
         // And in no other view: the counts say so, and each view's rows are its count.
         let (counted, was) = (counts(&drafts), &editors[0]["views"]);
         for (place, view) in ["publish", "future", "draft", "pending", "trash"]

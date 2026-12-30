@@ -32,6 +32,8 @@ pub(crate) const TRASH: &str = "trash";
 pub(crate) const RESTORE: &str = "restore";
 /// The key of "Delete Permanently".
 pub(crate) const DELETE: &str = "delete";
+/// Every action of the list, by its key.
+pub(crate) const ACTIONS: [&str; 3] = [TRASH, RESTORE, DELETE];
 
 /// What a bulk action does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

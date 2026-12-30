@@ -532,11 +532,28 @@ pub fn titles(props: &Value) -> Vec<String> {
 
 /// The titles of the rows shown without a way into their edit screen.
 pub fn locked(props: &Value) -> Vec<String> {
+    those(props, |row| row["locked"] == true || row["closed"] == true)
+}
+
+/// The titles of the rows that have no box to tick: those on which none of the list's actions can be run.
+pub fn unticked(props: &Value) -> Vec<String> {
+    let actions = props["resource"]["bulk_actions"]
+        .as_array()
+        .expect("a list has actions");
+
+    those(props, |row| {
+        let without = row["without"].as_array().map(Vec::as_slice).unwrap_or_default();
+
+        row["locked"] == true || actions.iter().all(|action| without.contains(&action["key"]))
+    })
+}
+
+fn those(props: &Value, are: impl Fn(&Value) -> bool) -> Vec<String> {
     props["rows"]
         .as_array()
         .expect("a list has rows")
         .iter()
-        .filter(|row| row["locked"] == true)
+        .filter(|row| are(row))
         .map(|row| row["cells"]["title"].as_str().unwrap_or_default().to_owned())
         .collect()
 }

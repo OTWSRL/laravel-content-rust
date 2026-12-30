@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::*;
 use laravel::model::update;
 use laravel::testing::TestResponse;
@@ -361,6 +363,65 @@ async fn each_role_trashes_restores_and_deletes_what_wordpress_lets_it(app: Appl
             }
         }
     }
+
+    Ok(())
+}
+
+/// What a role is refused has no box in its list, and what it may do has one: in the Trash and outside it.
+#[laravel::test(app = create)]
+async fn a_list_has_a_box_beside_what_the_role_may_delete_and_no_other(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let titled = |owner: &str, status: Status| format!("{owner}'s {}", status.name());
+    let mut planted = Vec::new();
+    for (owner, status) in ENTRIES {
+        planted.push(entry_of(&people, owner, status, &titled(owner, status)).await?);
+    }
+
+    for (view, asked) in [
+        ("", expected as fn(&str, &str, Status) -> Answer),
+        ("?view=trash", expected_in_trash),
+    ] {
+        for (role, session) in &sessions(&app, &people).await {
+            let list = page(&app, session, &format!("/admin/posts{view}")).await;
+            let those = |answer: Answer| -> BTreeSet<String> {
+                ENTRIES
+                    .into_iter()
+                    .filter(|(owner, status)| asked(role, owner, *status) == answer)
+                    .map(|(owner, status)| titled(owner, status))
+                    .collect()
+            };
+            let without = BTreeSet::from_iter(unticked(&list));
+            let with: BTreeSet<String> = titles(&list).into_iter().filter(|one| !without.contains(one)).collect();
+
+            assert_eq!(without, those(Refuses), "{role}, {view}: without a box");
+            assert_eq!(with, those(Does), "{role}, {view}: with a box");
+        }
+        for entry in planted.drain(..) {
+            into_trash(entry).await?;
+        }
+    }
+
+    // Whoever writes in other people's and deletes their own alone opens those and doesn't tick them.
+    let capabilities = [
+        "edit_posts",
+        "edit_others_posts",
+        "edit_published_posts",
+        "delete_posts",
+    ];
+    role_with("corrector", &[&["access_admin"], &capabilities[..]].concat()).await?;
+    let cor = account_as("Cor", "corrector").await?;
+    let at = laravel::now().timestamp() - laravel::time::SignedDuration::from_hours(1);
+    plant(Kind::Post, &cor, "Their own", Status::Draft, at).await?;
+    plant(Kind::Post, &people.editor, "The editor's", Status::Publish, at).await?;
+    let list = page(&app, &enter(&app, "Cor").await, "/admin/posts").await;
+    assert_eq!(
+        BTreeSet::from_iter(titles(&list)),
+        BTreeSet::from(["Their own".to_owned(), "The editor's".to_owned()])
+    );
+    assert_eq!(
+        (locked(&list), unticked(&list)),
+        (vec![], vec!["The editor's".to_owned()])
+    );
 
     Ok(())
 }
@@ -1102,6 +1163,11 @@ async fn whoever_may_trash_an_entry_may_restore_it(app: Application) -> laravel:
     let list = page(&app, &rems, "/admin/posts").await;
     assert_eq!(titles(&list), ["Eve's public"]);
     assert_eq!(counts(&list)["trash"], 0);
+    // Rem may delete it and not edit it: a box, and no way into its form.
+    assert_eq!(
+        (locked(&list), unticked(&list)),
+        (vec!["Eve's public".to_owned()], vec![])
+    );
     let answer = bulk(&app, &rems, "posts", "trash", &[public.id]).await;
     assert_eq!(
         notice(&app, &answer, "/admin/posts").await["message"],
@@ -1110,7 +1176,10 @@ async fn whoever_may_trash_an_entry_may_restore_it(app: Application) -> laravel:
     // It is in Rem's Trash, shut: Rem may not edit it.
     let trash = page(&app, &rems, "/admin/posts?view=trash").await;
     assert_eq!(titles(&trash), ["Eve's public"]);
-    assert_eq!(locked(&trash), ["Eve's public"]);
+    assert_eq!(
+        (locked(&trash), unticked(&trash)),
+        (vec!["Eve's public".to_owned()], vec![])
+    );
     assert_eq!(
         (counts(&trash)["trash"], trash["shown"]["total"].as_u64()),
         (1, Some(1))

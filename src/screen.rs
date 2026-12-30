@@ -18,7 +18,7 @@ use crate::entry::{
 };
 use crate::filing::{CATEGORIES, TAG_NAMES};
 use crate::on_site::Site;
-use crate::rules::{Editing, Sight, Standing};
+use crate::rules::{Deleting, Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
@@ -255,8 +255,14 @@ impl<U: AdminUser> Entries<U> {
     }
 }
 
-/// The page of the list of a `kind` that `query` asks for, as somebody who may do what `editing` says sees it.
-async fn listed<U: AdminUser>(kind: Kind, editing: Editing, query: ListQuery) -> laravel::Result<Listing> {
+/// The page of the list of a `kind` that `query` asks for, as somebody who may do what `editing` and `deleting` say sees
+/// it.
+async fn listed<U: AdminUser>(
+    kind: Kind,
+    editing: Editing,
+    deleting: Deleting,
+    query: ListQuery,
+) -> laravel::Result<Listing> {
     let now = laravel::now().timestamp();
     let view = query.view.as_deref();
     let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
@@ -355,10 +361,17 @@ async fn listed<U: AdminUser>(kind: Kind, editing: Editing, query: ListQuery) ->
             } else if !standing.is_odd() {
                 row = row.previews();
             }
+            // Every action of the list is one of `deleting`'s: whoever may do none of them on an entry can't tick it.
             // An entry in the Trash is restored before it is edited, as in WordPress.
-            let open = editing.may_edit(&standing) && !standing.in_trash();
-
-            if open { row } else { row.locked() }
+            match (
+                deleting.may_delete(&standing),
+                editing.may_edit(&standing) && !standing.in_trash(),
+            ) {
+                (true, true) => row,
+                (true, false) => row.without_edit(),
+                (false, true) => bulk::ACTIONS.into_iter().fold(row, Row::without),
+                (false, false) => row.locked(),
+            }
         })
         .collect();
 
@@ -464,8 +477,9 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
-        let editing = self.editing(request).await?;
-        let listed = listed::<U>(self.kind, editing, query.clone());
+        let actor = Actor::of(request)?;
+        let (editing, deleting) = (actor.editing(self.kind).await?, actor.deleting(self.kind).await?);
+        let listed = listed::<U>(self.kind, editing, deleting, query.clone());
         // No index answers either: every title there is, is read.
         let by_title = query.search.is_some() || query.sort.as_ref().is_some_and(|sort| sort.column == "title");
         if by_title {

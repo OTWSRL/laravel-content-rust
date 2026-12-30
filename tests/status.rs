@@ -464,6 +464,7 @@ async fn the_trash_remembers_what_an_entry_was_and_restores_a_draft(app: Applica
         4,
         "an entry in the Trash has no way into an edit screen"
     );
+    assert!(unticked(&trash).is_empty(), "it is ticked to be restored or deleted");
     assert!(
         titles(&page(&app, &eves, "/admin/posts").await).is_empty(),
         "All leaves the Trash out"

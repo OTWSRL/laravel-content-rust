@@ -285,6 +285,8 @@ a site on 0.1.1, which has done the rest.
 - **A bulk action that came to nothing leaves the list as it stands,** with what is ticked. A program that sends one is answered `409` where
   another change was in the way, or `504` where time ran out, and no longer sent to the list with a `302` as after one that was made.
   The error log has a line of one whose time ran out ("What is logged").
+- **The list has a box only beside what this person may delete.** Before, "Select all" chose other people's entries as well,
+  and the whole action was refused.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
 - **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
@@ -352,7 +354,8 @@ its author and its status as they are then:
 
 The same rules decide at every door: what the list shows shut, what the edit screen opens, what a save writes and
 what each bulk action does to each ticked entry. A bulk action in which one ticked entry is not the person's to
-delete is refused whole, and changes nothing.
+delete is refused whole, and changes nothing. The list has a box only beside what they may delete, as WordPress's has, so
+"Select all" chooses nothing that is refused (`a_list_has_a_box_beside_what_the_role_may_delete_and_no_other`).
 
 A ticked entry is named by its key as a number is written: digits, and nothing else. White space around it is
 the form's and not the key's, as for every field the admin reads, so ` 7` names entry 7; another spelling of the
