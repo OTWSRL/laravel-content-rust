@@ -22,9 +22,10 @@ pub(crate) const AUTHOR_ID: &str = "author_id";
 /// What stands for an author who is gone, or isn't the admin's to show.
 pub(crate) const NO_AUTHOR: &str = "—";
 
-/// How many of those a search matches are read. The Users screen's search looks at addresses too, and those who are found
-/// by nothing but theirs are left out for somebody who isn't shown them.
+/// How many of those a search matches are read, a hundred at a time until the list is full. The Users screen's search looks at
+/// addresses too, and those who are found by nothing but theirs are left out for somebody who isn't shown them.
 const READ: u64 = 1_000;
+const AT_ONCE: u64 = 100;
 
 /// The author's name as a form shows it, asked once for a request: the box and the form's values both want it. A save asks
 /// for it again, behind its hold.
@@ -87,14 +88,22 @@ async fn found<U: AdminUser>(
     if let Some(by_name) = U::admin_order(UserColumn::Name, false) {
         writers = writers.order_by(by_name);
     }
-    let writers: Vec<U> = writers.order_by(U::META.key.asc()).limit(READ).get().await?;
+    let writers = writers.order_by(U::META.key.asc());
     let typed = typed.to_lowercase();
-    let mut named: Vec<(String, String)> = writers
-        .iter()
-        .filter(|writer| !by_name_alone || writer.admin_name().to_lowercase().contains(&typed))
-        .take(MAX_LOOKUP_OPTIONS)
-        .map(|writer| (writer.auth_id().to_string(), writer.admin_name()))
-        .collect();
+    let mut named: Vec<(String, String)> = Vec::new();
+    for read in (0..READ).step_by(100) {
+        let some: Vec<U> = writers.clone().offset(read).limit(AT_ONCE).get().await?;
+        let is_last = some.len() < 100;
+        named.extend(
+            some.iter()
+                .filter(|writer| !by_name_alone || writer.admin_name().to_lowercase().contains(&typed))
+                .map(|writer| (writer.auth_id().to_string(), writer.admin_name())),
+        );
+        if is_last || named.len() >= MAX_LOOKUP_OPTIONS {
+            break;
+        }
+    }
+    named.truncate(MAX_LOOKUP_OPTIONS);
     told_apart(&mut named);
 
     Ok(named)

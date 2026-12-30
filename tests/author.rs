@@ -5,7 +5,7 @@ mod common;
 
 use common::server::with_any_site;
 use common::*;
-use laravel::db::{self, col};
+use laravel::db::{self, AssertSqlSafe, col};
 use laravel::task::sleep;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -281,6 +281,45 @@ async fn a_form_with_the_name_and_one_with_the_box_are_held_to_the_same(app: App
     send("From the old form", &seen, Some(people.author.id)).await;
     let now = stored(post.id).await?.unwrap();
     assert_eq!((now.author_id, &*now.title), (people.contributor.id, "Given"));
+
+    Ok(())
+}
+
+/// The search looks at addresses too, and hands on for a name alone. So many of an organisation's have a word in their address
+/// that whoever has it in their name comes behind hundreds of them.
+#[laravel::test(app = create)]
+async fn somebody_behind_hundreds_of_addresses_is_found_by_name(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    account_as("Zoe", "author").await?;
+    let many: Vec<String> = (0..240)
+        .map(|nth| format!("('Writer {nth:03}', 'writer{nth}@mail.test', 'x', false)"))
+        .collect();
+    let runs = async |sql: String| {
+        db::default_connection()?
+            .query(AssertSqlSafe(sql))
+            .unprepared()
+            .await
+            .map(drop)
+    };
+    runs(format!(
+        "insert into accounts (name, email, password, staff) values {}",
+        many.join(", ")
+    ))
+    .await?;
+    runs(
+        "insert into model_has_roles (role_id, model_type, model_id) select role_id, model_type, accounts.id \
+         from accounts, (select role_id, model_type from model_has_roles where model_id = \
+         (select id from accounts where name = 'Zoe')) as hers where accounts.email like '%@mail.test'"
+            .to_owned(),
+    )
+    .await?;
+    let names = db::table("accounts").filter(col("name").eq("Zoe"));
+    names.update(db::values! { name: "Zoe Mailer" }).await?;
+
+    let eves = enter(&app, "Eve").await;
+    assert_eq!(found(&app, &eves, "/admin/posts/new", "mail").await, ["Zoe Mailer"]);
+    // Of those who are found by name no more are offered than a list has.
+    assert_eq!(found(&app, &eves, "/admin/posts/new", "writer").await.len(), 100);
 
     Ok(())
 }
