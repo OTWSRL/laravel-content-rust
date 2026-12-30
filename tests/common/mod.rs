@@ -19,6 +19,7 @@ use otwdesign_content::{ContentServiceProvider, Entries, Entry, Kind, Status, Te
 use serde_json::Value;
 use spatie_permission::{HasRoles, PermissionRegistrar};
 
+pub mod customer;
 pub mod log;
 pub mod pictures;
 pub mod proxy;

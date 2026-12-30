@@ -8,17 +8,16 @@ mod common;
 mod settings_table;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use common::customer::{ForACustomer, with_a_customer};
 use common::reading::*;
 use common::server::{another, with_a_site, with_any_site};
 use common::*;
 use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::CacheHeaders;
-use laravel::http::{Middleware, MiddlewareConfig, Next};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::view::Html;
@@ -272,67 +271,13 @@ async fn a_second_copy_follows_when_it_is_visited() -> laravel::Result<()> {
     .await
 }
 
-/// Runs a request under the connection `customer` while it is told to, as an application does that has a database for each
-/// of its customers.
-#[derive(Clone, Default)]
-struct ForACustomer(Arc<AtomicBool>);
-
-impl ForACustomer {
-    fn is(&self, theirs: bool) {
-        self.0.store(theirs, Ordering::SeqCst);
-    }
-}
-
-impl Middleware for ForACustomer {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        if self.0.load(Ordering::SeqCst) {
-            return Ok(db::using_connection("customer", next.run(request)).await);
-        }
-
-        Ok(next.run(request).await)
-    }
-}
-
-/// Runs `test` with copies of an application on a database of its own, which has a customer's beside it. `switches` puts the
-/// middleware where the application has it. An administrator is in each database, and `test` has an application for each
-/// that knows of no other.
-async fn with_a_customer(
-    names: [&str; 2],
-    switches: fn(&mut MiddlewareConfig, ForACustomer),
-    test: impl AsyncFn([&Application; 2], &dyn Fn() -> Application, &ForACustomer) -> laravel::Result<()>,
-) -> laravel::Result<()> {
-    with_any_site(names[0], with_a_page, async |own| {
-        with_any_site(names[1], with_a_page, async |theirs| {
-            for each in [own, theirs] {
-                each.scope(async || account_as("Ada", "administrator").await).await?;
-            }
-            let database = &theirs.config().database;
-            let customer = &database.connections[&database.default];
-            let visits = ForACustomer::default();
-            let copy = || {
-                another(own, |app| {
-                    let (customer, visits) = (customer.clone(), visits.clone());
-                    with_a_page(app)
-                        .with_config(move |config, _| {
-                            config.database.connections.insert("customer".into(), customer);
-                        })
-                        .with_middleware(move |middleware, _| switches(middleware, visits))
-                })
-            };
-
-            test([own, theirs], &copy, &visits).await
-        })
-        .await
-    })
-    .await
-}
-
 /// An application may run a request under another connection than its own. What is ticked on the one is said by its pages
 /// and by no other's, also by a copy that has to look first, and beside the first page of each.
 #[laravel::test]
 async fn each_connection_has_a_setting_of_its_own() -> laravel::Result<()> {
     with_a_customer(
         ["content_own", "content_customer"],
+        with_a_page,
         |middleware, visits| {
             middleware.append(visits);
         },
@@ -391,6 +336,7 @@ async fn each_connection_has_a_setting_of_its_own() -> laravel::Result<()> {
 async fn the_header_goes_by_a_switch_that_stands_in_front_of_it() -> laravel::Result<()> {
     with_a_customer(
         ["content_behind", "content_behind_customer"],
+        with_a_page,
         |middleware, visits| {
             middleware.remove::<DiscourageSearchEngines>();
             middleware.web(|web| {

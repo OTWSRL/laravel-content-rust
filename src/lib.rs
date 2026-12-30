@@ -24,6 +24,7 @@ mod filing;
 mod form;
 mod history;
 mod mending;
+mod on_each;
 mod on_site;
 mod prune;
 mod reading;
@@ -200,13 +201,13 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
         app.commands().add::<prune::PruneRevisions>();
-        app.instance(unfiled::Rounds::default());
-        app.instance(unfiled::Notes::default());
-        app.instance(unfiled::Said::default());
+        on_each::register::<unfiled::Rounds>(app);
+        on_each::register::<unfiled::Notes>(app);
+        on_each::register::<unfiled::Said>(app);
         app.commands().add::<mending::MendTags>();
-        app.instance(mending::Said::default());
-        app.instance(filing::Pause::default());
-        app.instance(prune::Waiting::default());
+        on_each::register::<mending::Said>(app);
+        on_each::register::<filing::Pause>(app);
+        on_each::register::<prune::Waiting>(app);
         search_engines::register(app);
         // An application that deletes an entry through the model takes its tags with it.
         app.events()

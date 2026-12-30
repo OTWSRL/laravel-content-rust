@@ -1,25 +1,25 @@
 //! How many earlier versions of an entry are kept, and what deletes the ones beyond that.
 //!
 //! No save does it: whoever saves waits for the one statement that keeps what was there. The versions beyond the
-//! setting are deleted a moment later, by one piece of background work for the whole process, with one connection.
+//! setting are deleted a moment later, by one piece of background work for a database in the whole process, with one session there.
 //! Until then the admin counts and shows no more than the setting says.
 //!
 //! A setting that was lowered leaves entries with more than it allows. `content_state` holds the number no entry is
 //! above; the first save of a text in a process that keeps fewer has the same work go through all of them.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use laravel::config::Config;
 use laravel::console::{Command, Console, clap};
-use laravel::container::Inject;
 use laravel::db::{self, AssertSqlSafe, Driver, col};
 use otwdesign_admin::change_within;
 
 use crate::config::ContentConfig;
 use crate::entry::driver;
 use crate::history::REVISIONS;
+use crate::on_each;
 use crate::unfiled::{STATE, looked, rested, the_row};
 
 /// How many versions one statement deletes: their texts may be half a million characters each.
@@ -29,7 +29,7 @@ const AT_ONCE: u64 = 50;
 const LOOKED_AT: u64 = 500;
 
 /// How long one deletion may take, in seconds, the wait for whoever holds a version included. The work is the only one of
-/// its kind in the process: waiting without an end for one version, it would be the last.
+/// its kind for this database in the process: waiting without an end for one version, it would be the last.
 const TAKES: u16 = 8;
 
 /// How many earlier versions of an entry are kept.
@@ -69,7 +69,7 @@ impl Limit {
     }
 }
 
-/// The entries whose versions wait to be counted. One piece of work goes through them, however many saves there are:
+/// The entries of one database whose versions wait to be counted. One piece of work goes through them, however many saves there are:
 /// an entry that is saved a hundred times meanwhile waits once.
 #[derive(Debug, Default)]
 pub(crate) struct Waiting(Mutex<Line>);
@@ -113,7 +113,7 @@ impl Waiting {
 /// Whoever goes through them. Where that is cut short, by an error or because the application stops, the next save
 /// may begin all the same, with the entries that are left.
 struct Running {
-    waiting: Inject<Waiting>,
+    waiting: Arc<Waiting>,
     ended: bool,
 }
 
@@ -138,7 +138,7 @@ impl Drop for Running {
 /// Deletes what the entry `id` has beyond the setting, once the save that added a version is made. What goes wrong is
 /// said in the log and to nobody else: the entry is saved.
 pub(crate) async fn later(id: i64) {
-    let waiting = match laravel::resolve::<Waiting>().await {
+    let waiting = match on_each::here::<Waiting>().await {
         Ok(waiting) => waiting,
         Err(error) => return failed(&error),
     };
@@ -170,6 +170,7 @@ pub(crate) async fn later(id: i64) {
 fn failed(error: &laravel::Error) {
     tracing::error!(
         error = %error,
+        connection = on_each::connection(),
         "Content: earlier versions beyond CONTENT_REVISIONS are left, and are deleted when the entry is next saved, or \
          by `content:prune-revisions`"
     );

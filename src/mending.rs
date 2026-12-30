@@ -26,6 +26,7 @@ use spatie_tags::{Tag, Taggable};
 
 use crate::entry::{Loose, TABLE};
 use crate::filing::{self, Beside, Heard};
+use crate::on_each;
 use crate::term::{self, TAGS, TERMS, TermKind};
 use crate::unfiled::{Refusal, looked};
 
@@ -58,8 +59,9 @@ impl Said {
 /// Says in the log that some categories or tags are without a row of this package's that is right for them, as a screen
 /// has just seen: once a minute at most.
 pub(crate) async fn are_without() -> laravel::Result<()> {
-    if laravel::resolve::<Said>().await?.is_due() {
+    if on_each::here::<Said>().await?.is_due() {
         tracing::warn!(
+            connection = on_each::connection(),
             "Content: some categories or tags were made or changed by something this package doesn't hear of, and have \
              no address or aren't found by their names. `content:mend-tags` gives them what they lack. Where a backup is \
              being put back, run it once that is through"

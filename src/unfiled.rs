@@ -29,6 +29,7 @@ use crate::bulk::rows_held_by_key;
 use crate::entry::{Kind, TABLE, driver, of_kind};
 use crate::filing::{self, LeftBehind, Made};
 use crate::mending;
+use crate::on_each;
 use crate::term::{self, CARRIER, TermKind};
 
 /// How many posts one change files. Whoever saves one of them meanwhile waits for that change, and for
@@ -86,7 +87,8 @@ pub(crate) async fn are_left() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Whether this copy of the application is writing down that something of the application's took a category away.
+/// Whether this copy of the application is writing down that something of the application's took a category away, in one
+/// database.
 #[derive(Debug, Default)]
 pub(crate) struct Notes(Rounds);
 
@@ -99,7 +101,7 @@ const NOTE_TRIES: usize = 6;
 /// of its own, which the application doesn't wait for: one task writes it, once a second at most however many are taken
 /// away, always after the last of them, and again where something was in its way.
 pub(crate) async fn may_be_left() {
-    let notes = match laravel::resolve::<Notes>().await {
+    let notes = match on_each::here::<Notes>().await {
         Ok(notes) => notes,
         Err(error) => return not_noted(&error),
     };
@@ -156,6 +158,7 @@ async fn note() -> laravel::Result<()> {
 fn not_noted(error: &laravel::Error) {
     tracing::error!(
         %error,
+        connection = on_each::connection(),
         "Content: the application took a category away, and it couldn't be written down that posts may be left without \
          one: `content:file-posts` puts them under the default one"
     );
@@ -202,8 +205,9 @@ pub(crate) struct Said(mending::Said);
 /// once a minute at most. That is so where a query took the category away, or where the application was killed before it
 /// was written down. Nothing files them by itself: while a backup is being put back it looks the same.
 pub(crate) async fn are_without() -> laravel::Result<()> {
-    if !term::tree().await?.1 && laravel::resolve::<Said>().await?.0.is_due() {
+    if !term::tree().await?.1 && on_each::here::<Said>().await?.0.is_due() {
         tracing::warn!(
+            connection = on_each::connection(),
             "Content: some posts have no category, and nothing is written down of why. `content:file-posts` puts them \
              under the default one. Where a backup is being put back, run it once that is through"
         );
@@ -262,8 +266,8 @@ impl Sign {
     }
 }
 
-/// Whether this copy of the application is filing posts. One goes through them at a time, with one
-/// connection, however many deletions ask for it.
+/// Whether this copy of the application is filing the posts of one database. One goes through them at a time, with one
+/// session there, however many deletions ask for it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Rounds(Arc<AtomicU8>);
 
@@ -325,7 +329,7 @@ impl Drop for Running {
 /// as long as it works. What goes wrong is said in the log and to nobody else, since the deletion is
 /// made.
 pub(crate) async fn file_later() {
-    let rounds = match laravel::resolve::<Rounds>().await {
+    let rounds = match on_each::here::<Rounds>().await {
         Ok(rounds) => rounds,
         Err(error) => return stopped(&error),
     };
@@ -363,6 +367,7 @@ pub(crate) async fn file_later() {
 fn stopped(error: &laravel::Error) {
     tracing::error!(
         error = %error,
+        connection = on_each::connection(),
         "Content: posts of a deleted category are left without one. They are gone on with when somebody next opens \
          the posts or the categories, in a minute at the earliest, or by `content:file-posts`"
     );

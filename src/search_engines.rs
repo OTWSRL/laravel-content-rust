@@ -13,18 +13,19 @@
 //! An application may run a request under another connection than its own, with a database for each customer say. Each
 //! connection has a setting of its own then, and all of the above is so for each by itself.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError};
 
 use laravel::config::app::Environment;
 use laravel::container::Registrar;
-use laravel::db::{self, Connection, col, values};
+use laravel::db::{self, col, values};
 use laravel::foundation;
 use laravel::http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use laravel::http::{Middleware, Next, StatusCode};
 use laravel::prelude::*;
 use laravel::time::ToSpan;
+
+use crate::on_each;
 
 const TABLE: &str = "content_settings";
 const ROW: i64 = 1;
@@ -42,38 +43,9 @@ const NEVER: i64 = i64::MIN;
 const ROBOTS: HeaderName = HeaderName::from_static("x-robots-tag");
 const DISCOURAGED: &str = "noindex, nofollow";
 
-/// What this copy of the application knows of the setting on each connection it was asked under.
-#[derive(Debug, Clone, Default)]
-struct OnEach(Arc<RwLock<HashMap<String, Known>>>);
-
-impl OnEach {
-    /// What it knows of the setting on `connection`. Whoever has one to hand over has one that the application is set up
-    /// with: a name that is made of what somebody typed takes no room here.
-    fn of(&self, connection: &Connection) -> Known {
-        let name = connection.name();
-        let known = self.0.read().unwrap_or_else(PoisonError::into_inner).get(name).cloned();
-
-        known.unwrap_or_else(|| {
-            let mut each = self.0.write().unwrap_or_else(PoisonError::into_inner);
-
-            each.entry(name.to_owned()).or_default().clone()
-        })
-    }
-}
-
-/// What is known of the setting on the connection this runs under.
-async fn known() -> laravel::Result<Known> {
-    let connection = db::default_connection()?;
-
-    Ok(laravel::resolve::<OnEach>().await?.of(&connection))
-}
-
 /// What this copy of the application knows of the setting on one connection.
-#[derive(Debug, Clone)]
-struct Known(Arc<Kept>);
-
 #[derive(Debug)]
-struct Kept {
+struct Known {
     discouraged: AtomicBool,
     /// When the last look began, in milliseconds since 1970.
     looked_at: AtomicI64,
@@ -87,13 +59,13 @@ struct Kept {
 
 impl Default for Known {
     fn default() -> Self {
-        Self(Arc::new(Kept {
+        Self {
             discouraged: AtomicBool::new(false),
             looked_at: AtomicI64::new(NEVER),
             begun: AtomicU64::new(0),
             learned: Mutex::new(0),
             fails: AtomicBool::new(false),
-        }))
+        }
     }
 }
 
@@ -114,48 +86,47 @@ impl Known {
     }
 
     fn is_discouraged(&self) -> bool {
-        self.0.discouraged.load(Ordering::Relaxed)
+        self.discouraged.load(Ordering::Relaxed)
     }
 
     /// Whether the last look is a minute old or more, or there was none.
     fn is_old(&self, now: i64) -> bool {
-        is_old(self.0.looked_at.load(Ordering::Relaxed), now)
+        is_old(self.looked_at.load(Ordering::Relaxed), now)
     }
 
     /// Takes the next look for whoever asks, where it is due. Of any number who ask at once one gets it.
     fn takes(&self, now: i64) -> bool {
-        let last = self.0.looked_at.load(Ordering::Relaxed);
+        let last = self.looked_at.load(Ordering::Relaxed);
 
         is_old(last, now) && self.takes_after(last, now)
     }
 
     fn takes_after(&self, last: i64, now: i64) -> bool {
-        self.0
-            .looked_at
+        self.looked_at
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
 
     /// Begins a look, before anything is read for it.
     fn begins(&self, now: i64) -> u64 {
-        self.0.looked_at.store(now, Ordering::Relaxed);
+        self.looked_at.store(now, Ordering::Relaxed);
 
-        self.0.begun.fetch_add(1, Ordering::SeqCst) + 1
+        self.begun.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Keeps what the look `number` read, unless one that began after it was kept already. The look behind a save
     /// begins once the save is kept, so nothing that was read before the save takes its place.
     fn learns(&self, number: u64, discouraged: bool) {
-        let mut learned = self.0.learned.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
         if number > *learned {
             *learned = number;
-            self.0.discouraged.store(discouraged, Ordering::Relaxed);
+            self.discouraged.store(discouraged, Ordering::Relaxed);
         }
     }
 
     /// Keeps whether the last look failed, and says whether the one before it did.
     fn failed(&self, fails: bool) -> bool {
-        self.0.fails.swap(fails, Ordering::Relaxed)
+        self.fails.swap(fails, Ordering::Relaxed)
     }
 }
 
@@ -177,7 +148,7 @@ fn once() -> impl Fn() -> bool + Send + Sync {
 
 /// Registers what is kept in memory, the look that keeps it right and the header.
 pub(crate) fn register(app: &mut Registrar) {
-    app.instance(OnEach::default());
+    on_each::register::<Known>(app);
     // The look of a server that starts, under the application's own connection. From then on the tick asks nothing: what
     // comes after is begun by visits.
     let starts = once();
@@ -208,8 +179,7 @@ async fn stored() -> laravel::Result<bool> {
 /// nothing: the next one is a minute away, however many visits there are. The log is told when looks begin to fail and
 /// when they work again, and not of each.
 async fn look() -> laravel::Result<()> {
-    let connection = db::default_connection()?;
-    let known = known().await?;
+    let known = on_each::here::<Known>().await?;
     let number = known.begins(now());
     let read = match laravel::task::timeout(LOOK_TAKES.seconds(), stored()).await {
         Ok(read) => read,
@@ -221,7 +191,7 @@ async fn look() -> laravel::Result<()> {
             if known.failed(false) {
                 tracing::info!(
                     discouraged,
-                    connection = connection.name(),
+                    connection = on_each::connection(),
                     "Content: whether search engines are discouraged can be read again"
                 );
             }
@@ -231,7 +201,7 @@ async fn look() -> laravel::Result<()> {
                 tracing::warn!(
                     %error,
                     discouraged = known.is_discouraged(),
-                    connection = connection.name(),
+                    connection = on_each::connection(),
                     "Content: whether search engines are discouraged can't be read, and this copy goes on with what it \
                      last knew. A visit has it looked at again, a minute after the last time. (Where this version is \
                      new here, `migrate` makes the table.)"
@@ -285,7 +255,7 @@ pub(crate) async fn load() -> laravel::Result<bool> {
 /// nothing it doesn't know.
 pub async fn discourages_search_engines() -> laravel::Result<bool> {
     if foundation::host().is_some_and(|host| host.is_server()) {
-        return Ok(known().await?.asked());
+        return Ok(on_each::here::<Known>().await?.asked());
     }
 
     stored().await
@@ -310,7 +280,7 @@ impl Middleware for DiscourageSearchEngines {
         let mut answer = next.run(request).await;
         // Once the page is made, so that a look takes no connection it waits for. The page stands, also where it ran under
         // a connection that the application doesn't have.
-        if known().await.is_ok_and(|known| known.asked()) {
+        if on_each::here::<Known>().await.is_ok_and(|known| known.asked()) {
             discourage(&mut answer);
         }
 
