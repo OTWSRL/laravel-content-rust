@@ -29,7 +29,7 @@ use crate::bulk::heir;
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
 use crate::filing::{self, Kept, Made, Renamed, same_name};
-use crate::form::entry_id;
+use crate::form::{self, entry_id};
 use crate::mending;
 use crate::slug;
 use crate::term::{self, CARRIER, Category, MAX_DEPTH, MAX_NAME, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called};
@@ -851,24 +851,17 @@ async fn delete_tags(ids: &[i64]) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Says in the log what a change of `kind` did, and gives one the database ended, that met another on every try, or
-/// that nobody knows the end of, as something to tell the person.
+/// Says in the log what a change of `kind` did.
 fn told<T>(
     kind: TermKind,
     ended: laravel::Result<otwdesign_admin::Made<T>>,
     done: impl FnOnce(&T) -> Option<&Done>,
-) -> laravel::Result<Result<T, &'static str>> {
-    let ended = ended.and_then(|made| {
-        made.said(|made, kept| {
-            if let Some(done) = done(made) {
-                done.told(kind, kept);
-            }
-        })
-    });
-    match ended {
-        Ok(done) => Ok(Ok(done)),
-        Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
-    }
+) -> laravel::Result<T> {
+    ended?.said(|made, kept| {
+        if let Some(done) = done(made) {
+            done.told(kind, kept);
+        }
+    })
 }
 
 /// What the person is told a deletion did.
@@ -1215,9 +1208,8 @@ impl<U: AdminUser> Resource for Terms<U> {
             let (entered, asked) = (&entered, &asked);
             let added = actor::change(Some(entered), async |_| Box::pin(add::<U>(kind, entered, asked)).await).await;
 
-            Ok(told(kind, added, |done| Some(done))?
-                .map(|done| done.made.last().map(|made| made.id.to_string()).unwrap_or_default())
-                .map_err(Invalid::form))
+            let id = |done: Done| done.made.last().map(|made| made.id.to_string()).unwrap_or_default();
+            form::or_not_now(told(kind, added, |done| Some(done)).map(|done| Ok(id(done))))
         })
         .await
     }
@@ -1250,11 +1242,9 @@ impl<U: AdminUser> Resource for Terms<U> {
             })
             .await;
 
-            Ok(match told(kind, saved, Option::as_ref)? {
-                Ok(Some(_)) => Some(Ok(())),
-                Ok(None) => None,
-                Err(said) => Some(Err(Invalid::form(said))),
-            })
+            let saved = form::or_not_now(told(kind, saved, Option::as_ref).map(Ok))?;
+
+            Ok(saved.map(|done| done.map(drop)).transpose())
         })
         .await
     }
@@ -1275,15 +1265,15 @@ impl<U: AdminUser> Resource for Terms<U> {
             let (ids, entered) = (&ids, &entered);
             let deleted = actor::change(Some(entered), async |_| Box::pin(delete::<U>(kind, ids, entered)).await).await;
 
-            Ok(match told(kind, deleted, |done| Some(done))? {
-                Ok(done) => {
-                    if done.unfiled {
-                        unfiled::file_later().await;
-                    }
-                    notice(kind, &done)
-                }
-                Err(said) => Notice::error(said),
-            })
+            let done = match told(kind, deleted, |done| Some(done)) {
+                Ok(done) => done,
+                Err(error) => return actor::on_the_list(error, entered.actor_id(), ids),
+            };
+            if done.unfiled {
+                unfiled::file_later().await;
+            }
+
+            Ok(notice(kind, &done))
         })
         .await
     }

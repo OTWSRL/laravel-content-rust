@@ -234,7 +234,7 @@ def client():
 
 
 def call(session, method, path, form=None, accept=None):
-    """The status of the answer, and where it sends the browser."""
+    """The status of the answer, and where it sends the browser, or what a program is told that asks for JSON."""
     data = urllib.parse.urlencode(form, doseq=True).encode() if form is not None else None
     request = urllib.request.Request(BASE + path, data=data, method=method)
     if accept is not None:
@@ -245,6 +245,8 @@ def call(session, method, path, form=None, accept=None):
         answer = session.open(request)
         return answer.status, answer.headers.get("Location", "")
     except urllib.error.HTTPError as error:
+        if accept == "application/json":
+            return error.code, json.loads(error.read())
         return error.code, error.headers.get("Location", "")
 
 
@@ -1216,15 +1218,14 @@ def a_change_that_waits_too_long_is_given_up_at_the_server_too(number):
     holder = Holder().take(second)
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         began = time.monotonic()
-        action = pool.submit(call, eves, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(first), str(second)]})
+        action = pool.submit(call, eves, "POST", "/admin/posts/bulk", {"action": "trash", "ids[]": [str(first), str(second)]},
+                             "application/json")
         once_one_waits()
         answer = action.result()
         took = time.monotonic() - began
-    expect(scenario, "the action's answer", answer[0], 302)
+    expect(scenario, "the action's answer", answer,
+           (504, {"message": "This took too long and was given up. Nothing was changed: send it again.", "nothing_changed": True}))
     expect(scenario, f"whether its eight seconds were kept ({took:.1f}s)", 7 <= took <= 12, True)
-    notice = inertia(eves, "/admin/posts")["admin"]["notice"] or {}
-    expect(scenario, "what the person is told", notice.get("message"),
-           "This took too long and was given up. Nothing was changed: send it again.")
     began = time.monotonic()
     saved = call(cys, "PUT", f"/admin/posts/{first}/edit", fields(f"{RUN} long {number} a saved"))
     expect(scenario, "a save of the first post beside it", saved[0], 302)

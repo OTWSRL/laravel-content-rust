@@ -316,6 +316,7 @@ async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Applicati
     let binned = |id: i64| {
         app.post("/admin/posts/bulk")
             .with_cookies_from(&eves)
+            .header("x-inertia", "true")
             .form([("action", "trash".to_owned()), ("ids[]", id.to_string())])
     };
     // Sends `first` with nothing ending it, and counts how often it reads the accounts: the last
@@ -354,8 +355,7 @@ async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Applicati
         assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
         assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
         let (answered, _, _) = ended(1, binned(other.id), binned(entry.id)).await;
-        answered.assert_redirect_to("/admin/posts");
-        assert_eq!(notice(&app, &answered, "/admin/posts").await["message"], in_the_way);
+        assert_eq!(told_in_place(&answered), (504, in_the_way.to_owned()));
         assert_eq!(stored(entry.id).await?.unwrap().status, Status::Draft);
 
         return Ok(());
@@ -383,8 +383,7 @@ async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Applicati
         assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
         assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
         let (answered, _, _) = ended(1, binned(other.id), binned(entry.id)).await;
-        answered.assert_redirect_to("/admin/posts");
-        assert_eq!(notice(&app, &answered, "/admin/posts").await["message"], in_the_way);
+        assert_eq!(told_in_place(&answered), (409, in_the_way.to_owned()));
         assert_eq!(stored(entry.id).await?.unwrap().status, Status::Draft);
         WRITER.lock().unwrap().take();
 
@@ -470,14 +469,11 @@ async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Applicati
     let (answered, _, left) = ended(5, typed("Typed at once"), typed("Never kept")).await;
     assert_eq!((answered.status().as_u16(), left), (422, 0));
     assert_eq!(kept().await?.as_deref(), Some("Typed at once"));
-    // A bulk action says it where its notices are said, and has moved nothing.
+    // A bulk action says it on the list as it stands, and has moved nothing.
     let another = plant(Kind::Post, &eve, "Not moved", Status::Draft, at).await?;
     let (answered, more, left) = ended(5, binned(other.id), binned(another.id)).await;
-    answered.assert_redirect_to("/admin/posts");
+    assert_eq!(told_in_place(&answered), (409, in_the_way.to_owned()));
     assert_eq!((left, more), (0, 4));
-    let said = notice(&app, &answered, "/admin/posts").await;
-    assert_eq!(said["message"], in_the_way);
-    assert_eq!(said["kind"], "error");
     assert_eq!(stored(another.id).await?.unwrap().status, Status::Draft);
 
     Ok(())

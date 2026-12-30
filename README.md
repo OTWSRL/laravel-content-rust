@@ -265,7 +265,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first fifteen points are new to
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first sixteen points are new to
 a site on 0.1.1, which has done the rest.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
@@ -282,6 +282,9 @@ a site on 0.1.1, which has done the rest.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
 - **A change that the database ended to let another through is made again up to five times, no longer three,** within the eight seconds it has, and also where the database's error comes inside the error of a library that a box of another package wrote its row with: that was an error page.
+- **A bulk action that came to nothing leaves the list as it stands,** with what is ticked. A program that sends one is answered `409` where
+  another change was in the way, or `504` where time ran out, and no longer sent to the list with a `302` as after one that was made.
+  The error log has a line of one whose time ran out ("What is logged").
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
 - **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
@@ -1514,7 +1517,8 @@ found afterwards under its new parent, with the time of the deletion as its `upd
 made a draft: that is an entry that was added. When versions are deleted because `CONTENT_REVISIONS` was lowered, one
 line says how many. A change runs to its end and leaves its line whatever becomes of the
 request: a client that hangs up while its add, its save or its bulk action is on its way stops neither. A change
-that is refused leaves no line (`tests/record.rs`). An application that is told to stop (`SIGTERM`, a deployment's
+that is refused leaves no line (`tests/record.rs`). A bulk action whose time ran out, or of which the database didn't say
+whether it was kept, is an error in the log: with who asked for it, what was ticked and what ended it. An application that is told to stop (`SIGTERM`, a deployment's
 way) finishes the changes on their way first, whether their clients are still there or not: `tests/concurrency.py`
 ends its run by telling the application to stop under a save whose client has left. It waits as long as the
 framework's stop does (`SERVER_SHUTDOWN_TIMEOUT`, twenty seconds as it comes); a change that still waits for a row
@@ -1632,9 +1636,11 @@ added under a parent holds nothing.
   never need it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes
   publish under one slug in the same moment and one of them is taken back. The other is a deletion of pages
   while their child pages are being changed, as said above.
-  A change the database goes on ending has changed nothing, and is no error of the site's: the person is sent
-  back to the form, or to the list, and told "Other changes to the same entries were in the way, and this one
-  was not made. Nothing was changed: send it again." Until 0.1.1 that was an error page. These are the ways
+  A change the database goes on ending has changed nothing, and is no error of the site's: the form comes back with
+  what was typed, the list stays as it stands with what is ticked, and the person is told "Other changes to the same
+  entries were in the way, and this one was not made. Nothing was changed: send it again." Until 0.1.1 that was an error
+  page. To a program that asks for a bulk action as JSON the answer is a `409`, or a `504` where time ran out, with these
+  words as its `message` and `nothing_changed`. These are the ways
   each server ends a change that waits or collides, read from the server's own error, and what becomes of each:
 
   | Server | Its refusal | Run again? | Then told |

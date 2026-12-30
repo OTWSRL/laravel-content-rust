@@ -445,15 +445,26 @@ pub async fn save(
         .await
 }
 
-/// Runs a bulk action on the entries `ids`.
+/// Runs a bulk action on the entries `ids`, as the page asks for it.
 pub async fn bulk(app: &Application, session: &TestResponse, screen: &str, action: &str, ids: &[i64]) -> TestResponse {
     let mut sent = vec![("action".to_owned(), action.to_owned())];
     sent.extend(ids.iter().map(|id| ("ids[]".to_owned(), id.to_string())));
 
     app.post(format!("/admin/{screen}/bulk"))
         .with_cookies_from(session)
+        .header("x-inertia", "true")
         .form(sent)
         .await
+}
+
+/// What the page says of a change that came to nothing, where it stands, and the answer's status.
+pub fn told_in_place(answered: &TestResponse) -> (u16, String) {
+    let said: Value = answered.json();
+
+    (
+        answered.status().as_u16(),
+        said["message"].as_str().unwrap_or_default().to_owned(),
+    )
 }
 
 /// What the last action said, read from the page it sent the person to.

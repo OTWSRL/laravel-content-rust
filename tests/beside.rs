@@ -757,7 +757,7 @@ async fn a_change_the_application_never_ends_is_given_up(app: Application) -> la
     )
     .await
     .expect("an answer");
-    assert_eq!(notice(&app, &answered, "/admin/tags").await["message"], too_long);
+    assert_eq!(told_in_place(&answered), (504, too_long.to_owned()));
     assert_eq!(row_of(tag).await?, kept(TAG, "for-ever"), "the tag is there still");
 
     Ok(())

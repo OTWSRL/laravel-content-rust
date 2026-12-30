@@ -50,11 +50,16 @@ fn becomes(sent: &[u8], wants: &AtomicU8) -> Does {
 /// and the log names them and it.
 async fn a_lost_answer_is_told_as_one(app: &Application, does: &AtomicU8) -> laravel::Result<()> {
     let eves = enter(app, "Eve").await;
-    let told = "The database did not say whether this was made. Look how it stands now before you send it again.";
-    // Whether the last one was told as it should be, and the line that `says` it.
+    let nobody_knows =
+        "The database did not say whether this was made. Look how it stands now before you send it again.";
+    // Whether the last one was told as it should be, at the form of `path` or where the page stands, and the line that `says` it.
     let is_told = async |sent: laravel::testing::TestResponse, path: &str, says: &str| -> laravel::Result<()> {
-        let page = page(app, &sent, path).await;
-        assert!(page.to_string().contains(told), "{says}: {page}");
+        if path.is_empty() {
+            assert_eq!(told_in_place(&sent), (504, nobody_knows.to_owned()), "{says}");
+        } else {
+            let page = page(app, &sent, path).await;
+            assert!(page.to_string().contains(nobody_knows), "{says}: {page}");
+        }
         let lines: Vec<String> = logged().into_iter().filter(|line| line.contains(says)).collect();
         assert_eq!(lines.len(), 1, "{says}: {lines:?}");
         assert!(
@@ -109,13 +114,13 @@ async fn a_lost_answer_is_told_as_one(app: &Application, does: &AtomicU8) -> lar
 
     next_is_lost();
     let sent = bulk(app, &eves, "posts", "trash", &[post]).await;
-    is_told(sent, "/admin/posts", "an entry was moved to the Trash").await?;
+    is_told(sent, "", "an entry was moved to the Trash").await?;
     let trashed = Entry::find(post).await?.expect("the post");
     assert_eq!(trashed.status, Status::Trash);
 
     next_is_lost();
     let sent = bulk(app, &eves, "tags", "delete", &[rust]).await;
-    is_told(sent, "/admin/tags", "a category or a tag was deleted").await?;
+    is_told(sent, "", "a category or a tag was deleted").await?;
     assert!(terms_called("content_tag", "Ferris").await?.is_empty());
 
     // One that never got there: nothing is made, it is over after its limit, and holds nothing.

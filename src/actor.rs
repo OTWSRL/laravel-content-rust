@@ -1,11 +1,12 @@
 //! Who is asking, and what they hold.
 
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::{
-    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, Unmade, kept_as_stored, stored_as_written,
+    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, Notice, Unmade, kept_as_stored, stored_as_written,
     tried_within,
 };
 use tokio::sync::watch;
@@ -118,6 +119,11 @@ pub(crate) struct Entered {
 }
 
 impl Entered {
+    /// The key of whoever sent the request.
+    pub(crate) const fn actor_id(&self) -> i64 {
+        self.actor.id
+    }
+
     /// Whether the body this request sent may be stored now, by the account as `now` reads it
     /// and beside the body the entry holds (`held`; none at an add), with the entry's row held.
     ///
@@ -383,6 +389,19 @@ pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
     })
 }
 
+/// What a list answers with to a bulk action of `actor` on `ids` that ended with `error`. Where it may be sent again the
+/// page says so as it stands, with all that is ticked. One that ran out of time is reported, once: that line says whose it
+/// was, of what, and what ended it.
+pub(crate) fn on_the_list(error: laravel::Error, actor: i64, ids: &impl Debug) -> laravel::Result<Notice> {
+    match (Unmade::of(&error), not_now(&error)) {
+        (Some(why), Some(words)) => Err(why.said(words).context(format!(
+            "Content: a bulk action of {actor} on {ids:?} ended with: {error}"
+        ))),
+        (None, Some(words)) => Ok(Notice::error(words)),
+        _ => Err(error),
+    }
+}
+
 /// What a person is told whose new category or tag would have the number of one that is gone ([`LeftBehind`]).
 const LEFT_BEHIND: &str = "What is left of a category or a tag that is gone is in the way of a new one, and nothing was \
      changed. If a backup is being put back, wait until that is through. Otherwise whoever runs the site takes it away \
@@ -462,5 +481,40 @@ mod tests {
         for other in ["07", "+7", " 7", "7 ", "7.0", "", "abc"] {
             assert_eq!(spelled(other), None, "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_bulk_action_that_came_to_nothing_is_told_where_the_page_stands_and_in_the_log_by_whose_it_was() {
+        let of = |error: laravel::Error| on_the_list(error, 5, &[7, 9]);
+        let says = |error: &laravel::Error| error.chain().map(ToString::to_string).collect::<Vec<_>>();
+        let line = "Content: a bulk action of 5 on [7, 9] ended with: ";
+
+        let unknown = of(laravel::Error::new(504, otwdesign_admin::NotKnown)).unwrap_err();
+        assert_eq!(
+            (unknown.status().as_u16(), Unmade::of(&unknown)),
+            (504, Some(Unmade::NotKnown))
+        );
+        assert_eq!(
+            says(&unknown),
+            [format!("{line}{}", otwdesign_admin::NotKnown), NOT_SAID.to_owned()]
+        );
+        let late = of(laravel::abort(504)).unwrap_err();
+        assert_eq!(
+            (late.status().as_u16(), says(&late).pop().as_deref()),
+            (504, Some(TOO_LONG))
+        );
+        let in_the_way = of(otwdesign_admin::BeginAgain.into()).unwrap_err();
+        assert_eq!(
+            (in_the_way.status().as_u16(), says(&in_the_way).pop().as_deref()),
+            (409, Some(IN_THE_WAY))
+        );
+
+        // Not one to be sent again: the next page says what is to be done about it.
+        assert!(of(LeftBehind.into()).is_ok());
+        let other = of(laravel::Error::msg("the disk is full")).unwrap_err();
+        assert_eq!(
+            (other.status().as_u16(), says(&other)),
+            (500, vec!["the disk is full".to_owned()])
+        );
     }
 }

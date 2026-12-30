@@ -651,16 +651,12 @@ pub(crate) async fn run<U: AdminUser>(
 
         match done.and_then(|made| made.said(|done, kept| done.told(kind, act, kept))) {
             Ok(done) => Ok(Ok(done)),
-            // Undone whole, and to be sent again; or nobody knows, and is to be looked at first.
-            Err(error) => actor::not_now(&error).map_or(Err(error), |said| Ok(Err(said))),
+            Err(error) => actor::on_the_list(error, entered.actor_id(), &ids).map(Err),
         }
     })
     .await?;
 
-    Ok(match done {
-        Ok(done) => notice(act, noun, &done),
-        Err(said) => Notice::error(said),
-    })
+    Ok(done.map_or_else(|refused| refused, |done| notice(act, noun, &done)))
 }
 
 #[cfg(test)]
