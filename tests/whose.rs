@@ -220,6 +220,53 @@ async fn an_earlier_version_stays_whose_it_was(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// The words it was added with too, which nobody has saved again since. The next version they become has the name of whoever
+/// typed them, through however many hands the entry goes.
+#[laravel::test(app = create)]
+async fn the_words_it_was_added_with_stay_whose_they_were(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let (session, arts) = (enter(&app, "Ada").await, enter(&app, "Art").await);
+    let words = |title, body, status| [("title", title), ("body", body), ("status", status)];
+    let (one, other) = ("Minutes", "Agenda");
+    for title in [one, other] {
+        add(&app, &arts, "posts", &words(title, "<p>one</p>", "draft")).await;
+    }
+
+    confirm(&app, &session, &[&people.author], Some(&people.editor)).await;
+    confirm(&app, &session, &[&people.editor], Some(&people.contributor)).await;
+    // One is saved with other words at once, and one with the same before that.
+    let (one, other) = (titled(one).await?, titled(other).await?);
+    assert_eq!([one.author_id, other.author_id], [people.contributor.id; 2]);
+    save(
+        &app,
+        &session,
+        "posts",
+        other.id,
+        &words("Agenda", "<p>one</p>", "pending"),
+    )
+    .await;
+    save(
+        &app,
+        &session,
+        "posts",
+        one.id,
+        &words("Minutes", "<p>two</p>", "draft"),
+    )
+    .await;
+    save(
+        &app,
+        &session,
+        "posts",
+        other.id,
+        &words("Agenda", "<p>two</p>", "draft"),
+    )
+    .await;
+    let by: Vec<Option<i64>> = db::table("content_revisions").pluck(col("written_by")).await?;
+    assert_eq!(by, [Some(people.author.id); 2]);
+
+    Ok(())
+}
+
 /// More than one deletion gives with it goes in pieces before it, and all of it.
 #[laravel::test]
 async fn a_lot_is_given_whole() -> laravel::Result<()> {

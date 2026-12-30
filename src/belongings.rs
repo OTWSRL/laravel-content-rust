@@ -45,7 +45,8 @@ impl Belongings for Written {
     }
 
     /// The next of them by their keys, whatever they are: a draft, one in the Trash, a row this version doesn't know. When an
-    /// entry was changed stays as it was, and so do its earlier versions with the names of those who wrote them.
+    /// entry was changed stays as it was, and so do its earlier versions with the names of those who wrote them. Of words that
+    /// have no such note yet it is noted who added them: see [`Written::of`](crate::history::Written::of).
     async fn give(&self, from: &str, to: &Person, piece: &Piece) -> laravel::Result<Given> {
         let number = |id: &str| spelled(id).ok_or_else(|| laravel::Error::msg(format!("`{id}` is no user's key here")));
         let (from, to) = (number(from)?, number(to.id())?);
@@ -66,11 +67,16 @@ impl Belongings for Written {
         // By their keys, as every write of entries: see `bulk::by_key`.
         let given = if holds_what_it_passes() {
             db::query!(
-                "update content_entries force index (primary) set author_id = {to} \
+                "update content_entries force index (primary) set author_id = {to}, \
+                 written_by = case when written_by is null and written_mark is null then {from} else written_by end \
                  where id in ({...ids}) and author_id = {from}"
             )
         } else {
-            db::query!("update content_entries set author_id = {to} where id in ({...ids}) and author_id = {from}")
+            db::query!(
+                "update content_entries set author_id = {to}, \
+                 written_by = case when written_by is null and written_mark is null then {from} else written_by end \
+                 where id in ({...ids}) and author_id = {from}"
+            )
         }
         .update()
         .await?;

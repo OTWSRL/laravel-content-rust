@@ -1745,7 +1745,8 @@ can be missing from it, and stays as below.
 
 Otherwise, and wherever else a user is deleted, an entry keeps its author's key: it stays, with a dash for the author, and is
 still an editor's to open and to give to somebody. So do the versions they wrote, with a dash for the name, whoever has the
-entry. What they typed and didn't save goes with them, in the
+entry, and the words they added it with, which nobody has saved since
+(`the_words_it_was_added_with_stay_whose_they_were`). What they typed and didn't save goes with them, in the
 same transaction: the package listens for `Deleted` of the application's user model. On MySQL and MariaDB words that were
 kept after that transaction first read something go right after it. Nobody else's words wait for it, however long it takes
 (`a_user_deleted_in_a_long_transaction_stops_nobody`). A user who is deleted without that
