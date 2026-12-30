@@ -1203,7 +1203,7 @@ def a_change_the_database_ends_is_tried_again(number):
         expect(scenario, "the entry's public slug", one(f"select coalesce(public_slug, 'none') from {TABLE} where id = {entry}"),
                f"{slug}-2")
         return
-    wrong.append(f"{scenario}: the database never ended the save in three tries, so the round shows nothing")
+    wrong.append(f"{scenario}: the database never ended the save in three goes, so the round shows nothing")
 
 
 def a_change_that_waits_too_long_is_given_up_at_the_server_too(number):

@@ -659,6 +659,9 @@ fn no_such_parent() -> Invalid {
     Invalid::field(PARENT, "Choose one of the options for Parent.")
 }
 
+/// How often a save looks at the line above a parent, before it says that this goes on being moved.
+const LOOKS: u32 = 3;
+
 /// What a person is told when their page, or a page above the parent they asked for, went on
 /// being moved for as long as their save was tried.
 const MOVED_MEANWHILE: &str =
@@ -1959,10 +1962,10 @@ pub(crate) async fn update<U: AdminUser>(
             .and_then(|made| made.said(|saved, kept| saved.iter().for_each(|saved| saved.told(kind, kept))));
             // A save that found the page, or the line above its new parent, moved between what
             // it knew and what it held wrote nothing and has let go of everything. It is run
-            // again from its start, in a transaction of its own, by what the rows said; after
-            // as many tries as a change the database ended is given, the person is told.
+            // again from its start, in a transaction of its own, by what the rows said, and after
+            // a few of them the person is told.
             match saved {
-                Ok(Ok(Saved::Meanwhile(now))) if tries < actor::ATTEMPTS => named = now,
+                Ok(Ok(Saved::Meanwhile(now))) if tries < LOOKS => named = now,
                 Ok(Ok(Saved::Meanwhile(_))) => break Ok(Err(Invalid::field(PARENT, MOVED_MEANWHILE))),
                 saved => break saved,
             }

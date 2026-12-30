@@ -1,4 +1,4 @@
-//! A change the database ends is run again from the start, up to three times, and a change the
+//! A change the database ends is run again from the start, up to five times, and a change the
 //! database goes on ending has changed nothing, and its sender is told to send it again.
 
 mod common;
@@ -26,21 +26,34 @@ static CHANGE_READS_AT: AtomicUsize = AtomicUsize::new(0);
 /// The transaction that holds the right to write to the file the two extra connections share.
 static WRITER: Mutex<Option<db::Transaction<'static>>> = Mutex::new(None);
 
-/// The error SQLite gives a writer while another connection is writing: the kind of refusal a
-/// database makes when it ends a change, and one the framework tries a transaction again for.
+/// The error SQLite gives a writer that shares its cache with another connection while that one is writing: a refusal it
+/// makes at once, and one that a change is made again for.
 ///
-/// It is the database's own error and nothing made up here. The host has two more connections
+/// It is the database's own error and nothing made up here. The host has more connections
 /// to one file of its own. The first writes inside a transaction that is kept open, so it has
-/// the right to write; the second asks for it, and is refused.
+/// the right to write; the second asks for it, and is refused. One that shares nothing is refused as well, after it has
+/// waited for as long as it is told to.
 async fn ended_by_the_database() -> laravel::Error {
-    match (driver().as_str(), REFUSAL.load(Ordering::SeqCst)) {
+    let refusal = REFUSAL.load(Ordering::SeqCst);
+    match (driver().as_str(), refusal) {
         ("postgres", OUT_OF_TIME) => return a_statement_out_of_time().await,
         ("postgres", _) => return a_lock_given_up_on().await,
         ("mysql" | "mariadb", OUT_OF_TIME) => return a_statement_out_of_time_there().await,
         _ => {}
     }
+    let (asks, says) = if refusal == A_LOCK_WAIT {
+        ("waits", "5")
+    } else {
+        ("shares", "262")
+    };
+    let asks = db::connection(asks).expect("the host has the connection");
     let held = WRITER.lock().unwrap().is_some();
     if !held {
+        // Both that ask are there by the time somebody writes: to connect is refused as well.
+        for name in ["waits", "shares"] {
+            let other = db::connection(name).expect("the host has the connection");
+            other.query("select 1").select().await.expect("nobody writes yet");
+        }
         let mut writer = db::connection("writes")
             .expect("the host has the connection")
             .begin()
@@ -54,12 +67,36 @@ async fn ended_by_the_database() -> laravel::Error {
         *WRITER.lock().unwrap() = Some(writer);
     }
 
-    db::connection("waits")
-        .expect("the host has the connection")
+    let refused = asks
         .query("create table marks_of_another (mark integer)")
         .statement()
         .await
-        .expect_err("the second connection is refused the right to write")
+        .expect_err("the second connection is refused the right to write");
+    let said = refused
+        .downcast_ref::<db::DatabaseError>()
+        .and_then(db::DatabaseError::as_server_error);
+    assert_eq!(said.and_then(|said| said.code.as_deref()), Some(says), "{refused}");
+    if refusal == IN_ANOTHER {
+        return OfALibrary(refused.into()).into();
+    }
+
+    refused
+}
+
+/// An error of a library's that sent the statement for the application, with the database's inside.
+#[derive(Debug)]
+struct OfALibrary(Box<dyn std::error::Error + Send + Sync>);
+
+impl std::fmt::Display for OfALibrary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the library's own words")
+    }
+}
+
+impl std::error::Error for OfALibrary {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
 }
 
 /// A lock two sessions of PostgreSQL ask for by this number, and nothing else does.
@@ -136,11 +173,13 @@ async fn a_statement_out_of_time() -> laravel::Error {
     refused
 }
 
-/// Which of a server's refusals is handed over next: the lock it gave up waiting for, or the
-/// statement that ran out of the time allowed.
+/// Which of a database's refusals is handed over next: the lock it gave up waiting for, the statement that ran out of the
+/// time allowed, or on SQLite one that it makes at once, as it is and inside the error of a library.
 static REFUSAL: AtomicUsize = AtomicUsize::new(A_LOCK_WAIT);
 const A_LOCK_WAIT: usize = 0;
 const OUT_OF_TIME: usize = 1;
+const AT_ONCE: usize = 2;
+const IN_ANOTHER: usize = 3;
 
 /// The error MySQL or MariaDB gives a statement that ran longer than an operator allows:
 /// MySQL's `max_execution_time` (error 3024), MariaDB's `max_statement_time` (error 1969).
@@ -208,8 +247,13 @@ fn with_a_database_that_ends_changes() -> Application {
                 },
                 _ => format!("sqlite://{file}?mode=rwc&busy_timeout=1"),
             };
-            for name in ["writes", "waits"] {
-                database.add_connection(name, ConnectionConfig::new(address.clone()));
+            for name in ["writes", "waits", "shares"] {
+                let shares = if address.starts_with("sqlite") && name != "waits" {
+                    "&cache=shared"
+                } else {
+                    ""
+                };
+                database.add_connection(name, ConnectionConfig::new(format!("{address}{shares}")));
             }
             // On MySQL and MariaDB one more goes to the tests' server, by its
             // `information_schema`, which every server has and nothing is written to.
@@ -243,10 +287,10 @@ fn with_a_database_that_ends_changes() -> Application {
 
 /// The database ends a change to break a deadlock, having undone it whole. The change is then
 /// run again from the start, reading everything again, and the person is answered by the try
-/// that was kept. Three tries are made, and no more: after those the database's refusal is the
+/// that was kept. Five tries are made, and no more: after those the database's refusal is the
 /// answer, and nothing was changed.
 #[laravel::test(app = with_a_database_that_ends_changes)]
-async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Application) -> laravel::Result<()> {
+async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     db::listen(|query| {
@@ -347,8 +391,22 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         return Ok(());
     }
 
-    // Ended once, and ended twice: the change is run again each time, and the last try is kept.
-    for times in [1, 2] {
+    // A writer that SQLite had wait for as long as it may, and then refused, isn't made to wait once more.
+    let (answered, more, left) = ended(1, saved("Saved at once"), saved("Never kept")).await;
+    answered.assert_redirect_to(&edit);
+    assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
+    assert_eq!((left, more), (0, 0), "one try was made, and no second");
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
+    // What it refuses at once is another matter, also where a library sent the statement and has an error of its own.
+    REFUSAL.store(IN_ANOTHER, Ordering::SeqCst);
+    let (answered, more, left) = ended(1, saved("Saved at once"), saved("Kept behind a library")).await;
+    answered.assert_redirect_to(&edit);
+    assert_eq!((left, more), (0, 1));
+    assert_eq!(stored(entry.id).await?.unwrap().title, "Kept behind a library");
+    REFUSAL.store(AT_ONCE, Ordering::SeqCst);
+
+    // Ended once, and ended four times: the change is run again each time, and the last try is kept.
+    for times in [1, 4] {
         let title = format!("Kept after {times}");
         let (answered, more, left) = ended(times, saved("Saved at once"), saved(&title)).await;
         answered.assert_redirect_to(&edit);
@@ -356,16 +414,16 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         assert_eq!(more, times, "each try reads the account again");
         assert_eq!(stored(entry.id).await?.unwrap().title, title);
     }
-    // Ended three times: there is no fourth try, and nothing was changed. The database said
+    // Ended five times: there is no sixth try, and nothing was changed. The database said
     // "not now" each time, which is no error of the site's: the person is sent back to the form
     // and told so, in the words every door uses.
-    let (answered, more, left) = ended(3, saved("Saved at once"), saved("Never kept")).await;
+    let (answered, more, left) = ended(5, saved("Saved at once"), saved("Never kept")).await;
     answered.assert_redirect_to(&edit);
     assert_eq!(errors(&app, &answered, &edit).await["_form"], in_the_way);
-    assert_eq!((left, more), (0, 2), "three tries were made, and no fourth");
+    assert_eq!((left, more), (0, 4), "five tries were made, and no sixth");
     assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
-    // And four would have been ended: the change gave up with one end still to come.
-    let (answered, _, left) = ended(4, saved("Saved at once"), saved("Never kept")).await;
+    // And six would have been ended: the change gave up with one end still to come.
+    let (answered, _, left) = ended(6, saved("Saved at once"), saved("Never kept")).await;
     answered.assert_redirect_to(&edit);
     assert_eq!(left, 1);
     assert_eq!(stored(entry.id).await?.unwrap().title, "Saved at once");
@@ -385,7 +443,7 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
     answered.assert_redirect();
     assert_eq!((left, more), (0, 2));
     assert_eq!(stored(entry.id).await?.unwrap().status, Status::Trash);
-    let (answered, _, _) = ended(3, added("Added before"), added("Never added")).await;
+    let (answered, _, _) = ended(5, added("Added before"), added("Never added")).await;
     answered.assert_redirect_to("/admin/posts/new");
     assert_eq!(errors(&app, &answered, "/admin/posts/new").await["_form"], in_the_way);
     assert_eq!(Entry::query().filter(Entry::title.eq("Never added")).count().await?, 0);
@@ -409,14 +467,14 @@ async fn a_change_the_database_ends_is_run_again_up_to_three_times(app: Applicat
         assert!(more >= times, "each try reads the account again");
         assert_eq!(kept().await?.as_deref(), Some(&*title));
     }
-    let (answered, _, left) = ended(3, typed("Typed at once"), typed("Never kept")).await;
+    let (answered, _, left) = ended(5, typed("Typed at once"), typed("Never kept")).await;
     assert_eq!((answered.status().as_u16(), left), (422, 0));
     assert_eq!(kept().await?.as_deref(), Some("Typed at once"));
     // A bulk action says it where its notices are said, and has moved nothing.
     let another = plant(Kind::Post, &eve, "Not moved", Status::Draft, at).await?;
-    let (answered, more, left) = ended(3, binned(other.id), binned(another.id)).await;
+    let (answered, more, left) = ended(5, binned(other.id), binned(another.id)).await;
     answered.assert_redirect_to("/admin/posts");
-    assert_eq!((left, more), (0, 2));
+    assert_eq!((left, more), (0, 4));
     let said = notice(&app, &answered, "/admin/posts").await;
     assert_eq!(said["message"], in_the_way);
     assert_eq!(said["kind"], "error");

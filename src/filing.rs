@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 use laravel::db::{self, Builder, Condition, Driver, col};
 use laravel::event::{Dispatcher, Event};
 use laravel::model::{CreateBuilder, Created, Deleted, Updated};
-use otwdesign_admin::{Boxes, Invalid, Values, change_within};
+use otwdesign_admin::{BeginAgain, Boxes, Invalid, Unmade, Values, change_within};
 use serde_json::{Value, json};
 use spatie_tags::{Tag, TagModel, Taggable, Tags};
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
-use crate::actor::{self, Again};
+use crate::actor;
 use crate::bulk::holds_what_it_passes;
 use crate::entry::{Entry, Kind, Loose, TABLE, driver, of_kind};
 use crate::form::{entry_id, written};
@@ -208,7 +208,7 @@ impl<'a> Kept<'a> {
 fn taken_meanwhile<T>(written: laravel::Result<T>) -> laravel::Result<T> {
     written.map_err(|error| {
         if db::is_unique_violation(&error) {
-            Again.into()
+            BeginAgain.into()
         } else {
             error
         }
@@ -619,11 +619,11 @@ pub(crate) async fn free_slug(kind: TermKind, name: &str, own: Option<i64>) -> l
 
 /// [`free_slug`] for a tag that somebody types, of which there is one of a name. It was looked for before this, and
 /// another change may have made it since, under the slug this one would have been given: this change is run again then
-/// ([`Again`]), and finds it. The index refuses two that ask for one slug, and here the other's is seen as taken.
+/// ([`BeginAgain`]), and finds it. The index refuses two that ask for one slug, and here the other's is seen as taken.
 pub(crate) async fn free_slug_of_one(name: &str) -> laravel::Result<String> {
     let free = free(TermKind::Tag, name, None).await?;
     if !free.is_first && tag_named(name, None).await? {
-        return Err(Again.into());
+        return Err(BeginAgain.into());
     }
 
     Ok(free.slug)
@@ -1010,7 +1010,7 @@ pub(crate) async fn fit_now(id: i64, heard: Heard) -> laravel::Result<()> {
             Err(error)
                 if tried < FIT_TRIES
                     && began.elapsed() < FITS_FAST
-                    && (error.downcast_ref::<Again>().is_some() || actor::ended_by_the_database(&error)) =>
+                    && Unmade::of(&error).is_some_and(|word| word != Unmade::NotKnown) =>
             {
                 tried += 1;
             }
@@ -1128,7 +1128,7 @@ pub(crate) fn is_unreadable(error: &laravel::Error) -> bool {
 
 /// Makes a category or a tag, at `place` in Spatie's order ([`next_place`]): Spatie's row, with the
 /// name, and this package's, with the rest. Of two changes that make one with the same slug in the
-/// same moment the second is run again ([`Again`]), and Spatie's row goes with the transaction.
+/// same moment the second is run again ([`BeginAgain`]), and Spatie's row goes with the transaction.
 pub(crate) async fn make(kind: TermKind, name: &str, place: i32, kept: Kept<'_>) -> laravel::Result<Made> {
     let slug = kept.slug.to_owned();
     // As Spatie's own call makes one (`TagModel::create_tag`), which has no word for the place.
@@ -1207,7 +1207,7 @@ async fn made_or_marked() -> laravel::Result<(i64, Option<Made>)> {
     }
     // Another has made one since this change looked for it.
     if left.iter().any(|row| row.r#type.0.as_deref() == Some(category.name())) {
-        return Err(Again.into());
+        return Err(BeginAgain.into());
     }
     if !left.is_empty() {
         // By their keys: another that does the same in this moment may have made the new one by the time this is
@@ -1229,7 +1229,7 @@ async fn made_or_marked() -> laravel::Result<(i64, Option<Made>)> {
         // Whoever is deleting it holds it, and has read that it isn't the default one.
         let held = term::held(term::rows_by_key([there.id].into()).shared_lock()).await?;
         if held.get(&there.id) != Some(&category) {
-            return Err(Again.into());
+            return Err(BeginAgain.into());
         }
         let row = db::table(TERMS)
             .filter(col("tag_id").eq(there.id))
@@ -1618,7 +1618,7 @@ async fn stand(had: &Terms, wanted: &Terms, unfiled: bool) -> laravel::Result<Re
         return Ok(Err(no_such_category()));
     }
     if !given.all(|id| held.get(id) == Some(&TermKind::Tag)) {
-        return Err(Again.into());
+        return Err(BeginAgain.into());
     }
 
     Ok(Ok(()))

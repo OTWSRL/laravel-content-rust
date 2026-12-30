@@ -281,6 +281,7 @@ a site on 0.1.1, which has done the rest.
 - **The Dashboard has two boxes,** At a Glance and Activity ("On the Dashboard"). Nothing has to be set for them.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
+- **A change that the database ended to let another through is made again up to five times, no longer three,** within the eight seconds it has, and also where the database's error comes inside the error of a library that a box of another package wrote its row with: that was an error page.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
 - **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
@@ -1625,8 +1626,9 @@ added under a parent holds nothing.
   as a bulk action holds its rows and through the same function. The line is read before, with nothing held,
   and only a line whose parent is the person's to choose is held at all (see "Pages"). Two moves that cross
   wait for each other, and neither is ended.
-- **A change the database ends is run again**, up to three times, from the start, reading again everything that
-  decides it. That is a second line: bulk actions and moves over the same entries, in the order of their keys,
+- **A change the database ends is run again**, up to five times, from the start, reading again everything that
+  decides it, by the admin's `Access::tried_within`. All tries have the change's eight seconds together, so whoever saves waits
+  for no longer than that. That is a second line: bulk actions and moves over the same entries, in the order of their keys,
   never need it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes
   publish under one slug in the same moment and one of them is taken back. The other is a deletion of pages
   while their child pages are being changed, as said above.
@@ -1637,23 +1639,26 @@ added under a parent holds nothing.
 
   | Server | Its refusal | Run again? | Then told |
   | --- | --- | --- | --- |
-  | PostgreSQL | a deadlock (`40P01`), a serialization failure (`40001`) | three tries | "in the way" |
+  | PostgreSQL | a deadlock (`40P01`), a serialization failure (`40001`) | up to five tries | "in the way" |
   | PostgreSQL | a lock it gave up waiting for (`55P03`, only where `lock_timeout` is set) | no | "in the way" |
   | PostgreSQL | a statement out of time or cancelled (`57014`: `statement_timeout`, an operator's cancel) | no | "in the way" |
-  | MySQL, MariaDB | a deadlock (1213), a row changed under the read (1020) | three tries | "in the way" |
+  | MySQL, MariaDB | a deadlock (1213), a row changed under the read (1020) | up to five tries | "in the way" |
   | MySQL, MariaDB | a lock wait given up (1205, `innodb_lock_wait_timeout`, where it is shorter than eight seconds) | no | "in the way" |
   | MySQL | a statement out of time (3024, `max_execution_time`) | no | "in the way" |
   | MariaDB | a statement out of time (1969, `max_statement_time`) | no | "in the way" |
-  | SQLite | busy, locked | three tries | "in the way" |
+  | SQLite | another change was writing before this one had begun (5) | it goes on waiting | "in the way" |
+  | SQLite | another change overtook what this one had read (517), a connection that shares its cache writes (6) | up to five tries | "in the way" |
+  | SQLite | busy once the change had begun (5) | no | "in the way" |
 
-  The ones that are not run again have spent the wait an operator allowed, once. A connection the server
+  The ones that are not run again have spent the wait an operator allowed, once. The refusal is found inside another error
+  too, such as that of a package which has its rows written by a library. A connection the server
   closed (PostgreSQL's `idle_in_transaction_session_timeout`, a killed session, a server going down) is not
   in the table: it is an error, and the change was not made. One that breaks in the moment the change is to be kept is
   another matter. Where the admin can't find out from the database whether it was, the person is told "The database did
   not say whether this was made. Look how it stands now before you send it again.", and the change's line in the log
   says that it isn't known (`what_the_database_does_not_answer_is_told_and_gone_on_with`).
-  `a_change_the_database_ends_is_run_again_up_to_three_times`
-  provokes them: SQLite's own refusal handed to a save, an add and a bulk action once, twice, three and four
+  `a_change_the_database_ends_is_run_again_up_to_five_times`
+  provokes them: SQLite's own refusal handed to a save, an add and a bulk action once and up to six
   times; on PostgreSQL a statement that really runs past `statement_timeout` and a second session that really
   holds a lock past `lock_timeout`; on MySQL and MariaDB a statement that really runs past the session's
   time limit. Each is told the words above, at each of the three doors, and none is an error page. The

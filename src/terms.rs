@@ -18,13 +18,13 @@ use std::marker::PhantomData;
 use laravel::db::{self, Builder, Driver, Json, col};
 use laravel::prelude::Request;
 use otwdesign_admin::{
-    Action, AdminUser, Boxes, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource, Row, Values,
-    fingerprint, look_in_turn, seen, shown,
+    Action, AdminUser, BeginAgain, Boxes, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource,
+    Row, Values, fingerprint, look_in_turn, seen, shown,
 };
 use serde_json::Value;
 use spatie_tags::{Tag, Taggable};
 
-use crate::actor::{self, Again, Door, Entered};
+use crate::actor::{self, Door, Entered};
 use crate::bulk::heir;
 use crate::capability::MANAGE_CATEGORIES;
 use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
@@ -507,7 +507,7 @@ async fn tree_behind(kind: TermKind, made: &mut Vec<Made>) -> laravel::Result<Tr
 async fn put_under(default: i64, posts: &BTreeSet<i64>) -> laravel::Result<()> {
     let held = term::held(term::rows_by_key([default].into()).shared_lock()).await?;
     if held.get(&default) != Some(&TermKind::Category) {
-        return Err(Again.into());
+        return Err(BeginAgain.into());
     }
     for post in posts {
         Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
@@ -805,7 +805,7 @@ async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Ent
         match few_of_no_other(&done.deleted).await? {
             Some(posts) if posts.is_empty() => {}
             Some(posts) => {
-                let default = tree.default_one().ok_or(Again)?;
+                let default = tree.default_one().ok_or(BeginAgain)?;
                 put_under(default, &posts).await?;
                 done.posts = posts.len();
             }

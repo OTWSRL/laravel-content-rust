@@ -1,13 +1,12 @@
 //! Who is asking, and what they hold.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
 use otwdesign_admin::{
-    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, NotKnown, kept_as_stored, made_within,
-    stored_as_written,
+    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, Unmade, kept_as_stored, stored_as_written,
+    tried_within,
 };
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -280,23 +279,6 @@ pub(crate) async fn names<U: AdminUser>(ids: &[i64]) -> laravel::Result<BTreeMap
         .collect())
 }
 
-/// A change that has to begin again: between what it looked up and what it then held or wrote,
-/// another change took it. It has written nothing that is kept, since its transaction ends with
-/// this error, and the next try looks again.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Again;
-
-impl fmt::Display for Again {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("another change was in the way")
-    }
-}
-
-impl std::error::Error for Again {}
-
-/// How many times a change is tried before the database's refusal to go on is the answer.
-pub(crate) const ATTEMPTS: u32 = 3;
-
 /// Runs a change in a transaction of its own, and runs it again from the start when the
 /// database ends it to break a deadlock.
 ///
@@ -319,15 +301,16 @@ pub(crate) const ATTEMPTS: u32 = 3;
 /// The database then ends one of them, having undone it whole. Tried again, it reads everything
 /// that decides it again: the entry, who is asking, the slugs that are taken.
 ///
-/// A change that says so itself is run again too: see [`Again`].
+/// A change that says so itself is run again too: see [`BeginAgain`](otwdesign_admin::BeginAgain). How often, and for what else, is the admin's to say
+/// ([`tried_within`]).
 ///
-/// It has [`TAKES`] seconds, and what the application does in it, a listener at dispatch on an entry or a tag, has the
+/// It has [`TAKES`] seconds for all its tries together, and what the application does in it, a listener at dispatch on an entry or a tag, has the
 /// same ones: a change that never ended would hold its rows from everybody else, and on SQLite the only writer there
 /// is, for as long as the process lives. The database server knows the limit too and ends it by itself, and nothing of
 /// it is kept. One that is kept was made, whatever fails after it, such as a listener whose search index is away:
-/// whoever asked is told so, and what follows it here follows. Both are the admin's `made_within`.
+/// whoever asked is told so, and what follows it here follows. Both are the admin's `tried_within`.
 ///
-/// `asked_by` is whose request it is made for: each try has what that request has left, so that nothing is made
+/// `asked_by` is whose request it is made for: it has no longer than that request has left, so that nothing is made
 /// after its answer. `None` is work of the application's own, which nobody waits for.
 ///
 /// Where the database breaks off as it is asked to keep the change, nobody knows whether it did. Such a change is not
@@ -337,17 +320,11 @@ pub(crate) async fn change<T, F>(asked_by: Option<&Entered>, change: F) -> larav
 where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
-    let mut tries = 1;
-    loop {
-        let change = change.clone();
-        let settled = async |tx: &mut Transaction<'_>| filing::settled_after(change(tx)).await;
-        let made = match asked_by {
-            Some(entered) => entered.actor.access.made_within(TAKES, settled).await,
-            None => made_within(TAKES, settled).await,
-        };
-        if !begins_again(&made, &mut tries) {
-            return made;
-        }
+    let settled = async |tx: &mut Transaction<'_>| filing::settled_after(change(tx)).await;
+
+    match asked_by {
+        Some(entered) => entered.actor.access.tried_within(TAKES, settled).await,
+        None => tried_within(TAKES, settled).await,
     }
 }
 
@@ -365,49 +342,18 @@ where
     U: AdminUser,
     F: AsyncFnOnce(&mut Transaction<'_>, Actor) -> laravel::Result<T> + Clone,
 {
-    let mut tries = 1;
-    loop {
-        let change = change.clone();
-        let typed = async |tx: &mut Transaction<'_>, now: Access| {
-            let actor = let_in_now(entered, now, kind, Door::Save).await?;
+    let typed = async |tx: &mut Transaction<'_>, now: Access| {
+        let actor = let_in_now(entered, now, kind, Door::Save).await?;
 
-            filing::settled_after(change(tx, actor)).await
-        };
-        let access = &entered.actor.access;
-        let made = access.made_held_within::<U, _>(TAKES, typed).await;
-        if !begins_again(&made, &mut tries) {
-            return made;
-        }
-    }
-}
+        filing::settled_after(change(tx, actor)).await
+    };
 
-/// Whether a change that ended so is made again: another one was in its way, and it has a try left.
-fn begins_again<T>(made: &laravel::Result<Made<T>>, tries: &mut u32) -> bool {
-    let again = *tries < ATTEMPTS && matches!(made, Err(error) if was_in_the_way(error));
-    *tries += 1;
-
-    again
+    entered.actor.access.tried_held_within::<U, _>(TAKES, typed).await
 }
 
 /// How long a change may take, in seconds, the wait for what others hold included: shorter than a writer on SQLite
 /// waits for its turn. The largest there are take less than one.
 const TAKES: u16 = 8;
-
-/// Whether `error` says that another change took what this one needed, so that a new try may well be let through: a
-/// deadlock the database broke, a snapshot another change overtook, a writer SQLite found busy, or [`Again`]. A wait
-/// that a limit of the operator's ended has been waited once already, and isn't waited again.
-fn was_in_the_way(error: &laravel::Error) -> bool {
-    error.is::<Again>()
-        || server_error(error).is_some_and(|server| {
-            matches!(
-                server.kind,
-                db::ErrorKind::Deadlock
-                    | db::ErrorKind::SerializationFailure
-                    | db::ErrorKind::Busy
-                    | db::ErrorKind::Locked
-            ) || matches!(server.mysql_errno, Some(1020 | 1213))
-        })
-}
 
 pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
     error
@@ -417,20 +363,24 @@ pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
 
 /// What a person is told of a change that ended with `error` and may be sent again. `None` for any other
 /// error, which is one of the site's.
+///
+/// After the last try a refusal of the database's is still "not now", and the change was undone whole: the framework rolls
+/// the transaction back on any error. So is a limit an operator set on a wait or on a statement (`lock_timeout`,
+/// `statement_timeout`, `max_execution_time`, `max_statement_time`), and a statement an operator cancelled by hand. Each is
+/// provoked by a test (`tests/again.rs`, and the round `a_change_the_database_ends_is_tried_again` of
+/// `tests/concurrency.py` for a real deadlock).
 pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
-    if error.is::<NotKnown>() {
-        return Some(NOT_SAID);
-    }
-    // At its own limit, or at the end of what its request had.
-    if error.status().as_u16() == 504 {
-        return Some(TOO_LONG);
-    }
-
     if error.is::<LeftBehind>() {
         return Some(LEFT_BEHIND);
     }
 
-    ended_by_the_database(error).then_some(IN_THE_WAY)
+    Some(match Unmade::of(error)? {
+        Unmade::NotKnown => NOT_SAID,
+        // At its own limit, or at the end of what its request had. An operator's limit is another matter: that ended a
+        // statement which waited for others.
+        Unmade::OutOfTime if error.status().as_u16() == 504 => TOO_LONG,
+        _ => IN_THE_WAY,
+    })
 }
 
 /// What a person is told whose new category or tag would have the number of one that is gone ([`LeftBehind`]).
@@ -448,53 +398,6 @@ const NOT_SAID: &str =
 /// What a person is told when the database ended their change on every try.
 const IN_THE_WAY: &str =
     "Other changes to the same entries were in the way, and this one was not made. Nothing was changed: send it again.";
-
-/// Whether `error` is the database ending a change, or refusing to go on with it, for a reason
-/// that is not the change's own: "not now". Each server has its own ways of saying it, and each
-/// is named here by the server's own code, from its documentation, and provoked on its server
-/// by a test (`tests/again.rs`, and the round `a_change_the_database_ends_is_tried_again` of
-/// `tests/concurrency.py` for a real deadlock):
-///
-/// | | PostgreSQL (SQLSTATE) | MySQL (error) | MariaDB (error) | SQLite |
-/// | --- | --- | --- | --- | --- |
-/// | a deadlock it broke | `40P01` | 1213 | 1213 | |
-/// | a change that met another's, under a snapshot | `40001` | | 1020 | |
-/// | a writer it found busy | | | | busy, locked |
-/// | a lock it gave up waiting for | `55P03` (`lock_timeout`) | 1205 | 1205 | |
-/// | a statement that ran out of the time allowed | `57014` (`statement_timeout`) | 3024 (`max_execution_time`) | 1969 (`max_statement_time`) | |
-///
-/// The first three rows are the refusals a change is run again for ([`was_in_the_way`]): the database
-/// undid the change, and a new try may be made at once. The last two rows are limits an operator set (`lock_timeout`,
-/// `statement_timeout`, `max_execution_time`, `max_statement_time`): where one of them ends a
-/// statement the change is not tried again by this package, since the wait the operator
-/// allowed has been spent once already. (`57014` is also what PostgreSQL says of a statement
-/// an operator cancelled by hand; that is the same "not now", and is told the same.)
-///
-/// After the last try such a refusal is still the database saying "not now", and the change
-/// was undone whole: the framework rolls the transaction back on any error. It is told to the
-/// person as that, and not as an error of the site's. Anything else stays an error.
-///
-/// A change that found another in its way on every try ([`Again`]) is told the same.
-pub(crate) fn ended_by_the_database(error: &laravel::Error) -> bool {
-    if error.downcast_ref::<Again>().is_some() {
-        return true;
-    }
-    let Some(server) = server_error(error) else {
-        return false;
-    };
-
-    matches!(
-        server.kind,
-        db::ErrorKind::Deadlock | db::ErrorKind::SerializationFailure | db::ErrorKind::Busy | db::ErrorKind::Locked
-    ) || matches!(server.mysql_errno, Some(1020 | 1205 | 1213 | 1969 | 3024))
-        || matches!(server.code.as_deref(), Some(LOCK_NOT_AVAILABLE | QUERY_CANCELED))
-}
-
-/// PostgreSQL's SQLSTATE for a lock that was not to be had in the time allowed.
-const LOCK_NOT_AVAILABLE: &str = "55P03";
-
-/// PostgreSQL's SQLSTATE for a statement it stopped: its time ran out, or an operator said so.
-const QUERY_CANCELED: &str = "57014";
 
 /// Runs a change to its end, whatever becomes of the request that asked for it.
 ///

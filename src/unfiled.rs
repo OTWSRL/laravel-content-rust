@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 use laravel::console::{Command, Console, clap};
 use laravel::db::{self, Condition, Driver, col};
 use laravel::time::ToSpan;
-use otwdesign_admin::{NotKnown, change_within};
+use otwdesign_admin::{BeginAgain, NotKnown, change_within};
 use spatie_tags::{Tag, Taggable};
 
-use crate::actor::{self, Again};
+use crate::actor;
 use crate::bulk::rows_held_by_key;
 use crate::entry::{Kind, TABLE, driver, of_kind};
 use crate::filing::{self, LeftBehind, Made};
@@ -608,7 +608,7 @@ async fn file(posts: &[i64]) -> laravel::Result<(usize, Option<Made>)> {
     };
     let held = term::held(term::rows_by_key([default].into()).shared_lock()).await?;
     if held.get(&default) != Some(&TermKind::Category) {
-        return Err(Again.into());
+        return Err(BeginAgain.into());
     }
     for post in &posts {
         Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;

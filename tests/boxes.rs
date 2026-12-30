@@ -499,7 +499,7 @@ async fn a_box_on_an_entry_that_is_not_theirs_is_not_theirs_either() -> laravel:
     .await
 }
 
-/// A change that the database ends is made again from its start, up to three times: the box is asked again with it, and
+/// A change that the database ends is made again from its start, up to five times: the box is asked again with it, and
 /// kept once.
 #[laravel::test]
 async fn a_change_the_database_ends_in_the_box_is_made_again() -> laravel::Result<()> {
@@ -512,12 +512,12 @@ async fn a_change_the_database_ends_in_the_box_is_made_again() -> laravel::Resul
         account_as("Ada", "administrator").await?;
         let ada = enter(app, "Ada").await;
         for screen in SCREENS {
-            for (ends, name) in [(2, "Twice"), (3, "Never")] {
+            for (ends, name, tries) in [(2, "Twice", 3), (5, "Never", 5)] {
                 its.state().ends = ends;
                 let before = newest(screen).await?;
                 let new = beside(named(screen, name), words("yes"));
                 send(app, &ada, &format!("/admin/{screen}"), new, None).await;
-                assert_eq!(its.asked().len(), 3, "{screen}: {name}");
+                assert_eq!(its.asked().len(), tries, "{screen}: {name}");
                 its.state().ends = 0;
                 let id = newest(screen).await?;
                 assert_eq!(id > before, ends == 2, "{screen}: {name}");
