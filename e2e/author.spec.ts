@@ -7,7 +7,7 @@ const row = (page: Page, title: string) => page.locator('.wp-list-table tbody tr
 
 async function writes(page: Page, title: string) {
     await page.goto('/admin/posts/new');
-    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.locator('#field-title').fill(title);
     await page.getByRole('button', { name: 'Save Draft' }).click();
     await expect(page.getByRole('status')).toBeVisible();
 }
