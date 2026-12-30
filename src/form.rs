@@ -1085,6 +1085,15 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     Ok(Some(values))
 }
 
+/// Whether the person may move the entry `id`, which they have opened, to the Trash: from what the form has read of it.
+pub(crate) async fn may_trash(kind: Kind, request: &Request, id: &str) -> laravel::Result<bool> {
+    let deleting = Actor::of(request)?.deleting(kind).await?;
+
+    Ok(opened(kind, request, id)
+        .await?
+        .is_some_and(|entry| deleting.may_delete(&entry.standing())))
+}
+
 /// The entry `id` as the site's page draws it for somebody who has opened it, with the words of `values` in it. It is
 /// read through the model: a statement of its own, since what a form reads may be nothing the model can hold.
 pub(crate) async fn previewed(

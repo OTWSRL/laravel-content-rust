@@ -285,6 +285,8 @@ a site on 0.1.1, which has done the rest.
 - **A bulk action that came to nothing leaves the list as it stands,** with what is ticked. A program that sends one is answered `409` where
   another change was in the way, or `504` where time ran out, and no longer sent to the list with a `302` as after one that was made.
   The error log has a line of one whose time ran out ("What is logged").
+- **"Move to Trash" is on an entry's form and under its row,** for whoever may delete the entry. Before, it was among the
+  list's bulk actions alone.
 - **The list has a box only beside what this person may delete.** Before, "Select all" chose other people's entries as well,
   and the whole action was refused.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
@@ -506,7 +508,8 @@ The date:
 
 The Trash:
 
-- "Move to Trash" remembers what the entry was, which decides who may restore it or delete it for good. "Restore"
+- "Move to Trash" is among the list's bulk actions, under each row, and on the form beside "Update": for whoever may
+  delete the entry. It leads to the list, which says what was moved. It remembers what the entry was, which decides who may restore it or delete it for good. "Restore"
   gives a draft, whatever the entry was, as WordPress does since 5.6: it is published again by someone who may
   publish, from its form.
 - An entry in the Trash has no edit screen and is not public. Restore it first.

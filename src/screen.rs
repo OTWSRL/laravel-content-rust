@@ -368,6 +368,7 @@ async fn listed<U: AdminUser>(
                 editing.may_edit(&standing) && !standing.in_trash(),
             ) {
                 (true, true) => row,
+                (true, false) if standing.in_trash() => row.without_edit().without(bulk::TRASH),
                 (true, false) => row.without_edit(),
                 (false, true) => bulk::ACTIONS.into_iter().fold(row, Row::without),
                 (false, false) => row.locked(),
@@ -425,12 +426,13 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     /// The admin offers every action in every view. Restoring and deleting for good act only
-    /// on entries that are in the Trash, whichever view they were ticked in.
+    /// on entries that are in the Trash, whichever view they were ticked in. Moving there is
+    /// offered for one entry too, as in WordPress: under its row and on its form.
     fn bulk_actions(&self) -> Vec<BulkAction> {
         let (_, plural) = self.noun();
 
         vec![
-            BulkAction::new(bulk::TRASH, "Move to Trash"),
+            BulkAction::new(bulk::TRASH, "Move to Trash").on_row(),
             BulkAction::new(bulk::RESTORE, "Restore"),
             BulkAction::new(bulk::DELETE, "Delete Permanently").confirm(format!(
                 "Delete the selected {plural} permanently? Only {plural} in the Trash are deleted, and this can't be undone."
@@ -495,6 +497,17 @@ impl<U: AdminUser> Resource for Entries<U> {
 
     async fn find(&self, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
         form::find::<U>(self.kind, request, id).await
+    }
+
+    /// "Move to Trash" is for whoever may delete the entry, and not for everybody who may write in it.
+    async fn withholds(&self, request: &Request, id: &str) -> laravel::Result<Vec<String>> {
+        let movable = form::may_trash(self.kind, request, id).await?;
+
+        Ok(if movable {
+            Vec::new()
+        } else {
+            vec![bulk::TRASH.to_owned()]
+        })
     }
 
     /// The admin's question about the one lookup here, a page's parent: is the value a choice

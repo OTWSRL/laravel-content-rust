@@ -426,6 +426,83 @@ async fn a_list_has_a_box_beside_what_the_role_may_delete_and_no_other(app: Appl
     Ok(())
 }
 
+/// "Move to Trash" stands on an entry's form and under its row for whoever may move it, and for nobody else.
+#[laravel::test(app = create)]
+async fn the_trash_is_offered_for_one_entry_to_whoever_may_move_it_there(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    // Somebody who writes in everything and deletes their own alone.
+    let writes = ["edit_others_posts", "edit_published_posts"];
+    let deletes = ["delete_posts", "delete_published_posts"];
+    role_with(
+        "corrector",
+        &[&["access_admin", "edit_posts"], &writes[..], &deletes[..]].concat(),
+    )
+    .await?;
+    let cor = account_as("Cor", "corrector").await?;
+    let at = laravel::now().timestamp() - laravel::time::SignedDuration::from_hours(1);
+    let cors = plant(Kind::Post, &cor, "corrector's publish", Status::Publish, at).await?;
+    let mut planted = vec![("corrector", Status::Publish, cors)];
+    for (owner, status) in ENTRIES {
+        let title = format!("{owner}'s {}", status.name());
+        planted.push((owner, status, entry_of(&people, owner, status, &title).await?));
+    }
+    let mut sessions = sessions(&app, &people).await;
+    sessions.push(("corrector", enter(&app, "Cor").await));
+
+    let trash = serde_json::json!("trash");
+    let on_rows = |action: &&serde_json::Value| action["row"] == true;
+    for (role, session) in &sessions {
+        let list = page(&app, session, "/admin/posts").await;
+        let offered = list["resource"]["bulk_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(on_rows);
+        assert_eq!(offered.map(|action| &action["key"]), Some(&trash), "{role}");
+        for (owner, status, entry) in &planted {
+            let case = format!("{role}, {owner}'s {}", status.name());
+            let moves = if *role == "corrector" {
+                owner == role
+            } else {
+                expected(role, owner, *status) == Does
+            };
+
+            let row = list["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"].as_str() == Some(&entry.id.to_string()));
+            let under = row.is_some_and(|row| {
+                let without = row["without"].as_array().is_some_and(|keys| keys.contains(&trash));
+                row["locked"] != true && !without
+            });
+            assert_eq!(under, moves, "{case}: under its row");
+
+            let form = visit(&app, session, &format!("/admin/posts/{}/edit", entry.id)).await;
+            if form.status().as_u16() != 200 {
+                assert!(!moves, "{case}: its form is shut");
+                continue;
+            }
+            let form = page(&app, session, &format!("/admin/posts/{}/edit", entry.id)).await;
+            let on_it: Vec<&serde_json::Value> = form["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|action| &action["key"])
+                .collect();
+            assert_eq!(on_it, if moves { vec![&trash] } else { vec![] }, "{case}: on its form");
+        }
+    }
+
+    // In the Trash there is nothing left to move.
+    into_trash(entry_of(&people, "editor", Status::Draft, "In the Trash").await?).await?;
+    let binned = page(&app, &sessions[0].1, "/admin/posts?view=trash").await;
+    assert_eq!(binned["rows"][0]["without"], serde_json::json!(["trash"]));
+    assert!(unticked(&binned).is_empty());
+
+    Ok(())
+}
+
 /// One ticked entry that isn't the person's to delete refuses the whole request: their own
 /// entries beside it are left as they are. And an entry they aren't shown is passed over, while
 /// their own beside it are acted on.
