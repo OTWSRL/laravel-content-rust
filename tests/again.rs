@@ -313,10 +313,12 @@ async fn a_change_the_database_ends_is_run_again_up_to_five_times(app: Applicati
             .with_cookies_from(&eves)
             .form(form(&[("title", title), ("status", "draft")]))
     };
+    let version = admin_version(&app).await;
     let binned = |id: i64| {
         app.post("/admin/posts/bulk")
             .with_cookies_from(&eves)
             .header("x-inertia", "true")
+            .header("x-inertia-version", &version)
             .form([("action", "trash".to_owned()), ("ids[]", id.to_string())])
     };
     // Sends `first` with nothing ending it, and counts how often it reads the accounts: the last

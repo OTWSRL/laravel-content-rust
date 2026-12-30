@@ -453,6 +453,7 @@ pub async fn bulk(app: &Application, session: &TestResponse, screen: &str, actio
     app.post(format!("/admin/{screen}/bulk"))
         .with_cookies_from(session)
         .header("x-inertia", "true")
+        .header("x-inertia-version", admin_version(app).await)
         .form(sent)
         .await
 }

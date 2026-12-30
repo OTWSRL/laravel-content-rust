@@ -85,15 +85,15 @@ async fn saved(app: &Application, session: &TestResponse, edit: &str, sent: Vec<
         return Value::Null;
     }
 
-    if *errors == json!({}) {
-        said["message"].clone()
-    } else {
-        errors.clone()
-    }
+    errors.clone()
 }
 
 const NO_PICTURE: &str = "Choose a picture for Featured image from the library.";
-const STALE: &str = "was changed after this form was opened, so nothing was saved";
+
+/// Whether a save was refused because the entry isn't the one the form showed any more.
+fn is_stale(said: &Value) -> bool {
+    said.get("_stale").is_some()
+}
 
 #[laravel::test]
 async fn an_entrys_featured_image_is_chosen_replaced_and_removed() -> laravel::Result<()> {
@@ -431,10 +431,7 @@ async fn an_image_chosen_since_a_form_was_opened_stands() -> laravel::Result<()>
             let held = featured(post.id).await?;
             for picture in ["", HILLS, SEA] {
                 let said = saved(&app, &arts, &edit, marked(picture, &open)).await;
-                assert!(
-                    said.as_str().unwrap_or_default().contains(STALE),
-                    "{chosen:?}, {picture:?}: {said}"
-                );
+                assert!(is_stale(&said), "{chosen:?}, {picture:?}: {said}");
                 assert_eq!(featured(post.id).await?, held);
                 assert_eq!(stored(post.id).await?.unwrap().title, "A post");
             }
@@ -536,7 +533,7 @@ async fn an_image_that_nobody_judged_is_not_put_back_over_a_newer_one(app: Appli
             CHOOSES.lock().unwrap().is_none(),
             "the image was chosen while the save was under way"
         );
-        assert!(said.as_str().unwrap_or_default().contains(STALE), "{said}");
+        assert!(is_stale(&said), "{said}");
         assert_eq!(featured(post.id).await?, chosen);
         assert_eq!(stored(post.id).await?.unwrap().title, "A post");
     }

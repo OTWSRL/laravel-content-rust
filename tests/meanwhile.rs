@@ -151,7 +151,7 @@ async fn a_body_kept_as_stored_is_not_put_back_once_the_entry_was_cleaned(app: &
         said["message"]
             .as_str()
             .unwrap()
-            .contains("was changed after this form was opened, so nothing was saved"),
+            .contains("after you opened it, so yours isn't saved yet"),
         "{said}"
     );
     let kept = stored(post.id).await?.unwrap();
@@ -254,7 +254,7 @@ async fn a_page_moved_meanwhile_is_not_moved_back_by_a_form_drawn_before(app: &A
         said["message"]
             .as_str()
             .unwrap()
-            .contains("was changed after this form was opened, so nothing was saved"),
+            .contains("after you opened it, so yours isn't saved yet"),
         "{said}"
     );
     let kept = stored(page_of.id).await?.unwrap();

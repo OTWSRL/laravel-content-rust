@@ -191,6 +191,7 @@ async fn send(
         .json(json!({ "values": values, "seen": seen }))
         .header("accept", "text/html")
         .header("x-inertia", "true")
+        .header("x-inertia-version", admin_version(app).await)
         .with_cookies_from(session)
         .await
 }
@@ -586,7 +587,7 @@ async fn of_two_who_save_one_box_at_once_the_second_is_told() -> laravel::Result
             println!("{screen}: {took:?}; {first} {second}");
             assert!(first.contains("updated."), "{screen}: {first}");
             assert!(
-                second.contains("was changed after this form was opened, so nothing was saved"),
+                second.contains("after you opened it, so yours isn't saved yet"),
                 "{screen}: {second}"
             );
             assert_eq!(kept(screen, id).await?.as_deref(), Some("Ada's"), "{screen}");

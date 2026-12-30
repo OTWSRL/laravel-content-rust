@@ -19,6 +19,43 @@ fn with_seen(pairs: &[(&str, &str)], seen: &str) -> Vec<(String, String)> {
     sent
 }
 
+/// What was typed is on the open page alone, so it stays there, and the Trash holds the post as it was.
+#[laravel::test(app = create)]
+async fn a_post_that_went_to_the_trash_meanwhile_leaves_the_open_form_as_it_stands(
+    app: Application,
+) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    account_as("Ada", "administrator").await?;
+    let (eves, adas) = (enter(&app, "Eve").await, enter(&app, "Ada").await);
+    let entry = plant(
+        Kind::Post,
+        &eve,
+        "Minutes",
+        Status::Draft,
+        moment("2026-12-01T00:00:00Z"),
+    )
+    .await?;
+    let edit = format!("/admin/posts/{}/edit", entry.id);
+    let seen = page(&app, &eves, &edit).await["seen"].as_str().unwrap().to_owned();
+    bulk(&app, &adas, "posts", "trash", &[entry.id]).await;
+    assert_eq!(stored(entry.id).await?.unwrap().status, Status::Trash);
+
+    let late = app
+        .put(&edit)
+        .with_cookies_from(&eves)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", admin_version(&app).await)
+        .form(with_seen(&[("title", "Minutes, by Eve"), ("status", "draft")], &seen))
+        .await;
+    let words = "This post isn't there any more, so nothing was saved. What you typed is still here: copy it before you \
+                 leave this page.";
+    assert_eq!(told_in_place(&late), (404, words.to_owned()));
+    let now = stored(entry.id).await?.unwrap();
+    assert_eq!((now.title.as_str(), now.status), ("Minutes", Status::Trash));
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn a_form_opened_before_someone_elses_change_saves_nothing(app: Application) -> laravel::Result<()> {
     let eve = account_as("Eve", "editor").await?;
@@ -67,7 +104,7 @@ async fn a_form_opened_before_someone_elses_change_saves_nothing(app: Applicatio
         said["message"]
             .as_str()
             .unwrap()
-            .contains("was changed after this form was opened, so nothing was saved"),
+            .contains("after you opened it, so yours isn't saved yet"),
         "{said}"
     );
     let now = stored(entry.id).await?.unwrap();
@@ -501,7 +538,7 @@ async fn the_save_itself_holds_a_form_to_what_it_showed(app: Application) -> lar
         said["message"]
             .as_str()
             .unwrap()
-            .contains("was changed after this form was opened, so nothing was saved"),
+            .contains("after you opened it, so yours isn't saved yet"),
         "{said}"
     );
     assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, first");
