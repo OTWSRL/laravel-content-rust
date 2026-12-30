@@ -1739,9 +1739,10 @@ build picks a driver. An application always does. Here the tests and `site/` pic
 `--all-targets` or `--workspace`.
 
 The admin is a path dependency: clone its repository beside this folder, as `laravel-admin-rust`.
-The workflow in `.github/workflows/ci.yml` checks the admin out at the commit this package was last tested
-against, which it names. That pin is moved by hand when the admin moves, and the job can't run until the secret it
-reads the admin with exists. The workflow has never run.
+On GitHub `.github/workflows/ci.yml` runs on every push and every pull request, each part of `./test-all.sh` in a job of
+its own. It takes the admin's branch of the same name where there is one, and its `main` where there is none. So a change
+that needs both goes to a branch of one name in both, the admin's first. Every job of a run builds against one commit of
+the admin, which the first job prints. The jobs are given no secret, and in a private copy of the repository none runs.
 
 `./test-all.sh` runs everything CI runs: a check of its own start script and of the look it takes at its site's
 port, `cargo fmt`, `cargo clippy`, the Rust
