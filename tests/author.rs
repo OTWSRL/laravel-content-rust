@@ -450,7 +450,7 @@ async fn a_save_goes_by_who_may_once_it_has_what_it_waited_for() -> laravel::Res
 
             // Her post waits for its row. The one she chose may not write any more once it is hers to change.
             let mut other = db::begin().await?;
-            other.scope(async |_| holds("content_entries", post.id).await).await?;
+            other.scope(async |_| holds_the_entry(post.id).await).await?;
             let (saved, let_go) = tokio::join!(save(app, &eves, "posts", post.id, &sent), async {
                 until_somebody_waits().await?;
                 other
@@ -467,7 +467,7 @@ async fn a_save_goes_by_who_may_once_it_has_what_it_waited_for() -> laravel::Res
             // It is she who may not edit other people's any more. A post of her own she still may, and not give away.
             let own = plant(Kind::Post, &people.editor, "Her own", Status::Draft, moment(THEN)).await?;
             let mut other = db::begin().await?;
-            other.scope(async |_| holds("content_entries", own.id).await).await?;
+            other.scope(async |_| holds_the_entry(own.id).await).await?;
             let (saved, let_go) = tokio::join!(save(app, &eves, "posts", own.id, &sent), async {
                 until_somebody_waits().await?;
                 other
@@ -501,17 +501,19 @@ async fn a_save_goes_by_who_may_once_it_has_what_it_waited_for() -> laravel::Res
     .await
 }
 
-/// Holds the row `id` of `table`, by a change of it that changes nothing.
-async fn holds(table: &'static str, id: i64) -> laravel::Result<u64> {
-    let row = db::table(table).filter(col("id").eq(id));
+/// Holds the entry `id`, by a change of its row that changes nothing.
+async fn holds_the_entry(id: i64) -> laravel::Result<u64> {
+    let row = db::table("content_entries").filter(col("id").eq(id));
 
     row.update(db::values! { id: id }).await
 }
 
-/// The account of the one who is to get it stays held for longer than a save waits: it says so, and nothing is changed.
+/// Something deletes the account of the one who is to get it, and isn't through for longer than a save waits: it says so, and
+/// nothing is changed. The account is there still, and then it gets the post.
 #[laravel::test]
 async fn an_account_that_stays_held_is_said() -> laravel::Result<()> {
     if driver() == "sqlite" {
+        eprintln!("One writer at a time on SQLite: this test runs on PostgreSQL, MySQL and MariaDB.");
         return Ok(());
     }
     with_any_site(
@@ -524,12 +526,12 @@ async fn an_account_that_stays_held_is_said() -> laravel::Result<()> {
             let chosen = people.contributor.id.to_string();
             let sent = [("title", "Given"), ("status", "draft"), ("author_id", &*chosen)];
 
+            // Deleted, and not only changed: on PostgreSQL a post may get an author whose name is being changed.
             let mut other = db::begin().await?;
-            other
-                .scope(async |_| holds("accounts", people.contributor.id).await)
-                .await?;
+            let gone = db::table("accounts").filter(col("id").eq(people.contributor.id));
+            other.scope(async |_| gone.delete().await).await?;
             let refused = save(app, &eves, "posts", post.id, &sent).await;
-            other.commit().await?;
+            other.rollback().await?;
             let edit = format!("/admin/posts/{}/edit", post.id);
             let said = errors(app, &refused, &edit).await["_form"].clone();
             assert!(
