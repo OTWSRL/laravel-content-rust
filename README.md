@@ -952,6 +952,8 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
 
 - **A save that changes none of the three leaves nothing.** The status, the address, the date, the author, the parent,
   the categories, the tags and the featured image are part of no version, and restoring one touches none of them.
+- **A version has the name of whoever wrote its words,** who isn't always the entry's author: an editor adds an entry for somebody
+  else, or gives one away (`the_words_of_a_new_entry_are_of_whoever_typed_them`).
 - **A version is made by a save of the form,** and by a restored version, which is one. An entry that the application's own
   code writes keeps no version of what it said.
 - **A version is what was replaced.** The words an entry has now are kept once, in the entry. WordPress stores each new

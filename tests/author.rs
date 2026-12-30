@@ -285,6 +285,39 @@ async fn a_form_with_the_name_and_one_with_the_box_are_held_to_the_same(app: App
     Ok(())
 }
 
+/// Whoever adds an entry for somebody else has written its words, and the version they become says so.
+#[laravel::test(app = create)]
+async fn the_words_of_a_new_entry_are_of_whoever_typed_them(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let (eves, adas) = (enter(&app, "Eve").await, enter(&app, "Ada").await);
+    let art = people.author.id.to_string();
+    let words = |title, body| {
+        [
+            ("title", title),
+            ("body", body),
+            ("status", "draft"),
+            ("author_id", &*art),
+        ]
+    };
+    let (one, other) = ("Minutes", "Agenda");
+    for title in [one, other] {
+        add(&app, &eves, "posts", &words(title, "<p>one</p>")).await;
+    }
+    let (one, other) = (titled(one).await?, titled(other).await?);
+    assert_eq!([one.author_id, other.author_id], [people.author.id; 2]);
+    // Nothing of it has changed since it was added.
+    assert_eq!(one.created_at, one.updated_at);
+
+    // One is saved with other words at once, and one with the same before that.
+    save(&app, &adas, "posts", other.id, &words("Agenda", "<p>one</p>")).await;
+    save(&app, &adas, "posts", one.id, &words("Minutes", "<p>two</p>")).await;
+    save(&app, &adas, "posts", other.id, &words("Agenda", "<p>two</p>")).await;
+    let by: Vec<Option<i64>> = db::table("content_revisions").pluck(col("written_by")).await?;
+    assert_eq!(by, [Some(people.editor.id); 2]);
+
+    Ok(())
+}
+
 /// The search looks at addresses too, and hands on for a name alone. So many of an organisation's have a word in their address
 /// that whoever has it in their name comes behind hundreds of them.
 #[laravel::test(app = create)]

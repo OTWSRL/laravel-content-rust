@@ -1550,6 +1550,13 @@ async fn add<U: AdminUser>(
         db::table(TABLE).filter(db::col("id").eq(entry.id)).delete().await?;
         return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
     }
+    // Its words are taken for its author's until somebody saves it: see `Written::of`. The column is none of the model's.
+    if author_id != actor.id {
+        db::table(TABLE)
+            .filter(db::col("id").eq(entry.id))
+            .update(db::values! { written_by: actor.id })
+            .await?;
+    }
     let filed = if kind == Kind::Post {
         match Box::pin(filing::file(entry.id, &Filed::default(), &asked_of)).await? {
             Ok(changed) => changed,

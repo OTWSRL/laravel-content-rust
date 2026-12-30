@@ -61,8 +61,8 @@ impl Written {
     ///
     /// A save notes who wrote them, with their mark. Where there is no note the entry has never been saved through
     /// its form since there are any: while nothing else has changed it either, its words are the ones it was added with, by
-    /// its author, or by whoever was that before it was given to another one as they were deleted: that note has no mark.
-    /// Where the mark isn't theirs, something other than a form has written them since, and what is
+    /// its author. Where that was somebody else, since they added it for its author or were deleted and it was given away,
+    /// it is noted who, without a mark. Where the mark isn't theirs, something other than a form has written them since, and what is
     /// known is when the row was last changed.
     pub(crate) fn of(entry: &Stored) -> Self {
         let mark = mark_of(&entry.title.0, &entry.body.0, &entry.excerpt.0);
