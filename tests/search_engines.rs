@@ -8,6 +8,7 @@ mod common;
 mod settings_table;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use common::*;
 use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::CacheHeaders;
+use laravel::http::{Middleware, MiddlewareConfig, Next};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::view::Html;
@@ -267,6 +269,181 @@ async fn a_second_copy_follows_when_it_is_visited() -> laravel::Result<()> {
 
         Ok(())
     })
+    .await
+}
+
+/// Runs a request under the connection `customer` while it is told to, as an application does that has a database for each
+/// of its customers.
+#[derive(Clone, Default)]
+struct ForACustomer(Arc<AtomicBool>);
+
+impl ForACustomer {
+    fn is(&self, theirs: bool) {
+        self.0.store(theirs, Ordering::SeqCst);
+    }
+}
+
+impl Middleware for ForACustomer {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        if self.0.load(Ordering::SeqCst) {
+            return Ok(db::using_connection("customer", next.run(request)).await);
+        }
+
+        Ok(next.run(request).await)
+    }
+}
+
+/// Runs `test` with copies of an application on a database of its own, which has a customer's beside it. `switches` puts the
+/// middleware where the application has it. An administrator is in each database, and `test` has an application for each
+/// that knows of no other.
+async fn with_a_customer(
+    names: [&str; 2],
+    switches: fn(&mut MiddlewareConfig, ForACustomer),
+    test: impl AsyncFn([&Application; 2], &dyn Fn() -> Application, &ForACustomer) -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    with_any_site(names[0], with_a_page, async |own| {
+        with_any_site(names[1], with_a_page, async |theirs| {
+            for each in [own, theirs] {
+                each.scope(async || account_as("Ada", "administrator").await).await?;
+            }
+            let database = &theirs.config().database;
+            let customer = &database.connections[&database.default];
+            let visits = ForACustomer::default();
+            let copy = || {
+                another(own, |app| {
+                    let (customer, visits) = (customer.clone(), visits.clone());
+                    with_a_page(app)
+                        .with_config(move |config, _| {
+                            config.database.connections.insert("customer".into(), customer);
+                        })
+                        .with_middleware(move |middleware, _| switches(middleware, visits))
+                })
+            };
+
+            test([own, theirs], &copy, &visits).await
+        })
+        .await
+    })
+    .await
+}
+
+/// An application may run a request under another connection than its own. What is ticked on the one is said by its pages
+/// and by no other's, also by a copy that has to look first, and beside the first page of each.
+#[laravel::test]
+async fn each_connection_has_a_setting_of_its_own() -> laravel::Result<()> {
+    with_a_customer(
+        ["content_own", "content_customer"],
+        |middleware, visits| {
+            middleware.append(visits);
+        },
+        async |_, copy, visits| {
+            let one = copy();
+            let mut sessions = Vec::new();
+            for theirs in [false, true] {
+                visits.is(theirs);
+                sessions.push(enter(&one, "Ada").await);
+            }
+            let says = async |app: &Application, theirs: bool| {
+                visits.is(theirs);
+                told(&app.get("/front/page").await)
+            };
+            for ticked in [true, false] {
+                visits.is(ticked);
+                tick(&one, &sessions[usize::from(ticked)], true)
+                    .await
+                    .assert_redirect_to(SCREEN);
+                let other = !ticked;
+                assert_eq!(says(&one, ticked).await, DISCOURAGED, "the customer's: {ticked}");
+                assert_eq!(says(&one, other).await, NOTHING, "the customer's: {other}");
+                // A copy that knows of neither has each looked at beside its own first page.
+                let two = copy();
+                for theirs in [ticked, other] {
+                    assert_eq!(says(&two, theirs).await, NOTHING, "nothing is known yet");
+                }
+                visits.is(ticked);
+                follows(&two, &DISCOURAGED).await;
+                // And once more when the last looks are a minute old.
+                for app in [&one, &two] {
+                    app.travel(60.seconds());
+                    for _ in 0..2 {
+                        assert_eq!(says(app, ticked).await, DISCOURAGED, "the customer's: {ticked}");
+                        assert_eq!(says(app, other).await, NOTHING, "the customer's: {other}");
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    assert_eq!(app.get("/front/asks").await.text(), "false", "the customer's: {other}");
+                }
+                visits.is(ticked);
+                tick(&one, &sessions[usize::from(ticked)], false)
+                    .await
+                    .assert_redirect_to(SCREEN);
+                assert_eq!(says(&one, ticked).await, NOTHING);
+            }
+
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// One that switches in the `web` group does so behind the package's header, which then goes by the application's own
+/// connection. Put behind it, as the README says, the header goes by the customer's.
+#[laravel::test]
+async fn the_header_goes_by_a_switch_that_stands_in_front_of_it() -> laravel::Result<()> {
+    with_a_customer(
+        ["content_behind", "content_behind_customer"],
+        |middleware, visits| {
+            middleware.remove::<DiscourageSearchEngines>();
+            middleware.web(|web| {
+                web.append(visits).append(DiscourageSearchEngines);
+            });
+        },
+        async |alone, copy, visits| {
+            for ticked in [true, false] {
+                let where_it_is = alone[usize::from(ticked)];
+                let adas = where_it_is.scope(async || enter(where_it_is, "Ada").await).await;
+                tick(where_it_is, &adas, true).await.assert_redirect_to(SCREEN);
+                let app = copy();
+                visits.is(ticked);
+                follows(&app, &DISCOURAGED).await;
+                visits.is(!ticked);
+                for _ in 0..2 {
+                    assert_eq!(
+                        told(&app.get("/front/page").await),
+                        NOTHING,
+                        "the customer's: {}",
+                        !ticked
+                    );
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                tick(where_it_is, &adas, false).await.assert_redirect_to(SCREEN);
+            }
+
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// A page that runs under a connection the application doesn't have, and asks nothing of it, is answered.
+#[laravel::test]
+async fn a_connection_that_is_not_there_fails_no_page() -> laravel::Result<()> {
+    with_any_site(
+        "content_no_connection",
+        |app| {
+            with_a_page(app).with_middleware(|middleware, _| {
+                let visits = ForACustomer::default();
+                visits.is(true);
+                middleware.append(visits);
+            })
+        },
+        async |app| {
+            let page = app.get("/front/page").await;
+            page.assert_ok();
+            assert_eq!(told(&page), NOTHING);
+
+            Ok(())
+        },
+    )
     .await
 }
 

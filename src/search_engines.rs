@@ -9,13 +9,17 @@
 //!
 //! A process that serves nothing, such as a queue worker or a command, keeps nothing in memory: it asks when it
 //! needs to know.
+//!
+//! An application may run a request under another connection than its own, with a database for each customer say. Each
+//! connection has a setting of its own then, and all of the above is so for each by itself.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use laravel::config::app::Environment;
 use laravel::container::Registrar;
-use laravel::db::{self, col, values};
+use laravel::db::{self, Connection, col, values};
 use laravel::foundation;
 use laravel::http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use laravel::http::{Middleware, Next, StatusCode};
@@ -38,9 +42,35 @@ const NEVER: i64 = i64::MIN;
 const ROBOTS: HeaderName = HeaderName::from_static("x-robots-tag");
 const DISCOURAGED: &str = "noindex, nofollow";
 
-/// What this copy of the application knows of the setting.
+/// What this copy of the application knows of the setting on each connection it was asked under.
+#[derive(Debug, Clone, Default)]
+struct OnEach(Arc<RwLock<HashMap<String, Known>>>);
+
+impl OnEach {
+    /// What it knows of the setting on `connection`. Whoever has one to hand over has one that the application is set up
+    /// with: a name that is made of what somebody typed takes no room here.
+    fn of(&self, connection: &Connection) -> Known {
+        let name = connection.name();
+        let known = self.0.read().unwrap_or_else(PoisonError::into_inner).get(name).cloned();
+
+        known.unwrap_or_else(|| {
+            let mut each = self.0.write().unwrap_or_else(PoisonError::into_inner);
+
+            each.entry(name.to_owned()).or_default().clone()
+        })
+    }
+}
+
+/// What is known of the setting on the connection this runs under.
+async fn known() -> laravel::Result<Known> {
+    let connection = db::default_connection()?;
+
+    Ok(laravel::resolve::<OnEach>().await?.of(&connection))
+}
+
+/// What this copy of the application knows of the setting on one connection.
 #[derive(Debug, Clone)]
-pub(crate) struct Known(Arc<Kept>);
+struct Known(Arc<Kept>);
 
 #[derive(Debug)]
 struct Kept {
@@ -75,8 +105,8 @@ impl Known {
         let now = now();
         // A test has no look of its own accord beside its pages, on a connection that is the test's.
         if self.is_old(now) && laravel::config().app.env != Environment::Testing && self.takes(now) {
-            // It is in no transaction of theirs, and a server that is told to stop waits for it. One that is stopping
-            // already takes no more work, and needs to know nothing any more.
+            // It runs under their connection and in no transaction of theirs, and a server that is told to stop waits for
+            // it. One that is stopping already takes no more work, and needs to know nothing any more.
             let _ = laravel::task::background(look());
         }
 
@@ -97,11 +127,6 @@ impl Known {
         let last = self.0.looked_at.load(Ordering::Relaxed);
 
         is_old(last, now) && self.takes_after(last, now)
-    }
-
-    /// Takes the first look of this copy.
-    fn takes_first(&self, now: i64) -> bool {
-        self.takes_after(NEVER, now)
     }
 
     fn takes_after(&self, last: i64, now: i64) -> bool {
@@ -143,17 +168,24 @@ fn now() -> i64 {
     laravel::now().timestamp().as_millisecond()
 }
 
+/// Says yes once, to whoever asks first.
+fn once() -> impl Fn() -> bool + Send + Sync {
+    let asked = AtomicBool::new(false);
+
+    move || !asked.swap(true, Ordering::Relaxed)
+}
+
 /// Registers what is kept in memory, the look that keeps it right and the header.
 pub(crate) fn register(app: &mut Registrar) {
-    let known = Known::default();
-    app.instance(known.clone());
-    // The look of a server that starts. There is a first one once, so from then on the tick asks nothing: what comes
-    // after is begun by visits.
+    app.instance(OnEach::default());
+    // The look of a server that starts, under the application's own connection. From then on the tick asks nothing: what
+    // comes after is begun by visits.
+    let starts = once();
     app.ticks()
         .every(1.day(), look)
         .name(LOOK)
         .immediately()
-        .when(move |host| host.is_server() && known.takes_first(now()));
+        .when(move |host| host.is_server() && starts());
     app.middleware().web(|web| {
         // In front of everything else of the group, so that it sees the answer that leaves: a page that a cache of the
         // site's gave out, and one that was drawn behind the route.
@@ -172,11 +204,12 @@ async fn stored() -> laravel::Result<bool> {
     Ok(stored.unwrap_or(false))
 }
 
-/// Looks at the setting for this copy. A look that fails leaves what was known, and fails nothing: the next one is
-/// a minute away, however many visits there are. The log is told when looks begin to fail and when they work again, and
-/// not of each.
+/// Looks at the setting for this copy, on the connection it runs under. A look that fails leaves what was known, and fails
+/// nothing: the next one is a minute away, however many visits there are. The log is told when looks begin to fail and
+/// when they work again, and not of each.
 async fn look() -> laravel::Result<()> {
-    let known = laravel::resolve::<Known>().await?;
+    let connection = db::default_connection()?;
+    let known = known().await?;
     let number = known.begins(now());
     let read = match laravel::task::timeout(LOOK_TAKES.seconds(), stored()).await {
         Ok(read) => read,
@@ -188,6 +221,7 @@ async fn look() -> laravel::Result<()> {
             if known.failed(false) {
                 tracing::info!(
                     discouraged,
+                    connection = connection.name(),
                     "Content: whether search engines are discouraged can be read again"
                 );
             }
@@ -197,6 +231,7 @@ async fn look() -> laravel::Result<()> {
                 tracing::warn!(
                     %error,
                     discouraged = known.is_discouraged(),
+                    connection = connection.name(),
                     "Content: whether search engines are discouraged can't be read, and this copy goes on with what it \
                      last knew. A visit has it looked at again, a minute after the last time. (Where this version is \
                      new here, `migrate` makes the table.)"
@@ -245,11 +280,12 @@ pub(crate) async fn load() -> laravel::Result<bool> {
 ///
 /// # Errors
 ///
-/// On a server none. Anywhere else it fails when the database can't be asked, or has no such table yet: a job that
-/// passes the error on is tried again, and writes nothing it doesn't know.
+/// On a server none, but where a request runs under a connection that the application doesn't have. Anywhere else it fails
+/// when the database can't be asked, or has no such table yet: a job that passes the error on is tried again, and writes
+/// nothing it doesn't know.
 pub async fn discourages_search_engines() -> laravel::Result<bool> {
     if foundation::host().is_some_and(|host| host.is_server()) {
-        return Ok(laravel::resolve::<Known>().await?.asked());
+        return Ok(known().await?.asked());
     }
 
     stored().await
@@ -272,8 +308,9 @@ pub struct DiscourageSearchEngines;
 impl Middleware for DiscourageSearchEngines {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let mut answer = next.run(request).await;
-        // Once the page is made, so that a look takes no connection it waits for.
-        if laravel::resolve::<Known>().await?.asked() {
+        // Once the page is made, so that a look takes no connection it waits for. The page stands, also where it ran under
+        // a connection that the application doesn't have.
+        if known().await.is_ok_and(|known| known.asked()) {
             discourage(&mut answer);
         }
 
@@ -355,12 +392,9 @@ mod tests {
 
     #[test]
     fn a_server_looks_by_itself_once() {
-        let known = Known::default();
-        assert!(known.takes_first(0));
-        assert!(!known.takes_first(86_400_000), "a day later, without a visit");
-        // A visit was there before it.
-        let known = Known::default();
-        assert!(known.takes(0) && !known.takes_first(1));
+        let starts = once();
+        assert!(starts());
+        assert!(!starts(), "a day later, without a visit");
     }
 
     fn answered(status: u16, kind: Option<&str>) -> Response {

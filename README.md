@@ -1110,6 +1110,21 @@ What to know:
   own keeps pages without the header when it is added to the `web` group after this package, as `web.append(..)` does,
   and then they have it at once. One that is added with `web.prepend(..)` or to the global middleware stands in front of
   this package's, and keeps the header with the page.
+- **An application that runs requests under other connections** (`db::using_connection`, with a database for each
+  customer, say) has the setting once for each: a page goes by the connection it ran under, and the first look at it
+  begins beside the first page. Switch for the whole application then, with `middleware.append(Customer)`. A switch that
+  is in the `web` group stands behind the header, which goes by the application's own connection there. Put the header
+  behind it:
+
+  ```rust
+  .with_middleware(|middleware, _| {
+      middleware.remove::<otwdesign_content::DiscourageSearchEngines>();
+      middleware.web(|web| {
+          web.append(Customer).append(otwdesign_content::DiscourageSearchEngines);
+      });
+  })
+  ```
+
 - **Don't shut the pages in `robots.txt` as well.** A search engine that may not fetch a page never sees its header, and
   may go on showing the address.
 - **A server of the application's own,** made from `Application::into_router`, doesn't look as it starts: its first page
@@ -1132,6 +1147,18 @@ behind the page, and one that is slow or fails says so in its place.
   the site, where the site has said where that is (`CONTENT_POST_ADDRESS`).
 
 WordPress's also has the latest comments, its version and the theme, and this package has none of the three.
+
+What the one request for both takes with 20,000 posts, on debug builds, medians of 25, for an administrator and for a
+reader, who has Activity only. The list of posts, for the administrator, is there to compare with:
+
+| | PostgreSQL | MySQL | MariaDB 10.6 | SQLite |
+| --- | --- | --- | --- | --- |
+| Both boxes | 18 ms | 39 ms | 26 ms | 212 ms |
+| A reader's one box | 4 ms | 6 ms | 10 ms | 4 ms |
+| The list of posts | 28 ms | 56 ms | 42 ms | 437 ms |
+
+The time goes to counting what is published. The posts in Activity come straight from an index, however many there are.
+SQLite does without that index once `ANALYZE` was run on the file: a reader's box took 178 ms then.
 
 ## Reading what is published
 
