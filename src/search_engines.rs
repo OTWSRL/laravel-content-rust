@@ -384,7 +384,7 @@ mod tests {
         assert!(known.takes_after(noon, noon + 1) && !known.takes_after(noon, noon + 1));
         // One that a save began counts as well.
         known.begins(noon + 30_000);
-        assert!(!known.takes(noon + 60_000));
+        assert!(!known.takes(noon + 89_999));
         assert!(known.takes(noon + 90_000) && !known.takes(noon + 90_000));
         // The clock was set back by an hour.
         assert!(known.takes(noon - 3_600_000) && !known.is_old(noon - 3_600_000));
