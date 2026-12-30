@@ -794,8 +794,7 @@ fn form_fields(
     pictures: bool,
     address: Option<&str>,
 ) -> Vec<Field> {
-    let config = laravel::config::config();
-    let zone = &config.section::<crate::ContentConfig>().timezone;
+    let zone = Zone::of_application();
     // An entry that is published for a later time is as good as published, and is called what it is until then.
     let is_scheduled = current.is_some_and(|entry| entry.is_scheduled(laravel::now().timestamp()));
     let statuses = editing
@@ -805,21 +804,26 @@ fn form_fields(
             Status::Publish if is_scheduled => (status.name(), "Scheduled"),
             status => (status.name(), status.label()),
         });
-    let date = Field::date_time(DATE, "Publish on").side("Publish");
+    let entry = kind.name();
+    let date = Field::date_time(DATE, "Publish on")
+        .in_zone(zone.zone())
+        .side("Publish");
+    let zone = zone.zone().iana_name().unwrap_or_default();
     let date = if editing.sets_date() {
         date.help(format!(
-            "In the time zone {zone}. Left as it is, the entry is published when you publish it. A later time \
+            "In the time zone {zone}. Left as it is, the {entry} is published when you publish it. A later time \
              schedules it: it is published then, by itself."
         ))
     } else {
-        date.disabled().help("Chosen by whoever publishes the entry.")
+        date.disabled()
+            .help(format!("Chosen by whoever publishes the {entry}."))
     };
     let mut fields = vec![
         Field::text(TITLE, "Title").required().title(),
         Field::text(SLUG, "Slug")
             .max(slug::MAX)
             .under_title()
-            .help(slug_help(address)),
+            .help(slug_help(kind, address)),
         Field::rich_text(BODY, BODY_LABEL).max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
@@ -881,12 +885,14 @@ pub(crate) fn shown_as(key: &str) -> Option<&'static str> {
 }
 
 /// What the slug field says under it.
-fn slug_help(address: Option<&str>) -> String {
-    let help = "The entry's name in its address: lowercase letters, digits and hyphens. Leave it empty to make it \
-                from the title. When the entry is published and another published entry has the slug, it is given \
-                a number.";
+fn slug_help(kind: Kind, address: Option<&str>) -> String {
+    let entry = kind.name();
+    let help = format!(
+        "The {entry}'s name in its address: lowercase letters, digits and hyphens. Leave it empty to make it from the title. \
+         When the {entry} is published and another published {entry} has the slug, it is given a number."
+    );
     let Some(address) = address else {
-        return help.to_owned();
+        return help;
     };
     // Printed as text, and as it is stored: an import wrote it. SQLite keeps text of any length
     // in any column, so what is shown of it is as long as a slug may be, and no longer.
@@ -894,7 +900,7 @@ fn slug_help(address: Option<&str>) -> String {
     let cut = if shown.len() < address.len() { "…" } else { "" };
 
     format!(
-        "{help} This entry is published under the slug {shown}{cut}, which something else stored for it. It stays \
+        "{help} This {entry} is published under the slug {shown}{cut}, which something else stored for it. It stays \
          there until this slug is changed."
     )
 }
@@ -2138,20 +2144,20 @@ mod tests {
 
     #[test]
     fn the_slug_field_says_where_an_entry_is_published_in_a_line() {
-        let plain = slug_help(None);
+        let plain = slug_help(Kind::Post, None);
         assert!(!plain.contains("published under"), "{plain}");
-        let said = slug_help(Some("given-address"));
+        let said = slug_help(Kind::Post, Some("given-address"));
         assert!(said.starts_with(&plain), "{said}");
         assert!(said.contains("published under the slug given-address, which"), "{said}");
         // An address of any length, which SQLite would keep, is shown as far as a slug goes.
-        let long = slug_help(Some(&"é".repeat(3_000_000)));
+        let long = slug_help(Kind::Post, Some(&"é".repeat(3_000_000)));
         assert!(
             long.chars().count() < plain.chars().count() + slug::MAX + 200,
             "{}",
             long.len()
         );
         assert!(long.contains(&format!("{}…,", "é".repeat(slug::MAX))));
-        let whole = slug_help(Some(&"é".repeat(slug::MAX)));
+        let whole = slug_help(Kind::Post, Some(&"é".repeat(slug::MAX)));
         assert!(!whole.contains('…'), "{whole}");
     }
 

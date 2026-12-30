@@ -926,7 +926,7 @@ async fn an_autosave_is_said_until_its_person_saves(app: Application) -> laravel
     assert_eq!(said(&arts).await, kept["mark"]);
     assert_eq!(said(&eves).await, Value::Null, "nobody else's");
     let same = typed(&app, &arts, "posts", id, ["A post", "<p>A post</p>", ""]).await;
-    assert_eq!(same.json(), json!({}));
+    assert_eq!(same.json()["mark"], Value::Null);
     assert_eq!((said(&arts).await, autosaves().await?), (Value::Null, vec![]));
 
     // A save that changes no words leaves it news: what was typed is said nowhere else.

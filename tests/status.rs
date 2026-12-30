@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use laravel::db::{self, col, values};
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status};
 use serde_json::json;
@@ -779,10 +780,90 @@ async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Applicatio
     Ok(())
 }
 
+/// The site's zone, the admin's, is this package's too, unless it is set to one of its own.
+#[laravel::test]
+async fn a_date_is_in_the_sites_zone_unless_this_package_has_its_own() -> laravel::Result<()> {
+    for (own, zone, stored_as) in [
+        (None, "Europe/Rome", "2026-12-31T23:30:00Z"),
+        (Some(""), "Europe/Rome", "2026-12-31T23:30:00Z"),
+        (Some("America/New_York"), "America/New_York", "2027-01-01T05:30:00Z"),
+    ] {
+        let app = bare().with_env("ADMIN_TIMEZONE", "Europe/Rome");
+        let app = match own {
+            Some(own) => app.with_env("CONTENT_TIMEZONE", own),
+            None => app,
+        };
+        let app = app.create();
+        app.scope(async || {
+            account_as("Eve", "editor").await?;
+            let eves = enter(&app, "Eve").await;
+            let typed = [
+                ("title", "New year"),
+                ("status", "publish"),
+                ("published_at", "2027-01-01T00:30"),
+            ];
+            add(&app, &eves, "posts", &typed).await.assert_added("posts");
+            let entry = titled("New year").await?;
+            assert_eq!(entry.published_at, moment(stored_as), "{own:?}");
+            let form = page(&app, &eves, &format!("/admin/posts/{}/edit", entry.id)).await;
+            let date = field(&form, "published_at");
+            assert_eq!(form["values"]["published_at"], "2027-01-01T00:30");
+            assert_eq!(date["zone"], zone, "the page goes by it as well");
+            assert!(date["help"].as_str().unwrap().contains(zone), "{date}");
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// A site gets another zone, and an address from before that lists a month still finds what it found.
+#[laravel::test]
+async fn a_month_holds_the_entries_it_held_before_the_zone_was_set() -> laravel::Result<()> {
+    let app = bare().with_env("ADMIN_TIMEZONE", "Pacific/Auckland").create();
+    app.scope(async || {
+        app.travel_to(moment("2027-02-01T00:00:00Z"));
+        let eve = account_as("Eve", "editor").await?;
+        // Noon of the 31st in UTC, where the site was, is January already in Auckland.
+        let at = moment("2026-12-31T12:00:00Z");
+        let old = plant(Kind::Post, &eve, "Old year", Status::Publish, at).await?;
+        db::table("content_entries")
+            .filter(col("id").eq(old.id))
+            .update(values! { month: 202_612 })
+            .await?;
+        let eves = enter(&app, "Eve").await;
+        let list = page(&app, &eves, "/admin/posts?filter[month]=2026-12").await;
+        assert_eq!(titles(&list), ["Old year"]);
+        assert_eq!(
+            list["resource"]["filters"][0]["options"],
+            json!([["2026-12", "December 2026"]])
+        );
+
+        // Once it is saved it is filed where its date reads now.
+        save(
+            &app,
+            &eves,
+            "posts",
+            old.id,
+            &[("title", "Old year"), ("status", "publish")],
+        )
+        .await
+        .assert_redirect();
+        assert_eq!(stored(old.id).await?.unwrap().published_at, at);
+        let list = page(&app, &eves, "/admin/posts?filter[month]=2027-01").await;
+        assert_eq!(titles(&list), ["Old year"]);
+
+        Ok(())
+    })
+    .await
+}
+
 /// A time zone nobody knows stops the application where its owner sees it.
 #[laravel::test]
 async fn an_unknown_time_zone_stops_the_application_from_starting() {
-    // An empty setting is an unset one, which is UTC.
+    // An empty setting is an unset one, which is the site's.
     for (zone, starts) in [
         ("Mars/Olympus", false),
         ("Europe/Rome; drop table", false),

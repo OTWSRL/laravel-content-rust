@@ -224,10 +224,10 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let timezone = &app.config().section::<ContentConfig>().timezone;
-        if when::Zone::named(timezone).is_none() {
+        if !timezone.is_empty() && when::Zone::named(timezone).is_none() {
             return Err(laravel::Error::msg(format!(
                 "CONTENT_TIMEZONE is `{timezone}`, which is no time zone's name. Name one from the time zone \
-                 database, such as `Europe/Rome`, or leave it unset for UTC."
+                 database, such as `Europe/Rome`, or leave it unset for the site's, which ADMIN_TIMEZONE names."
             )));
         }
 

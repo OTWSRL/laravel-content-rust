@@ -142,15 +142,16 @@ The users' key must be an integer, as the admin asks: with any other key the app
 
 | Variable | Default | What it sets |
 | --- | --- | --- |
-| `CONTENT_TIMEZONE` | `UTC` | The time zone a publish date is typed and shown in, such as `Europe/Rome`. |
+| `CONTENT_TIMEZONE` | the site's | The time zone a publish date is typed and shown in, such as `Europe/Rome`. Unset, it is the admin's, `ADMIN_TIMEZONE`. |
 | `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
 | `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
 | `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
 | `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`. |
 
-Laravel has no time zone setting of its own. Entries are stored with a moment in time, so changing this later
+Laravel has no time zone setting of its own, so the site's is the admin's: `ADMIN_TIMEZONE` alone is enough for every package.
+Entries are stored with a moment in time, so changing either later
 changes how each date reads and moves none; the month an entry is filed under in the list is set when the entry is
-saved. A name that the time zone database doesn't have stops the application when it starts. The check is that
+saved, and an address that lists a month finds the entries it found before. A name that the time zone database doesn't have stops the application when it starts. The check is that
 database's own, so the odd names it holds, such as `Factory`, pass.
 
 Spatie's tags package keeps a name for each language, and is asked for one on every call. This version of Posts and
@@ -269,6 +270,9 @@ unfinished. Look at its end and leave it.
   finds `{admin}/posts/7/edit` in place of `{admin}/posts`.
 - **The page says what became of an entry,** such as "Post published." or "Post draft updated.", where it said "Post added." and
   "Post updated.": see "Statuses, dates and the Trash".
+- **`CONTENT_TIMEZONE` is empty unless it is set, and then the site's zone counts,** the admin's `ADMIN_TIMEZONE`, which is UTC
+  unless it is set. A site that sets `CONTENT_TIMEZONE` goes on by it. Code that reads `ContentConfig::timezone` finds it empty
+  where nothing is set, and gets the zone from `otwdesign_admin::time_zone()`.
 
 ## Upgrading from 0.1
 
@@ -533,7 +537,7 @@ The Trash:
   gives a draft, whatever the entry was, as WordPress does since 5.6: it is published again by someone who may
   publish, from its form.
 - An entry in the Trash has no edit screen and is not public. Restore it first.
-- "Delete Permanently" deletes only entries that are in the Trash, and "Restore" restores only those. The admin
+- "Delete permanently" deletes only entries that are in the Trash, and "Restore" restores only those. The admin
   offers every bulk action in every view, so both can be chosen anywhere: ticked entries that aren't in the Trash
   are left as they are, and the message says how many.
 - Moving a published entry to the Trash frees its address at once, as in WordPress: another entry may be published

@@ -434,7 +434,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         vec![
             BulkAction::new(bulk::TRASH, "Move to Trash").on_row(),
             BulkAction::new(bulk::RESTORE, "Restore"),
-            BulkAction::new(bulk::DELETE, "Delete Permanently").confirm(format!(
+            BulkAction::new(bulk::DELETE, "Delete permanently").confirm(format!(
                 "Delete the selected {plural} permanently? Only {plural} in the Trash are deleted, and this can't be undone."
             )),
         ]

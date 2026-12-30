@@ -1,11 +1,13 @@
 //! Dates as people read and type them: in the application's time zone.
 //!
 //! Entries are stored with a moment in time. A form shows that moment, and takes one back, as a
-//! date and a time of day in the zone `CONTENT_TIMEZONE` names.
+//! date and a time of day in the zone `CONTENT_TIMEZONE` names, or in the site's, `ADMIN_TIMEZONE`.
 
 use laravel::time::civil::DateTime;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ZonedDateTime};
+
+use otwdesign_admin::time_zone;
 
 use crate::config::ContentConfig;
 
@@ -22,12 +24,17 @@ impl Zone {
         TimeZone::get(name).ok().map(Self)
     }
 
-    /// The zone the application is set to. An unknown name stops the application when it
-    /// starts, so here it is only ever UTC that stands in.
+    /// The zone the application is set to: this package's own, or the site's where it has none. An unknown name stops the
+    /// application when it starts, so here it never stands for the site's.
     pub(crate) fn of_application() -> Self {
         let config = laravel::config::config();
 
-        Self::named(&config.section::<ContentConfig>().timezone).unwrap_or(Self(TimeZone::UTC))
+        Self::named(&config.section::<ContentConfig>().timezone).unwrap_or_else(|| Self(time_zone()))
+    }
+
+    /// The zone as the admin's fields take one.
+    pub(crate) const fn zone(&self) -> &TimeZone {
+        &self.0
     }
 
     pub(crate) fn local(&self, at: Timestamp) -> ZonedDateTime {

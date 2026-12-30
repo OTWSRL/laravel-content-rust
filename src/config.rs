@@ -7,8 +7,9 @@ use laravel::config::Section;
 pub struct ContentConfig {
     /// The time zone a publish date is typed and shown in, by its name in the time zone
     /// database, such as `Europe/Rome`. Entries are stored with a moment in time, so changing
-    /// this later changes how every date reads and moves none.
-    #[env("CONTENT_TIMEZONE", default = "UTC")]
+    /// this later changes how every date reads and moves none. Empty, as it is unless it is set, it is
+    /// the site's, which the admin's `ADMIN_TIMEZONE` names.
+    #[env("CONTENT_TIMEZONE", default = "")]
     pub timezone: String,
     /// The language the names of categories and tags are stored under, as `en` or `pt-BR`: letters,
     /// digits, `-` and `_`. Spatie's tags keep a name for each language, and this package writes

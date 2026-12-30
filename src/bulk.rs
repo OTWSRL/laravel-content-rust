@@ -1,4 +1,4 @@
-//! The bulk actions of the Posts and Pages lists: Move to Trash, Restore, Delete Permanently.
+//! The bulk actions of the Posts and Pages lists: Move to Trash, Restore, Delete permanently.
 //!
 //! The ids come from the browser, and the list they were ticked in may be an old one. So each
 //! entry is read twice. First with nothing held, to find the entries that are the person's to
@@ -30,7 +30,7 @@ use crate::when::Zone;
 pub(crate) const TRASH: &str = "trash";
 /// The key of "Restore".
 pub(crate) const RESTORE: &str = "restore";
-/// The key of "Delete Permanently".
+/// The key of "Delete permanently".
 pub(crate) const DELETE: &str = "delete";
 /// Every action of the list, by its key.
 pub(crate) const ACTIONS: [&str; 3] = [TRASH, RESTORE, DELETE];
