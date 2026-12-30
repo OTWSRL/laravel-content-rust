@@ -464,14 +464,22 @@ async fn a_save_goes_by_who_may_once_it_has_what_it_waited_for() -> laravel::Res
             as_it_was("the chosen one may not write").await?;
             people.contributor.assign_role("contributor").await?;
 
-            // It is she who may not edit other people's any more. A post of her own she still may, and not give away.
+            // It is she who may not edit other people's any more, and that right is all that she loses. A post of her own she
+            // still may, and not give away.
+            let kept = held_by_role("editor").await?;
+            let kept: Vec<&str> = kept
+                .iter()
+                .map(String::as_str)
+                .filter(|held| *held != "edit_others_posts")
+                .collect();
+            role_with("writer", &kept).await?;
             let own = plant(Kind::Post, &people.editor, "Her own", Status::Draft, moment(THEN)).await?;
             let mut other = db::begin().await?;
             other.scope(async |_| holds_the_entry(own.id).await).await?;
             let (saved, let_go) = tokio::join!(save(app, &eves, "posts", own.id, &sent), async {
                 until_somebody_waits().await?;
                 other
-                    .scope(async |_| people.editor.sync_roles(["author"]).await)
+                    .scope(async |_| people.editor.sync_roles(["writer"]).await)
                     .await?;
 
                 other.commit().await
