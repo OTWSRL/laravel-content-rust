@@ -29,7 +29,7 @@ async fn a_default_category_on_its_way_back_keeps_its_place(app: Application) ->
     let eve = account_as("Eve", "editor").await?;
     let eves = enter(&app, "Eve").await;
     let saves = async |title: &str| add(&app, &eves, "posts", &[("title", title), ("status", "draft")]).await;
-    saves("One").await.assert_redirect_to("/admin/posts");
+    saves("One").await.assert_added("posts");
     let default = term(CATEGORY, "Uncategorized").await?;
     let is_marked = async || {
         let row = db::table("content_terms").filter(col("tag_id").eq(default) & col("default_of").eq(CATEGORY));
@@ -43,9 +43,7 @@ async fn a_default_category_on_its_way_back_keeps_its_place(app: Application) ->
         ("status", "draft"),
         ("categories", &*news.to_string()),
     ];
-    add(&app, &eves, "posts", &on_it)
-        .await
-        .assert_redirect_to("/admin/posts");
+    add(&app, &eves, "posts", &on_it).await.assert_added("posts");
     run(format!(
         "create temporary table on_its_way as select * from tags where id = {default}"
     ))
@@ -68,7 +66,7 @@ async fn a_default_category_on_its_way_back_keeps_its_place(app: Application) ->
     assert_eq!(is_marked().await?, 1, "it is the default one still");
 
     run("insert into tags select * from on_its_way".to_owned()).await?;
-    saves("Three").await.assert_redirect_to("/admin/posts");
+    saves("Three").await.assert_added("posts");
     assert_eq!(carried(titled("Three").await?.id).await?, [default]);
     assert_eq!(terms_called(CATEGORY, "Uncategorized").await?, [default]);
 

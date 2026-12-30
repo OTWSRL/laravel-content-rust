@@ -291,7 +291,7 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
         .post("/admin/login")
         .form([("email", "eve@example.test"), ("password", "only-for-this-test-1")])
         .await;
-    let add = async |screen: &str, more: &[(&str, &str)]| {
+    let add = async |screen: &str, id: i64, more: &[(&str, &str)]| {
         let mut sent = vec![
             ("values[title]", "Summer & sun"),
             ("values[body]", "<p>At <em>noon</em>.</p>"),
@@ -304,10 +304,10 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
             .form(sent)
             .with_cookies_from(&session)
             .await
-            .assert_redirect_to(format!("/admin/{screen}"));
+            .assert_redirect_to(format!("/admin/{screen}/{id}/edit"));
     };
-    add("posts", &[("values[tags]", "Beach, R&B")]).await;
-    add("pages", &[("values[menu_order]", "0")]).await;
+    add("posts", 1, &[("values[tags]", "Beach, R&B")]).await;
+    add("pages", 2, &[("values[menu_order]", "0")]).await;
 
     for (kind, screen, address, filed) in [
         (
@@ -409,7 +409,7 @@ async fn a_preview_runs_nothing_that_a_contributor_typed(app: Application) -> la
         ])
         .with_cookies_from(&contributor)
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_redirect();
     let id = Entry::query().first().await?.expect("handed in").id;
 
     let preview = app

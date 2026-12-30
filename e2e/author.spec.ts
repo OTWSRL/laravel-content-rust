@@ -91,7 +91,7 @@ test('a post that is given away while somebody types in it keeps their words, an
     };
     const saves = async (page: Page) => {
         await page.getByRole('button', { name: 'Save Draft' }).click();
-        await expect(page.getByRole('status')).toContainText('Post updated.');
+        await expect(page.getByRole('status')).toHaveText('Post draft updated.');
     };
     const refused = page.getByRole('alert').filter({ hasText: "Somebody else saved this post after you opened it, so yours isn't saved yet." });
     const asked: string[] = [];

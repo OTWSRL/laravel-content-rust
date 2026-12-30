@@ -263,6 +263,13 @@ change to the body that leaves its end open is refused, whoever makes it. A body
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
+## Upgrading from 0.2
+
+- **Whoever adds an entry stays in its form,** as in WordPress, where the list came next. A test of yours that goes by that
+  finds `{admin}/posts/7/edit` in place of `{admin}/posts`.
+- **The page says what became of an entry,** such as "Post published." or "Post draft updated.", where it said "Post added." and
+  "Post updated.": see "Statuses, dates and the Trash".
+
 ## Upgrading from 0.1
 
 What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first sixteen points are new to
@@ -513,6 +520,11 @@ The date:
 - Only someone who may publish chooses the date. For anyone else the field is shown and not read.
 - "Publish on" takes a date from 1 January 1000 to 30 December 9999, as the clock in UTC has it. One outside is
   refused with a message that says so: stored, it would make the entry a row this version can't read.
+
+After a save the page says what became of the entry, as WordPress does: "Post published.", "Post scheduled for: 2027/01/05 at
+9:00 am.", "Post submitted." for one that waits for review, "Post draft updated.", and "Post updated." for one that was public
+already. "Post published." is said to whoever published it, also where two people save at the same moment. Whoever adds an entry
+stays in its form. The form of a scheduled entry calls its status "Scheduled".
 
 The Trash:
 

@@ -67,14 +67,14 @@ async fn ten_drafts_at_once_are_kept_whatever_follows_them() -> laravel::Result<
             let began = Instant::now();
             visit(app, &eves, "/admin/posts").await.assert_ok();
             let sent = add(app, &eves, "posts", &[("title", "Beside"), ("status", "draft")]).await;
-            sent.assert_redirect_to("/admin/posts");
+            sent.assert_added("posts");
 
             began.elapsed()
         };
         let (drafts, beside) = tokio::join!(drafts, beside);
         assert!(beside < Duration::from_millis(700), "beside them it took {beside:?}");
         for (sent, took) in drafts {
-            sent.assert_redirect_to("/admin/posts");
+            sent.assert_added("posts");
             assert!(took < Duration::from_secs(3), "one took {took:?}");
         }
         let told = Entry::query().filter(Entry::title.like("Told %")).count().await?;
@@ -138,7 +138,7 @@ async fn whoever_needs_a_held_post_waits_alone() -> laravel::Result<()> {
                 visit(app, &eves, "/admin/posts").await.assert_ok();
                 let title = format!("Beside {nth}");
                 let sent = add(app, &eves, "posts", &[("title", &title), ("status", "draft")]).await;
-                sent.assert_redirect_to("/admin/posts");
+                sent.assert_added("posts");
                 slowest = slowest.max(began.elapsed());
             }
             goes_on.commit().await?;
@@ -207,7 +207,7 @@ async fn one_persons_saves_leave_the_others_their_connections() -> laravel::Resu
                 visit(app, &eves, "/admin/posts").await.assert_ok();
                 let title = format!("Beside {nth}");
                 let sent = add(app, &eves, "posts", &[("title", &title), ("status", "draft")]).await;
-                sent.assert_redirect_to("/admin/posts");
+                sent.assert_added("posts");
                 slowest = slowest.max(began.elapsed());
             }
             goes_on.commit().await?;
@@ -255,7 +255,7 @@ async fn whoever_has_very_many_on_their_way_goes_back_to_the_form() -> laravel::
         let many = poll_fn(|context| {
             on_their_way.retain_mut(|one| match one.as_mut().poll(context) {
                 Poll::Ready(answer) => {
-                    answer.assert_redirect_to("/admin/posts");
+                    answer.assert_added("posts");
                     false
                 }
                 Poll::Pending => true,

@@ -31,7 +31,7 @@ async fn the_body_holds_half_a_million_characters_on_every_database(app: Applica
         ],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     let entry = Entry::query().first().await?.expect("the entry was added");
     assert_eq!(entry.body, body(500_000));
     assert_eq!(
@@ -104,7 +104,7 @@ async fn a_request_is_as_large_as_the_framework_reads(app: Application) -> larav
         &[("title", "Plain letters"), ("body", &plain), ("status", "draft")],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     assert_eq!(titled("Plain letters").await?.body.len(), 500_000);
     let wide = format!("<p>{}</p>", "😀".repeat(499_993));
     let turned_away = add(
@@ -172,7 +172,7 @@ async fn a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_text(app: A
             ],
         )
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
         let entry = Entry::query().order_by(Entry::id.desc()).first().await?.unwrap();
         assert_eq!(entry.body, wanted, "{name}");
         // A title and an excerpt are text: stored as typed, for the page to print as text.
@@ -438,7 +438,7 @@ async fn a_title_needs_something_written(app: Application) -> laravel::Result<()
     for title in ["!!!", "🎉", "a\u{200B}", "\u{3164}", "\u{1D159}"] {
         add(&app, &eves, "posts", &[("title", title), ("status", "draft")])
             .await
-            .assert_redirect_to("/admin/posts");
+            .assert_added("posts");
     }
     assert_eq!(Entry::query().count().await?, 6);
 
@@ -835,7 +835,7 @@ async fn a_raised_limit_is_for_the_forms_that_carry_a_body(app: Application) -> 
         &[("title", "A long one"), ("status", "draft"), ("body", &body)],
     )
     .await;
-    added.assert_redirect_to("/admin/posts");
+    added.assert_added("posts");
     let kept = titled("A long one").await?;
     assert_eq!(
         (kept.author_id, kept.body.chars().count()),

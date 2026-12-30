@@ -98,7 +98,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
         ],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     let entry = Entry::query().first().await?.expect("added");
     let mut said = logged();
     // The site's first post makes the category it is under, and that is said too, by itself.

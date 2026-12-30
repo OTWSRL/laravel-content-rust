@@ -49,7 +49,7 @@ async fn added_as(
         &[("title", title), ("slug", slug), ("status", status)],
     )
     .await
-    .assert_redirect_to(format!("/admin/{screen}"));
+    .assert_added(screen);
 
     Ok(Entry::query()
         .filter(Entry::id.is_not_in(before))

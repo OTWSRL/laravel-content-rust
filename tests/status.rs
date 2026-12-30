@@ -64,7 +64,7 @@ async fn a_contributor_submits_for_review_and_never_publishes(app: Application) 
     // A draft, then handed in.
     add(&app, &cys, "posts", &[("title", "My piece"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     let piece = titled("My piece").await?;
     let edit = format!("/admin/posts/{}/edit", piece.id);
     assert_eq!(field(&page(&app, &cys, &edit).await, "status")["options"], offered);
@@ -159,7 +159,7 @@ async fn an_entry_published_for_later_is_scheduled_until_its_time(app: Applicati
 
     add(&app, &arts, "posts", &[("title", "Out now"), ("status", "publish")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     add(
         &app,
         &arts,
@@ -171,7 +171,7 @@ async fn an_entry_published_for_later_is_scheduled_until_its_time(app: Applicati
         ],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     let (out_now, later) = (titled("Out now").await?, titled("Out later").await?);
     assert_eq!(out_now.published_at, moment(NOW));
     assert_eq!(later.published_at, moment("2026-12-22T10:30:00Z"));
@@ -235,7 +235,7 @@ async fn a_date_follows_the_saves_until_the_entry_is_published(app: Application)
     let arts = enter(&app, "Art").await;
     add(&app, &arts, "posts", &[("title", "Piece"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     let piece = titled("Piece").await?;
     let edit = format!("/admin/posts/{}/edit", piece.id);
     assert_eq!(piece.published_at, moment(NOW));
@@ -692,7 +692,7 @@ async fn a_date_an_entry_cannot_carry_is_refused(app: Application) -> laravel::R
             &[("title", typed), ("status", "publish"), ("published_at", typed)],
         )
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
         let entry = titled(typed).await?;
         let stored_as = entry.published_at;
         assert!(
@@ -743,7 +743,7 @@ async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Applicatio
         ],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     let entry = titled("New year").await?;
     // Half past midnight in Rome is half past eleven the evening before in UTC.
     assert_eq!(entry.published_at, moment("2026-12-31T23:30:00Z"));
@@ -765,7 +765,7 @@ async fn a_date_is_typed_and_shown_in_the_applications_time_zone(app: Applicatio
     // A draft added now is dated now, which is eleven in the evening in Rome, in December.
     add(&app, &eves, "posts", &[("title", "Old year"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     assert_eq!(titled("Old year").await?.month, 202_612);
     assert_eq!(
         titles(&page(&app, &eves, "/admin/posts?filter[month]=2026-12").await),

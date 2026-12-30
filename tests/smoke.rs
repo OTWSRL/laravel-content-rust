@@ -23,7 +23,7 @@ async fn an_editor_adds_a_post_and_finds_it_in_the_list(app: Application) -> lar
         ],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     let entry = titled("Hello World").await?;
     assert_eq!(
         (entry.kind, entry.status, entry.slug.as_str()),

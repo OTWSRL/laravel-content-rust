@@ -12,7 +12,7 @@ async function add(page: Page, kind: 'post' | 'page', title: string) {
     await page.goto(`/admin/${kind}s/new`);
     await titleOf(page).fill(title);
     await page.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(page.getByRole('status')).toContainText('added');
+    await expect(page.getByRole('status')).toHaveText(/^(Post|Page) published\./);
     await page.goto(`/admin/${kind}s?s=${encodeURIComponent(title)}`);
     await page.getByRole('link', { name: `Edit ${title}` }).click();
     await expect(titleOf(page)).toHaveValue(title);
@@ -55,7 +55,7 @@ test('the form of a new post has nothing to move, and whoever may not move a pos
     await titleOf(page).fill(title);
     await page.getByLabel('Status').selectOption({ label: 'Published' });
     await page.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(page.getByRole('status')).toContainText('added');
+    await expect(page.getByRole('status')).toHaveText(/^(Post|Page) published\./);
 
     await signIn(page, 'author@example.test');
     await page.goto(`/admin/posts?s=${encodeURIComponent(title)}`);

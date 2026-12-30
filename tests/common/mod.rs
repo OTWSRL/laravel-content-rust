@@ -431,6 +431,31 @@ pub async fn add(app: &Application, session: &TestResponse, screen: &str, pairs:
         .await
 }
 
+/// An entry that was added leads into its own form.
+pub trait LeadsIntoItsForm {
+    /// Fails unless the answer goes on to the form of an entry of `screen`.
+    #[track_caller]
+    fn assert_added(&self, screen: &str) -> &Self;
+}
+
+impl LeadsIntoItsForm for TestResponse {
+    #[track_caller]
+    fn assert_added(&self, screen: &str) -> &Self {
+        self.assert_redirect();
+        let to = self.header("location").unwrap_or_default().to_owned();
+        let id = to
+            .split_once(&format!("/admin/{screen}/"))
+            .and_then(|(_, rest)| rest.strip_suffix("/edit"));
+        assert!(
+            id.is_some_and(|id| id.parse::<i64>().is_ok()),
+            "it leads to {to}: {}",
+            self.text()
+        );
+
+        self
+    }
+}
+
 /// Saves an entry through the admin's edit screen, without saying what the form showed.
 pub async fn save(
     app: &Application,

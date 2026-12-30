@@ -628,7 +628,7 @@ async fn each_capability_is_asked_for_by_name(app: Application) -> laravel::Resu
     let pubs = enter(&app, "Pub").await;
     add(&app, &pubs, "posts", &[("title", "Pub's own"), ("status", "publish")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     assert_eq!(titled("Pub's own").await?.status, Status::Publish);
     visit(&app, &pubs, &edit(&published)).await.assert_forbidden();
     // Published, it is shut to its own author, who may not edit what is published.

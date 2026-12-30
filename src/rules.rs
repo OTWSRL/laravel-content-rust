@@ -107,6 +107,11 @@ impl Standing {
         self.status == Status::Publish && self.due(now)
     }
 
+    /// Whether the entry is published for a later time than `now`.
+    pub(crate) fn is_scheduled(&self, now: Timestamp) -> bool {
+        self.status == Status::Publish && !self.due(now)
+    }
+
     pub(crate) fn in_trash(&self) -> bool {
         self.status == Status::Trash
     }

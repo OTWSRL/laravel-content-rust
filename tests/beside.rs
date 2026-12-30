@@ -207,7 +207,7 @@ async fn a_type_that_a_query_changed_counts_at_once(app: Application) -> laravel
     becomes(default, "colour").await?;
     add(&app, &eves, "posts", &[("title", "Three"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     let new = term(CATEGORY, "Uncategorized").await?;
     assert_ne!(new, default);
     assert_eq!(carried(titled("Three").await?.id).await?, [new]);
@@ -746,7 +746,7 @@ async fn a_change_the_application_never_ends_is_given_up(app: Application) -> la
         &[("title", "Another"), ("status", "draft"), ("tags", "Rust")],
     )
     .await
-    .assert_redirect_to("/admin/posts");
+    .assert_added("posts");
     titled("Another").await?;
 
     add(&app, &eves, "tags", &[("name", FOR_EVER)]).await.assert_redirect();

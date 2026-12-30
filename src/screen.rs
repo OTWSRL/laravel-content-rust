@@ -542,6 +542,11 @@ impl<U: AdminUser> Resource for Entries<U> {
         true
     }
 
+    /// As in WordPress: whoever saves a draft goes on writing it.
+    fn opens_added(&self) -> bool {
+        true
+    }
+
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
         form::create::<U>(self.kind, request, values).await
     }

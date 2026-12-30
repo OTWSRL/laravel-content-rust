@@ -63,6 +63,7 @@ pub async fn with_a_site(
 ) -> laravel::Result<()> {
     let (connection, url) = database();
     if connection == "sqlite" {
+        eprintln!("One writer at a time on SQLite: this test runs on PostgreSQL, MySQL and MariaDB.");
         return Ok(());
     }
     let there = on(&connection, url.clone()).create();

@@ -116,7 +116,7 @@ async fn deletes_and_goes_on(app: &Application) -> laravel::Result<()> {
         &[("title", "New"), ("status", "draft"), ("tags", "Rust, Go")],
     )
     .await;
-    new.assert_redirect_to("/admin/posts");
+    new.assert_added("posts");
     save(
         app,
         &eves,
@@ -239,7 +239,7 @@ async fn deletes_beside(app: &Application, versions: &[&str], wait: &[&str], go:
     let begun = Instant::now();
     add(app, &sessions[0], "posts", &[("title", "New"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/posts");
+        .assert_added("posts");
     assert!(begun.elapsed() < at_once, "an add waited");
     for title in go {
         let (said, after) = says(&sessions[0], title).await;
@@ -797,9 +797,7 @@ async fn a_default_category_that_goes_as_it_is_needed_is_made_anew() -> laravel:
         account_as("Eve", "editor").await?;
         let eves = enter(app, "Eve").await;
         let first = [("title", "One"), ("status", "draft")];
-        add(app, &eves, "posts", &first)
-            .await
-            .assert_redirect_to("/admin/posts");
+        add(app, &eves, "posts", &first).await.assert_added("posts");
         let category = "content_category";
         let was = term(category, "Uncategorized").await?;
         db::table("content_terms")
@@ -814,9 +812,7 @@ async fn a_default_category_that_goes_as_it_is_needed_is_made_anew() -> laravel:
         }));
         tokio::time::sleep(Duration::from_millis(500)).await;
         let second = [("title", "Two"), ("status", "draft")];
-        add(app, &eves, "posts", &second)
-            .await
-            .assert_redirect_to("/admin/posts");
+        add(app, &eves, "posts", &second).await.assert_added("posts");
         deletes.await??;
         let now = term(category, "Uncategorized").await?;
         assert_ne!(now, was);
@@ -1300,7 +1296,7 @@ async fn a_change_of_many_holds_those_and_no_others() -> laravel::Result<()> {
                     let holds = before - is_free().await?.len();
                     let begun = Instant::now();
                     let new = [("title", "Cy's"), ("status", "draft")];
-                    add(app, &cys, "posts", &new).await.assert_redirect_to("/admin/posts");
+                    add(app, &cys, "posts", &new).await.assert_added("posts");
                     let waited = begun.elapsed();
                     let _ = let_go.send(());
 
@@ -1362,7 +1358,7 @@ async fn a_deletion_that_waits_keeps_no_new_post() -> laravel::Result<()> {
                 for title in ["One", "Another"] {
                     let begun = Instant::now();
                     let new = [("title", title), ("status", "draft"), ("tags", "New")];
-                    add(app, &cys, "posts", &new).await.assert_redirect_to("/admin/posts");
+                    add(app, &cys, "posts", &new).await.assert_added("posts");
                     assert!(begun.elapsed() < Duration::from_secs(3), "{screen}: a new post waited");
                 }
                 assert!(is_there().await?, "{screen}: the deletion waits");

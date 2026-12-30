@@ -141,7 +141,7 @@ async fn a_form_opened_before_someone_elses_change_saves_nothing(app: Applicatio
     saved.assert_redirect_to(&edit);
     assert_eq!(
         notice(&app, &saved, &edit).await,
-        json!({ "kind": "success", "message": "Post updated." })
+        json!({ "kind": "success", "message": "Post submitted." })
     );
     assert_eq!(stored(entry.id).await?.unwrap().title, "Minutes, by Eve");
 

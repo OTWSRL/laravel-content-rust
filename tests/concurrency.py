@@ -31,6 +31,7 @@ import json
 import os
 import queue
 import random
+import re
 import shlex
 import signal
 import socket
@@ -313,9 +314,14 @@ def fields(title, status="draft", **more):
     return form
 
 
+def is_added(status, location, screen="posts"):
+    """Whether an answer leads into the form of an entry that was added."""
+    return status == 302 and re.search(rf"/admin/{screen}/\d+/edit$", location) is not None
+
+
 def add(session, title, status="draft", screen="posts", **more):
     status_code, location = call(session, "POST", f"/admin/{screen}", fields(title, status, **more))
-    assert status_code in (302, 303) and location.endswith(f"/admin/{screen}"), (title, status_code, location)
+    assert is_added(status_code, location, screen), (title, status_code, location)
     return int(one(f"select id from {TABLE} where title = '{title}'"))
 
 
@@ -775,7 +781,7 @@ def many_adds_of_one_title(number):
     eves = login("editor@example.test")
     title = f"{RUN} same {number}"
     answers = at_once(12, lambda _: call(eves, "POST", "/admin/posts", fields(title, "publish")))
-    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    added = sum(1 for status, location in answers if is_added(status, location))
     told = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
     slugs = sql(f"select public_slug from {TABLE} where title = '{title}'")
     expect(scenario, "every answer is an add or a message", added + told, 12)
@@ -787,7 +793,7 @@ def many_adds_of_one_title(number):
     drafts = f"{RUN} drafts {number}"
     answers = at_once(12, lambda _: call(eves, "POST", "/admin/posts", fields(drafts)))
     expect(scenario, "twelve drafts are twelve adds", sum(1 for status, location in answers
-                                                         if status == 302 and location.endswith("/admin/posts")), 12)
+                                                         if is_added(status, location)), 12)
     expect(scenario, "the drafts' slugs", sorted(set(sql(f"select slug from {TABLE} where title = '{drafts}'"))),
            [drafts.lower().replace(" ", "-")])
 
@@ -1645,7 +1651,7 @@ def one_new_tag_typed_on_many_posts_at_once(number):
     spelt = [str, str.upper, lambda name: name[:-3] + "\u200b" + name[-3:]]
     answers = at_once(12, lambda which: call(eves, "POST", "/admin/posts", fields(
         f"{title} {which}", tags=", ".join(random.sample([spelt[which % 3](name) for name in names], 3)))))
-    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    added = sum(1 for status, location in answers if is_added(status, location))
     told_so = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts/new"))
     expect(scenario, "every answer is an add or a message", added + told_so, 12)
     # The most tries a change has are three, and each time one of the twelve gets through.
@@ -1679,7 +1685,7 @@ def a_name_past_the_numbers_typed_at_once(number):
     expect(scenario, "its address and the last number are others'", len(has), 3)
     title = f"{RUN} past the numbers {number}"
     answers = at_once(8, lambda which: call(eves, "POST", "/admin/posts", fields(f"{title} {which}", tags=name)))
-    added = sum(1 for status, location in answers if status == 302 and location.endswith("/admin/posts"))
+    added = sum(1 for status, location in answers if is_added(status, location))
     # The most tries a change has are three, and each time one of the eight gets through.
     expect(scenario, f"some of them are added ({added})", added >= 3, True)
     key = hashlib.sha256(name.encode()).hexdigest()
@@ -2015,7 +2021,7 @@ def a_tag_deleted_while_a_post_is_added_with_it(number):
         lambda: call(eves, "POST", "/admin/posts", fields(title, tags=name)),
         f"delete from tags where id = {tag}")
     expect(scenario, "the add waited", waited, True)
-    expect(scenario, "its answer", (status, location.endswith("/admin/posts")), (302, True))
+    expect(scenario, "its answer", is_added(status, location), True)
     entry = posts_named(title)
     expect(scenario, "the post is there", len(entry), 1)
     made = [int(term) for term in sql(f"select tag_id from content_terms where slug = '{slug}'")]

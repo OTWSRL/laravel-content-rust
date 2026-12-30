@@ -90,7 +90,7 @@ async fn a_page_has_a_parent_and_an_order(app: Application) -> laravel::Result<(
         ],
     )
     .await
-    .assert_redirect_to("/admin/pages");
+    .assert_added("pages");
     let history = titled("History").await?;
     assert_eq!(
         (history.kind, history.parent_id, history.menu_order),
@@ -349,7 +349,7 @@ async fn pages_go_ten_levels_deep_and_no_deeper(app: Application) -> laravel::Re
             ],
         )
         .await
-        .assert_redirect_to("/admin/pages");
+        .assert_added("pages");
         line.push(titled(&format!("Level {level:02}")).await?.id);
     }
     assert_eq!(parent_of(line[9]).await?, Some(line[8]));

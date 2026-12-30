@@ -111,10 +111,10 @@ async fn a_new_entry_is_whose_it_is_said_to_be(app: Application) -> laravel::Res
         ("His", people.author.id.to_string(), people.author.id),
     ] {
         let sent = [("title", title), ("status", "publish"), ("author_id", &*chosen)];
-        add(&app, &eves, "posts", &sent)
-            .await
-            .assert_redirect_to("/admin/posts");
-        assert_eq!(titled(title).await?.author_id, whose, "{title}");
+        let answer = add(&app, &eves, "posts", &sent).await;
+        let added = titled(title).await?;
+        answer.assert_redirect_to(format!("/admin/posts/{}/edit", added.id));
+        assert_eq!(added.author_id, whose, "{title}");
     }
 
     // Somebody who writes their own is shown their name as before, and what they send of an author is nothing they have.
@@ -124,10 +124,9 @@ async fn a_new_entry_is_whose_it_is_said_to_be(app: Application) -> laravel::Res
     assert_eq!(form["values"]["author"], "Art");
     let editor = people.editor.id.to_string();
     let sent = [("title", "Not hers"), ("status", "draft"), ("author_id", &*editor)];
-    add(&app, &arts, "posts", &sent)
-        .await
-        .assert_redirect_to("/admin/posts");
+    let answer = add(&app, &arts, "posts", &sent).await;
     let his = titled("Not hers").await?;
+    answer.assert_redirect_to(format!("/admin/posts/{}/edit", his.id));
     assert_eq!(his.author_id, people.author.id);
     save(&app, &arts, "posts", his.id, &sent).await;
     assert_eq!(stored(his.id).await?.unwrap().author_id, people.author.id);

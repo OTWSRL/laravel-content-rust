@@ -13,7 +13,8 @@ use laravel::model::create;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
-    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Person, Values, fingerprint, look_in_turn, searched, seen, shown,
+    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Person, Values, fingerprint, look_in_turn, say_saved, searched,
+    seen, shown,
 };
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
@@ -787,7 +788,7 @@ impl Leaning<'_> {
 fn form_fields(
     kind: Kind,
     editing: &Editing,
-    current: Option<Status>,
+    current: Option<&Standing>,
     parents: Vec<(String, String)>,
     categories: Vec<(String, String, usize)>,
     pictures: bool,
@@ -795,10 +796,15 @@ fn form_fields(
 ) -> Vec<Field> {
     let config = laravel::config::config();
     let zone = &config.section::<crate::ContentConfig>().timezone;
+    // An entry that is published for a later time is as good as published, and is called what it is until then.
+    let is_scheduled = current.is_some_and(|entry| entry.is_scheduled(laravel::now().timestamp()));
     let statuses = editing
-        .statuses(current)
+        .statuses(current.map(|entry| entry.status))
         .into_iter()
-        .map(|status| (status.name(), status.label()));
+        .map(|status| match status {
+            Status::Publish if is_scheduled => (status.name(), "Scheduled"),
+            status => (status.name(), status.label()),
+        });
     let date = Field::date_time(DATE, "Publish on").side("Publish");
     let date = if editing.sets_date() {
         date.help(format!(
@@ -1024,7 +1030,7 @@ pub(crate) async fn fields<U: AdminUser>(
     } else {
         Vec::new()
     };
-    let current = entry.as_ref().map(|entry| entry.standing().status);
+    let current = entry.as_ref().map(|entry| entry.standing());
     let address = entry.as_deref().and_then(other_address);
     let library = actor.library().await?;
     // The add screen says who the author will be: whoever is adding.
@@ -1053,7 +1059,15 @@ pub(crate) async fn fields<U: AdminUser>(
             Some(field.required().initial(actor.id.to_string()))
         }
     };
-    let mut fields = form_fields(kind, &editing, current, parents, categories, library.is_some(), address);
+    let mut fields = form_fields(
+        kind,
+        &editing,
+        current.as_ref(),
+        parents,
+        categories,
+        library.is_some(),
+        address,
+    );
     // Only a form that is drawn shows the picture. An entry without one names nothing, and the
     // library isn't asked for that.
     if let (Some(library), Some(entry)) = (&library, &entry)
@@ -1646,9 +1660,36 @@ async fn added<U: AdminUser>(
             })
         });
 
-        Ok(slug_taken(added)?.map(|(entry, _)| entry.id.to_string()))
+        slug_taken(added)
     })
     .await
+    .map(|added| {
+        added.map(|(entry, _)| {
+            let (date, now) = (entry.published_at, laravel::now().timestamp());
+            say_saved(request, words(kind, entry.status, date, false, now));
+
+            entry.id.to_string()
+        })
+    })
+}
+
+/// What the page says of a save, as WordPress says it: by how the entry stands now, and of one that is public by whether it
+/// `was` that before.
+fn words(kind: Kind, status: Status, date: Timestamp, was: bool, now: Timestamp) -> String {
+    let entry = match kind {
+        Kind::Post => "Post",
+        Kind::Page => "Page",
+    };
+
+    match status {
+        Status::Draft => format!("{entry} draft updated."),
+        Status::Pending => format!("{entry} submitted."),
+        Status::Publish if date > now => {
+            format!("{entry} scheduled for: {}.", Zone::of_application().shown(date))
+        }
+        Status::Publish if !was => format!("{entry} published."),
+        _ => format!("{entry} updated."),
+    }
 }
 
 /// The parent a page's form shows, as a save's request read it before it held anything: the
@@ -1698,6 +1739,8 @@ enum Saved {
         entry: i64,
         status: Status,
         filed: Changed,
+        /// What the page says of it.
+        words: String,
         /// Whether what the entry said before went into its history.
         reworded: bool,
         /// Whose it was and whose it is, where that is somebody else's.
@@ -1839,15 +1882,7 @@ async fn save<U: AdminUser>(
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
         let pictures = actor.library().await?.is_some();
-        let fields = form_fields(
-            kind,
-            &editing,
-            Some(standing.status),
-            Vec::new(),
-            Vec::new(),
-            pictures,
-            None,
-        );
+        let fields = form_fields(kind, &editing, Some(&standing), Vec::new(), Vec::new(), pictures, None);
         let parent = showed.for_held(kind, &entry).await?;
         let default = match kind {
             Kind::Post if filed.categories.is_empty() => filing::default_category().await?,
@@ -1991,6 +2026,7 @@ async fn save<U: AdminUser>(
         entry: entry.id,
         status: asked,
         filed,
+        words: words(kind, asked, date, standing.is_public(now), now),
         reworded,
         given: (author_id != entry.author_id.0).then_some((entry.author_id.0, author_id)),
     })
@@ -2085,7 +2121,13 @@ pub(crate) async fn update<U: AdminUser>(
 
     Ok(match saved {
         Ok(Saved::Gone) => None,
-        Ok(_) => Some(Ok(())),
+        Ok(saved) => {
+            if let Saved::Done { words, .. } = saved {
+                say_saved(request, words);
+            }
+
+            Some(Ok(()))
+        }
         Err(invalid) => Some(Err(invalid)),
     })
 }

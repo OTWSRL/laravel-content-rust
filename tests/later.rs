@@ -133,7 +133,7 @@ async fn a_change_that_is_kept_is_answered_and_followed_as_made(app: Application
     assert_eq!(lines_about("an entry was changed").len(), 1);
     add(&app, &eves, "pages", &[("title", "About"), ("status", "draft")])
         .await
-        .assert_redirect_to("/admin/pages");
+        .assert_added("pages");
     assert_eq!(lines_about("an entry was added").len(), 1);
     for (screen, name) in [("tags", "Zig"), ("categories", "Sport")] {
         let kind = if screen == "tags" {
