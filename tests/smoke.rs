@@ -37,7 +37,7 @@ async fn an_editor_adds_a_post_and_finds_it_in_the_list(app: Application) -> lar
     assert_eq!(counts(&list)["publish"], 1);
     let form = page(&app, &eves, &format!("/admin/posts/{}/edit", entry.id)).await;
     assert_eq!(form["values"]["title"], "Hello World");
-    assert_eq!(form["values"]["author"], "Eve");
+    assert_eq!(form["values"]["author_id"], entry.author_id.to_string());
 
     Ok(())
 }
@@ -64,7 +64,8 @@ async fn the_screens_are_laid_out_as_wordpress_lays_out_a_post(app: Application)
     let eves = enter(&app, "Eve").await;
     let at = |key: &str, place: &str, group: &str| (key.to_owned(), place.to_owned(), group.to_owned());
 
-    // The title on top, its slug under it, the editor, and the three boxes at the side.
+    // The title on top, its slug under it, the editor, and the boxes at the side. The last is for whoever edits what others
+    // wrote; an author reads their own name there.
     let post = laid_out(&app, &eves, "/admin/posts/new").await;
     assert_eq!(
         post,
@@ -77,7 +78,7 @@ async fn the_screens_are_laid_out_as_wordpress_lays_out_a_post(app: Application)
             at("published_at", "side", "Publish"),
             at("categories", "side", "Categories"),
             at("tags", "side", "Tags"),
-            at("author", "row", ""),
+            at("author_id", "side", "Author"),
         ]
     );
     // The status tells the Publish box which of its values a draft, a review and a publication are.

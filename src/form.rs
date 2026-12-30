@@ -13,11 +13,12 @@ use laravel::model::create;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
-    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Values, fingerprint, look_in_turn, searched, seen, shown,
+    AdminUser, Field, Invalid, MAX_LOOKUP_OPTIONS, Person, Values, fingerprint, look_in_turn, searched, seen, shown,
 };
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
+use crate::author::{self, AUTHOR, AUTHOR_ID, NO_AUTHOR};
 use crate::bulk::rows_held_by_key;
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
@@ -41,7 +42,6 @@ const STATUS: &str = "status";
 const DATE: &str = "published_at";
 pub(crate) const PARENT: &str = "parent";
 const ORDER: &str = "menu_order";
-const AUTHOR: &str = "author";
 /// WordPress's own name for it, in its REST API.
 const FEATURED: &str = "featured_media";
 const FEATURED_LABEL: &str = "Featured image";
@@ -63,9 +63,6 @@ const NO_TITLE: &str = "(no title)";
 pub(crate) fn called(title: &str) -> &str {
     if title.chars().any(written) { title } else { NO_TITLE }
 }
-
-/// What stands in the Author field for an author who is gone, or isn't the admin's to show.
-const NO_AUTHOR: &str = "—";
 
 /// The entry an id in an address names, when the id is a key's own spelling: `7`, never ` 7`,
 /// `07` or `+7`. Anything else names nothing, so no database is left to read it its own way.
@@ -781,6 +778,9 @@ impl Leaning<'_> {
 /// `categories` are the choices of a post's Categories box. `pictures` says that the person may
 /// choose from the admin's library: nobody else's form has the featured image.
 ///
+/// The author is a name here, by which a save goes ([`shown_as`]). A form that is drawn for whoever may give the entry to
+/// somebody else has a box in its place.
+///
 /// `address` is the slug a published entry is found under when that is not its slug, which only
 /// something else can have stored: the slug field then says so. It is help, and no part of
 /// what a form is held to have shown.
@@ -866,6 +866,12 @@ fn form_fields(
     fields.push(Field::text(AUTHOR, "Author").disabled());
 
     fields
+}
+
+/// What stands for the field `key` where a save looks whether its form shows the entry as it is: for the choice of an author
+/// their name, which the form of somebody who may not choose one shows, and which every form did before there was a choice.
+pub(crate) fn shown_as(key: &str) -> Option<&'static str> {
+    (key == AUTHOR_ID).then_some(AUTHOR)
 }
 
 /// What the slug field says under it.
@@ -1021,6 +1027,32 @@ pub(crate) async fn fields<U: AdminUser>(
     let current = entry.as_ref().map(|entry| entry.standing().status);
     let address = entry.as_deref().and_then(other_address);
     let library = actor.library().await?;
+    // The add screen says who the author will be: whoever is adding.
+    let me = match id {
+        None => request.user::<U>().await?.map(|me| me.admin_name()),
+        Some(_) => None,
+    };
+    let author = match &entry {
+        _ if !editing.others => None,
+        // A save is sent none, and a form that never had the box asks for no author.
+        _ if !asks_for_a_form(request) => Some(author::field::<U>(kind, request, None).await?),
+        Some(entry) => {
+            let name = author::name_of::<U>(entry.author_id.0).await?;
+            let name = name.unwrap_or_else(|| NO_AUTHOR.to_owned());
+
+            Some(
+                author::field::<U>(kind, request, Some((entry.author_id.0, name)))
+                    .await?
+                    .required(),
+            )
+        }
+        None => {
+            let me = (actor.id, me.clone().unwrap_or_default());
+            let field = author::field::<U>(kind, request, Some(me)).await?;
+
+            Some(field.required().initial(actor.id.to_string()))
+        }
+    };
     let mut fields = form_fields(kind, &editing, current, parents, categories, library.is_some(), address);
     // Only a form that is drawn shows the picture. An entry without one names nothing, and the
     // library isn't asked for that.
@@ -1030,12 +1062,11 @@ pub(crate) async fn fields<U: AdminUser>(
     {
         fields = with_field(fields, FEATURED, |field| field.shows(picture));
     }
-    // The add screen says who the author will be: whoever is adding.
-    if id.is_none() {
-        let me: Option<U> = request.user().await?;
-        let name = me.map(|me| me.admin_name()).unwrap_or_default();
-        fields = with_field(fields, AUTHOR, |field| field.initial(name));
-    }
+    fields = with_field(fields, AUTHOR, |field| match author {
+        Some(author) => author,
+        None if id.is_none() => field.initial(me.unwrap_or_default()),
+        None => field,
+    });
 
     Ok(fields)
 }
@@ -1072,14 +1103,17 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let Some(entry) = opened(kind, request, id).await? else {
         return Ok(None);
     };
-    let sight = Actor::of(request)?.editing(kind).await?.sight();
-    let author = author_of::<U>(&entry).await?;
-    let parent = shown_parent(kind, request, sight, &entry).await?;
+    let editing = Actor::of(request)?.editing(kind).await?;
+    let author = author::name_of::<U>(entry.author_id.0).await?;
+    let parent = shown_parent(kind, request, editing.sight(), &entry).await?;
     let filed = shown_filing(kind, entry.id).await?;
 
     let mut values = values_of(kind, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
     if entry.standing().is_public(laravel::now().timestamp()) {
         values.extend(entry.public_slug.0.clone().map(|slug| (PUBLIC.to_owned(), slug)));
+    }
+    if editing.others {
+        values.insert(AUTHOR_ID.to_owned(), entry.author_id.0.to_string());
     }
 
     Ok(Some(values))
@@ -1440,12 +1474,20 @@ async fn add<U: AdminUser>(
     entered: &Entered,
     values: &Values,
     from: From,
+    author: Option<&Person>,
 ) -> laravel::Result<Result<(Entry, Changed), Invalid>> {
+    if let Err(invalid) = author::held(author).await? {
+        return Ok(Err(invalid));
+    }
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
         laravel::abort!(403);
     }
+    let author_id = match given_to::<U>(kind, &editing, author).await? {
+        Ok(given) => given.unwrap_or(actor.id),
+        Err(invalid) => return Ok(Err(invalid)),
+    };
     // A new entry holds no body yet: one that came through as "the stored text" is none.
     if !entered.body_stands(&actor, value(values, BODY), None).await? {
         return Ok(Err(Invalid::stale()));
@@ -1492,8 +1534,8 @@ async fn add<U: AdminUser>(
         body: value(values, BODY),
         excerpt: value(values, EXCERPT),
         status: asked,
-        // The author is whoever is signed in. Nothing the form sends names one.
-        author_id: actor.id,
+        // Whoever is signed in, unless they may edit other people's and chose somebody.
+        author_id: author_id,
         parent_id: parent_id,
         menu_order: menu_order,
         featured_media: featured_media,
@@ -1544,6 +1586,23 @@ pub(crate) async fn start<U: AdminUser>(
     added::<U>(kind, request, values, From::Typing).await
 }
 
+/// Whom the entry is given to, inside the change: asked of whoever saves it as they are now, and of the one who gets it. `None`
+/// where nobody was chosen, or the author it has.
+async fn given_to<U: AdminUser>(
+    kind: Kind,
+    editing: &Editing,
+    author: Option<&Person>,
+) -> laravel::Result<Result<Option<i64>, Invalid>> {
+    let Some(author) = author else {
+        return Ok(Ok(None));
+    };
+    if !editing.others {
+        laravel::abort!(403);
+    }
+
+    Ok(author::may_have::<U>(kind, author).await?.map(Some))
+}
+
 async fn added<U: AdminUser>(
     kind: Kind,
     request: &Request,
@@ -1551,23 +1610,28 @@ async fn added<U: AdminUser>(
     from: From,
 ) -> laravel::Result<Result<String, Invalid>> {
     let entered = actor::entered(request, Some(BODY)).await?;
+    let author = match author::asked::<U>(&values, entered.actor_id()).await? {
+        Ok(author) => author,
+        Err(invalid) => return Ok(Err(invalid)),
+    };
 
     actor::to_the_end(async move {
         let added = actor::change(Some(&entered), async |tx| {
-            Box::pin(add::<U>(tx, kind, &entered, &values, from)).await
+            Box::pin(add::<U>(tx, kind, &entered, &values, from, author.as_ref())).await
         })
         .await;
         // Said once the entry is kept, or may be, and by the task that added it.
         let added = added.and_then(|made| {
             made.said(|added, kept| {
                 let Ok((entry, filed)) = added else { return };
-                filed.told(entry.author_id, kept);
+                filed.told(entered.actor_id(), kept);
                 let [put, _] = filed.keys();
                 tracing::info!(
-                    actor = %entry.author_id,
+                    actor = %entered.actor_id(),
                     entry = %entry.id,
                     kind = kind.name(),
                     status = entry.status.name(),
+                    author = author.as_ref().map(Person::id),
                     put,
                     kept,
                     "Content: an entry was added"
@@ -1616,6 +1680,8 @@ struct Arrived<'a> {
     /// The entry's featured image when the request arrived: the admin judged what the form asks
     /// for only where it asks for another.
     featured: &'a str,
+    /// Who is to have the entry, where that is another author than it had then.
+    author: Option<&'a Person>,
 }
 
 /// What a save found once it held the entry and had read everything again.
@@ -1627,6 +1693,8 @@ enum Saved {
         filed: Changed,
         /// Whether what the entry said before went into its history.
         reworded: bool,
+        /// Whose it was and whose it is, where that is somebody else's.
+        given: Option<(i64, i64)>,
     },
     Gone,
     Refused(Invalid),
@@ -1644,6 +1712,7 @@ impl Saved {
             entry,
             status,
             filed,
+            given,
             ..
         } = self
         else {
@@ -1658,6 +1727,8 @@ impl Saved {
             status = status.name(),
             put,
             taken,
+            author_was = given.map(|(was, _)| was),
+            author = given.map(|(_, is)| is),
             kept,
             "Content: an entry was changed"
         );
@@ -1702,7 +1773,11 @@ async fn save<U: AdminUser>(
         drawn,
         showed,
         featured: arrived,
+        author,
     } = *request;
+    if let Err(invalid) = author::held(author).await? {
+        return Ok(Saved::Refused(invalid));
+    }
     let (entry, leaning) = match looked {
         None => {
             // One row, asked for as every held row is: in the order of the keys.
@@ -1781,6 +1856,10 @@ async fn save<U: AdminUser>(
             return Ok(Saved::Refused(Invalid::stale()));
         }
     }
+    let author_id = match given_to::<U>(kind, &editing, author).await? {
+        Ok(given) => given.unwrap_or(entry.author_id.0),
+        Err(invalid) => return Ok(Saved::Refused(invalid)),
+    };
     // What let the body through unfiltered is asked again, of the account as it is now and of
     // the body the held row has.
     if !entered
@@ -1863,7 +1942,7 @@ async fn save<U: AdminUser>(
         excerpt: excerpt,
         status: asked.name(),
         trashed_status: None::<String>,
-        author_id: entry.author_id.0,
+        author_id: author_id,
         parent_id: parent_id,
         menu_order: menu_order,
         featured_media: featured_media,
@@ -1906,6 +1985,7 @@ async fn save<U: AdminUser>(
         status: asked,
         filed,
         reworded,
+        given: (author_id != entry.author_id.0).then_some((entry.author_id.0, author_id)),
     })
 }
 
@@ -1930,6 +2010,10 @@ pub(crate) async fn update<U: AdminUser>(
         named: entry.parent_id.0.filter(|_| kind == Kind::Page),
         shown: shown_parent(kind, request, editing.sight(), &entry).await?,
     };
+    let author = match author::asked::<U>(values, entry.author_id.0).await? {
+        Ok(author) => author,
+        Err(invalid) => return Ok(Some(Err(invalid))),
+    };
     let (values, drawn, featured) = (values.clone(), seen(request).map(str::to_owned), entry.featured());
 
     let saved = actor::to_the_end(async move {
@@ -1939,6 +2023,7 @@ pub(crate) async fn update<U: AdminUser>(
             drawn: drawn.as_deref(),
             showed,
             featured: &featured,
+            author: author.as_ref(),
         };
         // The parent the page's row was last seen to name: as the request read it, and then as
         // each try found it.

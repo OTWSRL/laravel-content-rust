@@ -346,7 +346,13 @@ its author and its status as they are then:
 - Setting an entry to Published takes `publish_posts`. Without it, a published entry that the person may edit can
   stay published, and nothing else becomes so: restoring an entry from the Trash gives a draft. A status sent by
   hand that the person's form doesn't offer is refused.
-- The author of an entry is whoever added it. No form sets it.
+- The author of an entry is whoever added it. Whoever holds `edit_others_posts` (for a page `edit_others_pages`) has an
+  "Author" box on the form, as in WordPress, and gives the entry to somebody else there: the box has the present author, and
+  finds everybody by name who may write such an entry (`edit_posts`, `edit_pages`). By address it finds only for somebody who is
+  shown addresses (`list_users`). Everybody else is shown the author's name, and what a request of theirs says of an author
+  counts for nothing. Both are asked again inside the change, whoever gives and whoever gets it, once it holds the entry
+  (`a_save_goes_by_who_may_once_it_has_what_it_waited_for`). An author who may not write any more, or is gone, keeps the
+  entry until somebody else is chosen.
 - Filing a post, by ticking categories and by typing tags, is part of editing it and takes nothing more, as in
   WordPress: a contributor makes a new tag by typing it on a draft of their own. `manage_categories` is for the two
   screens, and for "+ Add Category" on a post's form, which an author's and a contributor's don't have. It is asked
@@ -1337,6 +1343,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
 | The list of pages, and with a search | 5, 6 | the first three of those, and the count |
 | A post's add screen | 3 | the categories, for the box and for the parents of a new one |
+| A search in the Author box | as the form it is asked of, and two more | who holds the capability, and those of them who are found |
 | A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |
 | A page's add screen | 3 | one page of parents to choose from |
 | A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history |
@@ -1361,6 +1368,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Putting it under another category, giving it a new tag, or taking some off, with the words it had | 14, 19, 13; and on MySQL and MariaDB one more for each after the first that is taken off |
 | What is typed, kept beside a post | 10; 8 beside a page |
 | What is typed, made a draft | as adding a post under no category |
+| Saving an entry and giving it to somebody else | four more: who it is, their account held, and whether they may write such entries, in two |
 | Restoring a version | 14: it reads the entry, the version and the person once, and saves |
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
@@ -1512,7 +1520,8 @@ bulk action the list's capability, and for an add or a save whose body came thro
 
 Adding, saving, trashing, restoring and deleting an entry each leave a line through `tracing`, at `info`, with the
 actor's id, the entry's id, the kind and the status or action, and nothing that was typed. The line of a post that
-was filed anew also has the keys of the categories and tags it was given (`put`) and lost (`taken`). Adding, saving
+was filed anew also has the keys of the categories and tags it was given (`put`) and lost (`taken`), and the line of an entry
+that was given to somebody has whose it was (`author_was`) and whose it is (`author`). Adding, saving
 and deleting a category or a tag leave a line each, with its key and its kind, and its slug when it is new: also for
 a tag that somebody made by typing it on a post, and for the default category, whose line says `actor=the
 application` where it was made for posts that nobody saved. When what was under a deleted category
@@ -1571,6 +1580,9 @@ added under a parent holds nothing.
   (`a_post_is_saved_while_a_category_is_deleted_slowly`). A change of a tag holds that tag. A category that is deleted
   while a post is put under it is deleted first, and the save is refused, or after, and its deletion files the post
   (`a_category_deleted_while_posts_are_put_under_it`).
+- **An entry that is given to somebody holds their account first,** and then the entry, so that nobody is given anything while
+  they are deleted. Where something else has the account the save lets go and begins again, for three seconds, and then says so
+  (`an_account_that_stays_held_is_said`). A save that leaves the author alone holds no account.
 - **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and
   finds it (`one_new_tag_typed_on_many_posts_at_once`: twelve posts at once with the same three new tags).
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
@@ -1734,7 +1746,7 @@ kept after that transaction first read something go right after it. Nobody else'
 event (raw SQL, a `delete` on a query) leaves what they typed, which nobody can open: `delete from content_autosaves
 where user_id = …` takes it away.
 
-Changing an entry's author is not in this version. If the application's keys can come round again (an import, a table
+If the application's keys can come round again (an import, a table
 that was emptied and refilled), a new user with an old key would be the author of the old user's entries, would be
 named on the versions they wrote, and would be offered what they typed where that is left: delete or reassign those
 entries when you delete a user.
@@ -1745,7 +1757,7 @@ Categories and tags of pages; quick edit; the most used categories; choosing
 which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
 version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
 for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
-package's are above); languages; changing an entry's author; private and password-protected posts; a "Mine" view; the
+package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; the
 pages above a page in its address; a preview of categories, tags or an image that aren't saved yet; sticky posts; page
 templates.
 

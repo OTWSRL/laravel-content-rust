@@ -14,6 +14,7 @@
 //! [`find_published`], and shows it however it likes.
 
 mod actor;
+mod author;
 mod bulk;
 pub mod capability;
 mod config;

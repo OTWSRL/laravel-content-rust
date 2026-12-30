@@ -118,7 +118,7 @@ impl Shelf {
 /// Categories and tags cost the list of posts two (the tree of categories for its filter, and
 /// what the page's posts are filed under), a new post one (the tree) and an edit form two. A page
 /// of the Pages screens runs what it ran before there were any.
-const PAGES: [(&str, usize); 16] = [
+const PAGES: [(&str, usize); 17] = [
     // The counts and months: one. The page of rows: one. Their authors' names: one. The
     // categories: one. What the rows are filed under: one.
     ("/admin/posts", 7),
@@ -134,6 +134,9 @@ const PAGES: [(&str, usize); 16] = [
     // The entry: one. Its author's name: one. The categories, and what it is filed under: two. How many
     // versions it has, and the person's own autosave: one for both.
     ("/admin/posts/{post}/edit", 7),
+    // A search in the Author box: who holds the capability, and those who are found. The author's name is
+    // the entry's own.
+    ("/admin/posts/{post}/edit?lookup=author_id&s=writer", 9),
     // The categories, which the form beside the list offers too: one. How many posts each of the
     // page has: one.
     ("/admin/categories", 4),
@@ -322,6 +325,7 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
         let other = format!("/admin/posts/{}/edit", ids[1]);
         let seen = page(&app, &eves, &other).await["seen"].as_str().unwrap().to_owned();
         let title = format!("Added in round {round}");
+        let whose = people.contributor.id.to_string();
         let published = format!("Published in round {round}");
         let mut with_seen = of_a_post(&[("title", "Saved"), ("status", "pending")]);
         with_seen.push(("seen".to_owned(), seen));
@@ -380,6 +384,14 @@ async fn a_change_runs_a_fixed_number_of_queries(app: Application) -> laravel::R
             (
                 "save a post from a form that says what it showed",
                 app.put(&other).form(with_seen),
+            ),
+            (
+                "give a post to somebody else",
+                app.put(&edit).form(of_a_post(&[
+                    ("title", "Saved again"),
+                    ("status", "draft"),
+                    ("author_id", &whose),
+                ])),
             ),
             (
                 "publish a post that was a draft",
@@ -714,7 +726,7 @@ fn bulk_form(action: &str, ids: &[i64]) -> Vec<(String, String)> {
 ///
 /// MySQL can't hand back the row it inserted, so the framework reads it: one more for an add.
 /// MariaDB can, as PostgreSQL and SQLite do.
-fn changes() -> [(&'static str, usize); 21] {
+fn changes() -> [(&'static str, usize); 22] {
     let read_back = usize::from(driver() == "mysql");
     let by_its_key = usize::from(matches!(driver().as_str(), "mysql" | "mariadb"));
 
@@ -742,6 +754,8 @@ fn changes() -> [(&'static str, usize); 21] {
         ("save a post with less than it had", 13 + by_its_key),
         // The author's name again, for what the form showed.
         ("save a post from a form that says what it showed", 13),
+        // Who is to have it, read, and held: two. Whether they may write, behind the holds: two.
+        ("give a post to somebody else", 15),
         // The slugs that are taken among what is published.
         ("publish a post that was a draft", 12),
         // The line of pages above the parent asked for, read once with nothing held, to judge

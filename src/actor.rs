@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::time::Instant;
 
 use laravel::db::{self, Transaction};
 use laravel::prelude::Request;
+use laravel::task::sleep;
+use laravel::time::ToSpan;
 use otwdesign_admin::{
-    Access, Action, AdminUser, Boxes, IntegerKey, Library, Made, Notice, Unmade, kept_as_stored, stored_as_written,
-    tried_within,
+    Access, Action, AdminUser, Boxes, Held, IntegerKey, Library, Made, Notice, Unmade, kept_as_stored,
+    stored_as_written, tried_within,
 };
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -25,7 +28,7 @@ pub(crate) struct Actor {
 }
 
 /// The key `id` stands for in the application's user model, when that model's key can hold it.
-fn key<U: AdminUser>(id: i64) -> Option<U::Key> {
+pub(crate) fn key<U: AdminUser>(id: i64) -> Option<U::Key> {
     <U::Key as IntegerKey>::spelled(&id.to_string())
 }
 
@@ -327,10 +330,21 @@ where
     F: AsyncFnOnce(&mut Transaction<'_>) -> laravel::Result<T> + Clone,
 {
     let settled = async |tx: &mut Transaction<'_>| filing::settled_after(change(tx)).await;
+    let Some(entered) = asked_by else {
+        return tried_within(TAKES, settled).await;
+    };
 
-    match asked_by {
-        Some(entered) => entered.actor.access.tried_within(TAKES, settled).await,
-        None => tried_within(TAKES, settled).await,
+    let began = Instant::now();
+    loop {
+        match entered.actor.access.tried_within(TAKES, settled.clone()).await {
+            // Something else has the account of whoever the entry is given to, for a moment. No two wait for as long: they
+            // would come back together.
+            Err(error) if error.is::<Held>() && began.elapsed().as_secs() < WAITS => {
+                let uneven = i64::from(began.elapsed().subsec_micros() % 120);
+                sleep((40 + uneven).milliseconds()).await;
+            }
+            made => return made,
+        }
     }
 }
 
@@ -361,6 +375,9 @@ where
 /// waits for its turn. The largest there are take less than one.
 const TAKES: u16 = 8;
 
+/// How long a change is begun again while something else has the account of the entry's next author, in seconds.
+const WAITS: u64 = 3;
+
 pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
     error
         .downcast_ref::<db::DatabaseError>()
@@ -378,6 +395,9 @@ pub(crate) fn server_error(error: &laravel::Error) -> Option<&db::ServerError> {
 pub(crate) fn not_now(error: &laravel::Error) -> Option<&'static str> {
     if error.is::<LeftBehind>() {
         return Some(LEFT_BEHIND);
+    }
+    if error.is::<Held>() {
+        return Some(AUTHOR_HELD);
     }
 
     Some(match Unmade::of(error)? {
@@ -406,6 +426,10 @@ pub(crate) fn on_the_list(error: laravel::Error, actor: i64, ids: &impl Debug) -
 const LEFT_BEHIND: &str = "What is left of a category or a tag that is gone is in the way of a new one, and nothing was \
      changed. If a backup is being put back, wait until that is through. Otherwise whoever runs the site takes it away \
      with `content:mend-tags --forget`.";
+
+/// What a person is told whose entry was to be given to somebody whose account something else is changing.
+const AUTHOR_HELD: &str = "Something else is changing the account of the author you chose. Nothing was changed: send it again \
+     in a minute.";
 
 /// What a person is told of a change that was given up after [`TAKES`] seconds.
 const TOO_LONG: &str = "This took too long and was given up. Nothing was changed: send it again.";

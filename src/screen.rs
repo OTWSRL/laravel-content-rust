@@ -22,7 +22,7 @@ use crate::rules::{Deleting, Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
-use crate::{bulk, form, history, unfiled};
+use crate::{author, bulk, form, history, unfiled};
 
 /// The key of the "All dates" filter.
 const MONTH: &str = "month";
@@ -519,10 +519,14 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// page itself or one under it, and whether the page fits. A look here would answer for a
     /// moment before the rows are held, which two moves at once get past, and would be one
     /// more statement on every move. So for a page's parent this passes the value on to that
-    /// look, which `create` and `update` both reach before anything is written, and for any
-    /// other key it says no.
+    /// look, which `create` and `update` both reach before anything is written. An author is
+    /// asked about there too, with their account held. For any other key it says no.
     async fn allows_choice(&self, _: &Request, _: Option<&str>, key: &str, _: &str) -> laravel::Result<bool> {
-        Ok(self.kind == Kind::Page && key == form::PARENT)
+        Ok(key == author::AUTHOR_ID || (self.kind == Kind::Page && key == form::PARENT))
+    }
+
+    fn shown_as(&self, key: &str) -> Option<&str> {
+        form::shown_as(key)
     }
 
     /// Yes: an add and a save read a body the admin's filter wrote back from the row, inside

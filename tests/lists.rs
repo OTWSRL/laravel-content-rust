@@ -330,7 +330,9 @@ async fn a_long_list_is_paged_and_an_author_who_is_gone_leaves_a_dash(app: Appli
     // An editor still opens the orphan, and its form says the same.
     let orphan = titled("Orphan").await?;
     let form = page(&app, &eves, &format!("/admin/posts/{}/edit", orphan.id)).await;
-    assert_eq!(form["values"]["author"], "—");
+    let author = form["fields"].as_array().unwrap().last().unwrap();
+    assert_eq!(author["key"], "author_id");
+    assert_eq!(author["options"], json!([[orphan.author_id.to_string(), "—"]]));
     // A page past the end leads back to the last one.
     visit(&app, &eves, "/admin/posts?paged=9")
         .await

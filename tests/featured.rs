@@ -103,7 +103,7 @@ async fn an_entrys_featured_image_is_chosen_replaced_and_removed() -> laravel::R
         let arts = enter(&app, "Art").await;
         let eves = enter(&app, "Eve").await;
         for (screen, kind, session) in [("posts", Kind::Post, &arts), ("pages", Kind::Page, &eves)] {
-            // The form that adds one: the box, empty, the last at the side.
+            // The form that adds one: the box, empty, the last at the side but for the author, whom only she chooses.
             pictures.asked();
             let props = page(&app, session, &format!("/admin/{screen}/new")).await;
             let box_of = field(&props);
@@ -126,7 +126,9 @@ async fn an_entrys_featured_image_is_chosen_replaced_and_removed() -> laravel::R
                 .iter()
                 .filter(|field| !field["group"].is_null())
                 .collect();
-            assert_eq!(sides.last().unwrap()["key"], "featured_media");
+            let last: Vec<&Value> = sides.iter().rev().map(|field| &field["key"]).take(2).collect();
+            assert_eq!(last.contains(&&json!("author_id")), screen == "pages");
+            assert_eq!(last[usize::from(screen == "pages")], "featured_media");
             assert_eq!(pictures.asked(), Vec::<String>::new());
 
             // Added with one, the entry has it: its form shows the picture, and so do the pages of

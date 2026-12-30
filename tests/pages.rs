@@ -57,7 +57,7 @@ async fn a_page_has_a_parent_and_an_order(app: Application) -> laravel::Result<(
             "published_at",
             "parent",
             "menu_order",
-            "author"
+            "author_id"
         ]
     );
     assert_eq!(
@@ -71,12 +71,12 @@ async fn a_page_has_a_parent_and_an_order(app: Application) -> laravel::Result<(
             "published_at",
             "categories",
             "tags",
-            "author"
+            "author_id"
         ]
     );
     // The parents offered are the pages there are, by title: none from the Trash, and no post.
     assert_eq!(options(&new, "parent"), ["Company", "Team"]);
-    assert_eq!(new["values"]["author"], "Eve");
+    assert_eq!(new["values"]["author_id"], eve.id.to_string());
 
     add(
         &app,
