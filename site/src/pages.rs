@@ -10,11 +10,12 @@
 
 use laravel::prelude::*;
 use laravel::view::Html;
+use otwdesign_admin::Library;
 use otwdesign_content::{
     Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
 };
 
-use crate::{pictures, seo};
+use crate::seo;
 
 /// `value` as text in a page, or inside a quoted attribute.
 fn text(value: &str) -> String {
@@ -119,7 +120,7 @@ pub async fn show_post(post: Entry) -> laravel::Result<Html> {
     Ok(Html::raw(format!(
         "{}{}{}{}",
         head(&post).await?,
-        written(&post),
+        written(&post).await?,
         links("In", "category", &filed.categories),
         links("Tagged", "tag", &filed.tags)
     )))
@@ -149,27 +150,29 @@ pub async fn page(Params(slug): Params<String>) -> laravel::Result<Html> {
 
 /// The page of `page`, for a visitor and for a preview.
 pub async fn show_page(page: Entry) -> laravel::Result<Html> {
-    Ok(Html::raw(written(&page)))
+    Ok(Html::raw(written(&page).await?))
 }
 
 /// What a post's page and a page's own have in common: the title, the picture, the excerpt and the text. Whatever
-/// is not there leaves no mark.
-fn written(entry: &Entry) -> String {
+/// is not there leaves no mark. The picture is asked of the admin's library, whichever package that came with: this
+/// site's own is `pictures.rs`.
+async fn written(entry: &Entry) -> laravel::Result<String> {
+    let pictures = Library::for_visitors(entry.featured_media.as_slice()).await?;
     let picture = entry
         .featured_media
-        .and_then(pictures::find)
-        .map(|picture| format!("<img src=\"{}\" alt=\"{}\">", picture.address, picture.name));
+        .and_then(|id| pictures.get(&id))
+        .map(|picture| format!("<img src=\"{}\" alt=\"{}\">", text(&picture.url), text(&picture.title)));
     let excerpt = Some(entry.excerpt.trim())
         .filter(|excerpt| !excerpt.is_empty())
         .map(|excerpt| format!("<p><em>{}</em></p>", text(excerpt)));
 
-    format!(
+    Ok(format!(
         "<h1>{}</h1>{}{}{}",
         text(&entry.title),
         picture.unwrap_or_default(),
         excerpt.unwrap_or_default(),
         entry.body
-    )
+    ))
 }
 
 /// `GET /category/{slug}`: the ten newest posts of a category and of those under it.

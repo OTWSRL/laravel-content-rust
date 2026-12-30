@@ -1,6 +1,6 @@
 //! A small library of pictures for the example, as any package may bring one: two that are part of the
 //! program. It is the admin's library, so a post's Featured image box chooses from it, and the site's pages
-//! ask it for the picture they show.
+//! ask the admin for the picture they show.
 
 use laravel::http::Response;
 use laravel::prelude::*;
@@ -31,7 +31,7 @@ static PICTURES: [Picture; 2] = [
 ];
 
 /// The picture `id`, when there is one: an id may name one that was deleted.
-pub fn find(id: i64) -> Option<&'static Picture> {
+fn find(id: i64) -> Option<&'static Picture> {
     PICTURES.iter().find(|picture| picture.id == id)
 }
 
@@ -74,6 +74,14 @@ impl Resource for Pictures {
 
     async fn attachment(&self, _: &Request, id: &str) -> laravel::Result<Option<Attachment>> {
         Ok(id.parse().ok().and_then(find).map(Picture::attachment))
+    }
+
+    /// Each of them is for everybody: `/pictures/{name}` asks nobody who they are.
+    async fn for_visitors(&self, ids: &[String]) -> laravel::Result<Vec<(String, Attachment)>> {
+        Ok(ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), id.parse().ok().and_then(find)?.attachment())))
+            .collect())
     }
 
     async fn list(&self, _: &Request, _: &ListQuery) -> laravel::Result<Listing> {

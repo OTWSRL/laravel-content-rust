@@ -1235,13 +1235,13 @@ let cloud = tags(45).await?;
 let counts = post_counts(&cloud.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
 ```
 
-The featured images of a page of posts, here with Media's library, whose `attachments` reads all of them in two
-queries. `featured_media` is an id and no promise: a picture that was deleted isn't among the answer.
+The featured images of a page of posts, asked of the admin's library, whichever package that came with. Media's reads all of
+them in two queries. `featured_media` is an id and no promise: a picture that was deleted isn't among the answer.
 
 ```rust
 let posts = published(Kind::Post).limit(20).get().await?;
 let ids: Vec<i64> = posts.iter().filter_map(|post| post.featured_media).collect();
-let pictures = otwdesign_media::attachments(&ids).await?;
+let pictures = otwdesign_admin::Library::for_visitors(&ids).await?;
 for post in &posts {
     if let Some(picture) = post.featured_media.and_then(|id| pictures.get(&id)) {
         // picture.url, picture.alt, picture.width, picture.height, picture.sizes
