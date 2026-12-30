@@ -57,8 +57,7 @@ fn character_sets(shape: &[String]) -> Vec<String> {
         .filter(|line| !line.starts_with("table "))
         .filter_map(|line| line.rsplit(' ').nth(1))
         .filter(|set| *set != "-")
-        // Older servers' name of it.
-        .map(|set| if set == "utf8" { "utf8mb3" } else { set }.to_owned())
+        .map(str::to_owned)
         .collect();
     sets.sort();
     sets.dedup();
