@@ -357,6 +357,31 @@ async fn somebody_behind_hundreds_of_addresses_is_found_by_name(app: Application
     Ok(())
 }
 
+/// What the README says of two authors with one name: a form goes by the name, as one from before there was a box does, and
+/// nothing on it looks different once the other Sam has the post.
+#[laravel::test(app = create)]
+async fn a_form_gives_the_entry_back_to_the_first_of_two_with_one_name(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let (one, other) = (account_as("Sam", "author").await?, account_as("Tom", "author").await?);
+    let names = db::table("accounts").filter(col("id").eq(other.id));
+    names.update(db::values! { name: "Sam" }).await?;
+    let eves = enter(&app, "Eve").await;
+    let post = plant(Kind::Post, &one, "Minutes", Status::Draft, moment(THEN)).await?;
+    let edit = format!("/admin/posts/{}/edit", post.id);
+    let shown = page(&app, &eves, &edit).await;
+
+    let its_row = db::table("content_entries").filter(col("id").eq(post.id));
+    its_row.update(db::values! { author_id: other.id }).await?;
+    let mut sent = form(&[("title", "By Eve"), ("status", "draft")]);
+    sent.push(("values[author_id]".to_owned(), one.id.to_string()));
+    sent.push(("seen".to_owned(), shown["seen"].as_str().unwrap().to_owned()));
+    app.put(&edit).with_cookies_from(&eves).form(sent).await;
+    let now = stored(post.id).await?.unwrap();
+    assert_eq!((now.author_id, &*now.title), (one.id, "By Eve"));
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn two_of_one_name_are_told_apart(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;

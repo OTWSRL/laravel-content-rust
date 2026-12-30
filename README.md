@@ -352,7 +352,9 @@ its author and its status as they are then:
   shown addresses (`list_users`). Everybody else is shown the author's name, and what a request of theirs says of an author
   counts for nothing. Both are asked again inside the change, whoever gives and whoever gets it, once it holds the entry
   (`a_save_goes_by_who_may_once_it_has_what_it_waited_for`). An author who may not write any more, or is gone, keeps the
-  entry until somebody else is chosen.
+  entry until somebody else is chosen. An open form knows the author by name: where an entry goes from one of two people who
+  have the same name to the other, a form that was opened before gives it back when it is saved, and nobody is told
+  (`a_form_gives_the_entry_back_to_the_first_of_two_with_one_name`).
 - Filing a post, by ticking categories and by typing tags, is part of editing it and takes nothing more, as in
   WordPress: a contributor makes a new tag by typing it on a draft of their own. `manage_categories` is for the two
   screens, and for "+ Add Category" on a post's form, which an author's and a contributor's don't have. It is asked
