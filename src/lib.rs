@@ -15,6 +15,7 @@
 
 mod actor;
 mod author;
+mod belongings;
 mod bulk;
 pub mod capability;
 mod config;
@@ -195,6 +196,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             route.get(&format!("/{}", form::SUGGESTED), suggest::names);
         });
         admin.resource(pages).icon("page").order(20);
+        // Who gets the entries of a user who is deleted.
+        admin.belongings(belongings::Written);
         admin.dashboard(dashboard::AtAGlance).dashboard(activity);
         // Where WordPress has it among its settings.
         admin.settings(settings::Reading).under("settings").order(20);

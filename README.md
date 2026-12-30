@@ -1738,8 +1738,14 @@ there is (see "Pages"):
 
 ## Deleting users
 
-An entry keeps its author's key: a deleted user's entries stay, with a dash for the author, and are still an editor's
-to open. So do the versions they wrote, with a dash for the name. What they typed and didn't save goes with them, in the
+Whoever deletes a user on the Users screen is told how much they wrote ("12 posts, 1 post in the Trash, 3 pages") and can give it
+to somebody else there. That is all of it: drafts, what is scheduled, the Trash, and rows this version doesn't know. Nothing
+else of an entry changes with it, its "last modified" neither. What the deleted user added in the very moment of the deletion
+can be missing from it, and stays as below.
+
+Otherwise, and wherever else a user is deleted, an entry keeps its author's key: it stays, with a dash for the author, and is
+still an editor's to open and to give to somebody. So do the versions they wrote, with a dash for the name, whoever has the
+entry. What they typed and didn't save goes with them, in the
 same transaction: the package listens for `Deleted` of the application's user model. On MySQL and MariaDB words that were
 kept after that transaction first read something go right after it. Nobody else's words wait for it, however long it takes
 (`a_user_deleted_in_a_long_transaction_stops_nobody`). A user who is deleted without that
@@ -1748,8 +1754,8 @@ where user_id = …` takes it away.
 
 If the application's keys can come round again (an import, a table
 that was emptied and refilled), a new user with an old key would be the author of the old user's entries, would be
-named on the versions they wrote, and would be offered what they typed where that is left: delete or reassign those
-entries when you delete a user.
+named on the versions they wrote, and would be offered what they typed where that is left: delete those entries or give them to
+somebody when you delete a user.
 
 ## Not in this version
 
