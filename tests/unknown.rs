@@ -197,9 +197,14 @@ fn is_row(row: &Value, id: i64) -> bool {
         .map_or_else(|| row["id"].as_i64() == Some(id), |key| key.parse() == Ok(id))
 }
 
-/// What the site is handed, by both of its functions, and how many it counts.
+/// What the site is handed, by both of its functions, and how many it counts. Without the bodies it is the same entries.
 async fn site(kind: Kind) -> laravel::Result<(Vec<String>, u64)> {
     let entries = published(kind).get().await?;
+    let in_brief = published(kind).in_brief().await?;
+    assert_eq!(
+        in_brief.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    );
 
     Ok((
         entries.into_iter().map(|entry| entry.title).collect(),

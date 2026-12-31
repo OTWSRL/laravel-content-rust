@@ -234,6 +234,23 @@ pub async fn post_counts(ids: &[i64]) -> laravel::Result<BTreeMap<i64, u64>> {
 ///
 /// Returns the database's error when the query fails.
 pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
+    filed_by_key(&entries.iter().map(|entry| entry.id).collect::<Vec<_>>()).await
+}
+
+/// The same for the entries whose keys are `ids`, as a list [in brief](Published::in_brief) has them.
+///
+/// ```ignore
+/// let posts = published(Kind::Post).limit(10).in_brief().await?;
+/// let filed = otwdesign_content::filed_by_key(&posts.iter().map(|post| post.id).collect::<Vec<_>>()).await?;
+/// ```
+///
+/// It asks no more of an entry than its key: one that isn't public is answered for too, so hand in what
+/// [`published`](crate::published) gave.
+///
+/// # Errors
+///
+/// Returns the database's error when the query fails.
+pub async fn filed_by_key(ids: &[i64]) -> laravel::Result<BTreeMap<i64, Filed>> {
     #[derive(db::FromRow)]
     struct Link {
         entry: i64,
@@ -243,10 +260,10 @@ pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
         slug: Loose<String>,
     }
 
-    if entries.is_empty() {
+    if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let ids: HashSet<i64> = entries.iter().map(|entry| entry.id).collect();
+    let ids: HashSet<i64> = ids.iter().copied().collect();
     let (pivot, locale) = (term::pivot(), term::locale());
     let links = pivot
         .of_entries()

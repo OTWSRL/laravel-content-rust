@@ -16,6 +16,7 @@
 mod actor;
 mod author;
 mod belongings;
+mod brief;
 mod bulk;
 pub mod capability;
 mod config;
@@ -52,10 +53,11 @@ use otwdesign_admin::{AdminUser, RegistersAdmin, begin_again};
 
 use on_site::{Page, Site};
 
+pub use brief::Brief;
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
-pub use reading::{Filed, Term, TermLink, categories, filed, find_term, post_counts, tags};
+pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_term, post_counts, tags};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use term::TermKind;

@@ -465,10 +465,14 @@ pub(crate) fn of_kind(kind: Kind) -> Condition {
 /// The published entries of one kind, newest first: what the application's own pages may show.
 /// It is what [`published`] returns.
 ///
-/// It is a query, so that a page takes only what it shows. [`get`](Self::get) reads it.
+/// It is a query, so that a page takes only what it shows. [`get`](Self::get) reads the entries whole, and
+/// [`in_brief`](Self::in_brief) without their bodies.
 #[derive(Debug, Clone)]
 pub struct Published {
-    entries: Builder<Entry>,
+    /// What an entry has to be: public first, and then whatever narrows it.
+    conditions: Vec<Condition>,
+    limit: Option<u64>,
+    offset: Option<u64>,
 }
 
 impl Published {
@@ -476,31 +480,49 @@ impl Published {
     /// `Entry::author_id.eq(7)`. It is handed nothing more by doing so.
     #[must_use]
     pub fn filter(mut self, condition: impl IntoCondition) -> Self {
-        self.entries = self.entries.filter(condition);
+        self.conditions.extend(condition.into_condition());
         self
     }
 
     /// At most `entries` entries.
     #[must_use]
-    pub fn limit(mut self, entries: u64) -> Self {
-        self.entries = self.entries.limit(entries);
+    pub const fn limit(mut self, entries: u64) -> Self {
+        self.limit = Some(entries);
         self
     }
 
     /// Leaves out the first `entries` entries: with [`limit`](Self::limit), a later page.
     #[must_use]
-    pub fn offset(mut self, entries: u64) -> Self {
-        self.entries = self.entries.offset(entries);
+    pub const fn offset(mut self, entries: u64) -> Self {
+        self.offset = Some(entries);
         self
     }
 
-    /// The entries.
+    /// These entries as `entries` reads them, a query for all there are.
+    pub(crate) fn of<M>(self, entries: Builder<M>) -> Builder<M> {
+        let mut entries = entries;
+        for condition in self.conditions {
+            entries = entries.filter(condition);
+        }
+        entries = entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc());
+        if let Some(limit) = self.limit {
+            entries = entries.limit(limit);
+        }
+        if let Some(offset) = self.offset {
+            entries = entries.offset(offset);
+        }
+
+        entries
+    }
+
+    /// The entries, whole: each with its body, of up to 500,000 characters. A page that shows no body takes
+    /// [`in_brief`](Self::in_brief).
     ///
     /// # Errors
     ///
     /// Returns the database's error when the query fails.
     pub async fn get(self) -> laravel::Result<Vec<Entry>> {
-        self.entries.get().await
+        self.of(Entry::query()).get().await
     }
 
     /// How many entries there are: the number for a page's "1 of 12". It counts what
@@ -510,7 +532,7 @@ impl Published {
     ///
     /// Returns the database's error when the query fails.
     pub async fn count(self) -> laravel::Result<u64> {
-        self.entries.count().await
+        self.of(Entry::query()).count().await
     }
 }
 
@@ -529,15 +551,15 @@ impl Published {
 #[must_use]
 pub fn published(kind: Kind) -> Published {
     Published {
-        entries: public_now(kind)
-            .order_by(Entry::published_at.desc())
-            .order_by(Entry::id.desc()),
+        conditions: vec![public_now(kind)],
+        limit: None,
+        offset: None,
     }
 }
 
-/// The entries of `kind` that are public now, in no order.
-fn public_now(kind: Kind) -> Builder<Entry> {
-    Entry::query().filter(of_kind(kind) & public_at(laravel::now().timestamp()))
+/// Entries of `kind` that are public now.
+fn public_now(kind: Kind) -> Condition {
+    of_kind(kind) & public_at(laravel::now().timestamp())
 }
 
 /// Whether `error` is MySQL's or MariaDB's refusal to hold a text against a column whose
@@ -588,7 +610,12 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     // index, and the database then goes straight to it by that index. Asked for "the newest,
     // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
     // twenty thousand posts).
-    let found = match public_now(kind).filter(Entry::public_slug.eq(slug)).get().await {
+    let found = Entry::query()
+        .filter(public_now(kind))
+        .filter(Entry::public_slug.eq(slug))
+        .get()
+        .await;
+    let found = match found {
         Ok(found) => found,
         // Text the table's character set can't hold is the slug of no entry in it.
         Err(error) if not_in_the_column(&error) => return Ok(None),

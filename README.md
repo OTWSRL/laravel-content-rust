@@ -1246,9 +1246,19 @@ pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
     Ok(Html::raw(format!("<h1>{}</h1>{}", text(&post.title), post.body)))
 }
 
-/// The ten newest posts.
+/// The ten newest posts, each with its body.
 let latest = published(Kind::Post).limit(10).get().await?;
+
+/// The same ten for a page that shows no body.
+let latest = published(Kind::Post).limit(10).in_brief().await?;
 ```
+
+**A list, a menu and a sitemap show no body: read them with `.in_brief()`.** It gives the same entries in the same
+order, by one statement as `.get()` does, each as a `Brief`: its key and kind, title, `public_slug`, excerpt, author,
+parent, place, featured image, and when it was published and last saved. A `Brief` has no `body` at all, where an `Entry`
+with its body left out would look like one whose body is empty. A body has up to 500,000 characters, so what this saves
+grows with them: five hundred posts of six kilobytes are 3.1 MB with their bodies and 150 kB without. WordPress's nearest
+is `'fields'` of `WP_Query`, which leaves the ids alone, or the ids with their parents.
 
 Categories and tags, each function one statement however much there is. A tag is among them once a post that is
 published has it: whoever may write a post can name a tag, and until the post is approved that name is nobody's to read.
@@ -1266,7 +1276,7 @@ let posts = published(Kind::Post).in_category(&slug).limit(10).get().await?;
 /// The posts with a tag. The two narrow the same query, and go together.
 let tagged = published(Kind::Post).tagged("rust").in_category("news").get().await?;
 
-/// What each post of a list is filed under, by the post's key.
+/// What each post of a list is filed under, by the post's key. For a list in brief: `filed_by_key(&ids)`.
 let filed = filed(&posts).await?;
 
 /// Every category with how deep it is, each after the one it is under; the forty-five tags that the most published
@@ -1280,7 +1290,7 @@ The featured images of a page of posts, asked of the admin's library, whichever 
 them in two queries. `featured_media` is an id and no promise: a picture that was deleted isn't among the answer.
 
 ```rust
-let posts = published(Kind::Post).limit(20).get().await?;
+let posts = published(Kind::Post).limit(20).in_brief().await?;
 let ids: Vec<i64> = posts.iter().filter_map(|post| post.featured_media).collect();
 let pictures = otwdesign_admin::Library::for_visitors(&ids).await?;
 for post in &posts {
@@ -1326,10 +1336,9 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
   print only as it was written ("A body is kept only as it was written").
 
 - `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
-  `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. Every entry it gives comes
-  whole, its body with it: there is no way yet to leave a column out, so a list of ten titles reads ten bodies,
-  of up to 500,000 characters each. Take no more entries than the page shows (`.limit(..)`), and never all of
-  them.
+  `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. `.get()` gives each
+  entry whole, with a body of up to 500,000 characters, and `.in_brief()` without it. Take no more entries than the
+  page shows (`.limit(..)`), and never all of them.
 - `find_published(kind, slug)` is one entry or `None`. An entry is found under its public slug's own spelling and
   no other, on all four databases: MySQL and MariaDB hold `Summer-Sale` and `summér-sale` for the slug
   `summer-sale`, and MariaDB `summer-sale ` with a space after it too, and the row they find is held against the

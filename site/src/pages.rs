@@ -12,7 +12,7 @@ use laravel::prelude::*;
 use laravel::view::Html;
 use otwdesign_admin::Library;
 use otwdesign_content::{
-    Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
+    Brief, Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
 };
 
 use crate::seo;
@@ -42,19 +42,18 @@ fn segment(value: &str) -> String {
         .collect()
 }
 
-/// Links to `posts`, in a list.
+/// Links to `posts`, in a list. It shows no body, so the pages with a list read none.
 ///
 /// An entry's address is its public slug, which is what `find_published` finds it by. It is the
 /// entry's slug when the admin wrote it, and whatever was stored when something else did: so it
 /// goes into the address as one segment of a path, whatever it holds.
-fn list(posts: &[Entry]) -> String {
+fn list(posts: &[Brief]) -> String {
     let links: String = posts
         .iter()
-        .filter_map(|post| Some((post.public_slug.as_deref()?, post)))
-        .map(|(address, post)| {
+        .map(|post| {
             format!(
                 "<li><a href=\"/blog/{}\">{}</a></li>",
-                segment(address),
+                segment(&post.public_slug),
                 text(&post.title)
             )
         })
@@ -79,7 +78,7 @@ fn links(said: &str, at: &str, terms: &[TermLink]) -> String {
 
 /// `GET /`: the ten newest posts, and the categories that have any.
 pub async fn home() -> laravel::Result<Html> {
-    let posts = published(Kind::Post).limit(10).get().await?;
+    let posts = published(Kind::Post).limit(10).in_brief().await?;
     let categories = categories().await?;
     let ids: Vec<i64> = categories.iter().map(|(category, _)| category.id).collect();
     let counts = post_counts(&ids).await?;
@@ -180,7 +179,7 @@ pub async fn category(Params(slug): Params<String>) -> laravel::Result<Html> {
     let Some(category) = find_term(TermKind::Category, &slug).await? else {
         laravel::abort!(404);
     };
-    let posts = published(Kind::Post).in_category(&slug).limit(10).get().await?;
+    let posts = published(Kind::Post).in_category(&slug).limit(10).in_brief().await?;
 
     Ok(archive(&category, &posts))
 }
@@ -190,12 +189,12 @@ pub async fn tag(Params(slug): Params<String>) -> laravel::Result<Html> {
     let Some(tag) = find_term(TermKind::Tag, &slug).await? else {
         laravel::abort!(404);
     };
-    let posts = published(Kind::Post).tagged(&slug).limit(10).get().await?;
+    let posts = published(Kind::Post).tagged(&slug).limit(10).in_brief().await?;
 
     Ok(archive(&tag, &posts))
 }
 
-fn archive(term: &Term, posts: &[Entry]) -> Html {
+fn archive(term: &Term, posts: &[Brief]) -> Html {
     Html::raw(format!(
         "<h1>{}</h1><p>{}</p>{}",
         text(&term.name),

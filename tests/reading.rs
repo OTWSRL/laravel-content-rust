@@ -10,7 +10,8 @@ use laravel::db::{self, col, values};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use otwdesign_content::{
-    Entry, Filed, Kind, Status, Term, TermKind, TermLink, categories, filed, find_term, post_counts, published, tags,
+    Brief, Entry, Filed, Kind, Published, Status, Term, TermKind, TermLink, categories, filed, filed_by_key, find_term,
+    post_counts, published, tags,
 };
 use serde_json::json;
 use spatie_tags::{HasTags, Tags};
@@ -68,7 +69,7 @@ async fn site(app: &Application) -> laravel::Result<Site> {
     })
 }
 
-async fn titles_of(entries: otwdesign_content::Published) -> laravel::Result<Vec<String>> {
+async fn titles_of(entries: Published) -> laravel::Result<Vec<String>> {
     Ok(entries.get().await?.into_iter().map(|entry| entry.title).collect())
 }
 
@@ -260,6 +261,124 @@ async fn what_a_list_of_posts_is_filed_under_is_one_statement(app: Application) 
     assert_eq!(filed(&[]).await?, BTreeMap::new());
     published(Kind::Post).get().await?;
     ran("the posts alone");
+
+    Ok(())
+}
+
+/// A list, a menu and a sitemap take the entries in brief: the same ones, by one statement that doesn't ask for a body.
+#[laravel::test(app = create)]
+async fn a_list_in_brief_is_the_same_list_without_the_bodies(app: Application) -> laravel::Result<()> {
+    site(&app).await?;
+    let mut close_by = titled("Close by").await?;
+    update!(close_by {
+        excerpt: "Around the <corner>",
+        featured_media: 12
+    })
+    .await?;
+    let above = plant(
+        Kind::Page,
+        &named("Eve").await?,
+        "Above",
+        Status::Publish,
+        moment("2026-12-01T08:00:00Z"),
+    )
+    .await?;
+    let mut under = plant(
+        Kind::Page,
+        &named("Eve").await?,
+        "Under",
+        Status::Publish,
+        moment("2026-12-02T08:00:00Z"),
+    )
+    .await?;
+    update!(under {
+        parent_id: above.id,
+        menu_order: 3
+    })
+    .await?;
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&ran);
+    db::listen(move |query| {
+        seen.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(query.sql.clone());
+    });
+
+    let posts = || published(Kind::Post);
+    let lists: [(&str, Published, usize); 8] = [
+        ("the posts", posts(), 5),
+        ("the pages", published(Kind::Page), 2),
+        ("the second page of them", posts().offset(2).limit(2), 2),
+        ("a category's", posts().in_category("news"), 4),
+        ("a tag's", posts().tagged("web-dev").in_category("news"), 1),
+        (
+            "an author's",
+            posts().filter(Entry::author_id.eq(close_by.author_id)),
+            5,
+        ),
+        ("nobody's", posts().filter(Entry::author_id.eq(987_654)), 0),
+        ("a category's that isn't there", posts().in_category("News"), 0),
+    ];
+    for (which, list, many) in lists {
+        let whole = list.clone().get().await?;
+        ran.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let brief = list.in_brief().await?;
+        let ran = std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner));
+        assert_eq!(ran.len(), 1, "{which} ran:\n  {}", ran.join("\n  "));
+        let (asked_for, _) = ran[0].split_once(" from ").expect("a statement that reads");
+        assert!(asked_for.contains("excerpt"), "{asked_for}");
+        assert!(!asked_for.contains("body"), "{which} read the bodies: {asked_for}");
+        assert_eq!(whole.len(), many, "{which}");
+        assert_eq!(brief.len(), many, "{which}");
+        for (brief, entry) in brief.into_iter().zip(whole) {
+            // Each of its fields by name: a new one is held against the entry's own too, and none is a body.
+            let Brief {
+                id,
+                kind,
+                title,
+                public_slug,
+                excerpt,
+                author_id,
+                parent_id,
+                menu_order,
+                featured_media,
+                published_at,
+                updated_at,
+            } = brief;
+            assert_eq!((id, kind, title), (entry.id, entry.kind, entry.title), "{which}");
+            assert_eq!(
+                (Some(public_slug), excerpt),
+                (entry.public_slug, entry.excerpt),
+                "{which}"
+            );
+            assert_eq!(
+                (author_id, parent_id, menu_order, featured_media),
+                (entry.author_id, entry.parent_id, entry.menu_order, entry.featured_media),
+                "{which}"
+            );
+            assert_eq!(
+                (published_at, updated_at),
+                (entry.published_at, entry.updated_at),
+                "{which}"
+            );
+        }
+    }
+
+    // As a template or a feed is handed it.
+    let list = posts().in_category("local-b").in_brief().await?;
+    let sent = serde_json::to_value(&list).expect("text and numbers");
+    assert_eq!(sent[2]["title"], "Close by");
+    assert_eq!(sent[2]["kind"], "post");
+    assert_eq!(sent[2]["public_slug"], "close-by");
+    assert_eq!(sent[2]["featured_media"], 12);
+    assert_eq!(sent[2].get("body"), None);
+    // What the list is filed under, by its keys.
+    let ids: Vec<i64> = list.iter().map(|post| post.id).collect();
+    let whole = posts().in_category("local-b").get().await?;
+    assert_eq!(filed_by_key(&ids).await?, filed(&whole).await?);
+    assert_eq!(filed_by_key(&ids).await?.len(), 3);
+    assert_eq!(filed_by_key(&[987_654, 987_654]).await?, BTreeMap::new());
+    assert_eq!(filed_by_key(&[]).await?, BTreeMap::new());
 
     Ok(())
 }
