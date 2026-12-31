@@ -312,8 +312,7 @@ pub async fn filed_by_key(ids: &[i64]) -> laravel::Result<BTreeMap<i64, Filed>> 
 
 impl Published {
     /// Only the entries under the category whose slug is `slug`, or under one below it, as
-    /// WordPress's page of a category shows them. It is still one query, and a slug that no
-    /// category has gives no entries.
+    /// WordPress's page of a category shows them. A slug that no category has gives no entries.
     #[must_use]
     pub fn in_category(self, slug: &str) -> Self {
         if !slug::is_plain(slug) {
@@ -358,7 +357,7 @@ impl Published {
             below = db::table(db::sub(below.distinct(), "branch")).select(["branch.tag_id"]);
         }
 
-        self.under(below)
+        self.under(TermKind::Category, below)
     }
 
     /// Only the entries with the tag whose slug is `slug`. A slug that no tag has gives none.
@@ -373,12 +372,28 @@ impl Published {
             .filter(col("content_terms.kind").eq(kind.name()) & col("content_terms.slug").eq(slug) & term::is_a(kind))
             .select(["content_terms.tag_id"]);
 
-        self.under(tag)
+        self.under(kind, tag)
+    }
+
+    /// These entries for a count on SQLite, with what they are filed under asked first.
+    ///
+    /// It judges an entry in the order that is written, and this it knows by the key alone. A count has no order to keep
+    /// either, so it may begin with those that are filed there, as it does with statistics where they are the least.
+    pub(crate) fn filed_first(mut self) -> Builder<Entry> {
+        let mut entries = Entry::query();
+        for narrowed in std::mem::take(&mut self.narrowed) {
+            match narrowed {
+                Narrowed::Under(_, terms) => entries = entries.filter(Entry::id.is_in(carriers(terms))),
+                Narrowed::By(_) => self.narrowed.push(narrowed),
+            }
+        }
+
+        self.of(entries)
     }
 
     /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
-    fn under(mut self, terms: Builder) -> Self {
-        self.narrowed.push(Narrowed::Under(terms));
+    fn under(mut self, kind: TermKind, terms: Builder) -> Self {
+        self.narrowed.push(Narrowed::Under(kind, terms));
         self
     }
 
@@ -420,6 +435,12 @@ pub(crate) fn carries_one(terms: Builder) -> Condition {
     if driver() == Some(Driver::Postgres) {
         return carries(terms);
     }
+
+    is_on_one(terms)
+}
+
+/// The same asked of each entry on every database, for a statement that has few to ask it of.
+pub(crate) fn is_on_one(terms: Builder) -> Condition {
     let pivot = term::pivot();
     let its = pivot
         .of_entries()

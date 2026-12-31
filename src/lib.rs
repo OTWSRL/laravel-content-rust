@@ -23,6 +23,7 @@ mod config;
 mod cut;
 mod dashboard;
 mod entry;
+mod few;
 mod filing;
 mod form;
 mod history;

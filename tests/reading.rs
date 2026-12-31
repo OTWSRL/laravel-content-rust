@@ -270,15 +270,18 @@ async fn what_a_list_of_posts_is_filed_under_is_one_statement(app: Application) 
             .unwrap_or_else(PoisonError::into_inner)
             .push(query.sql.clone());
     });
-    let ran = |what: &str| {
+    let ran_by = |what: &str, statements: usize| {
         let ran = std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner));
-        assert_eq!(ran.len(), 1, "{what} ran:\n  {}", ran.join("\n  "));
+        assert_eq!(ran.len(), statements, "{what} ran:\n  {}", ran.join("\n  "));
     };
+    let ran = |what: &str| ran_by(what, 1);
 
-    let posts: Vec<Entry> = published(Kind::Post).in_category("news").get().await?;
-    ran("a category's posts");
-    published(Kind::Post).tagged("rust").get().await?;
-    ran("a tag's posts");
+    // SQLite is asked first how many there are.
+    let of_a_page = if driver() == "sqlite" { 2 } else { 1 };
+    let posts: Vec<Entry> = published(Kind::Post).in_category("news").limit(10).get().await?;
+    ran_by("a category's posts", of_a_page);
+    published(Kind::Post).tagged("rust").limit(10).get().await?;
+    ran_by("a tag's posts", of_a_page);
     let filed_under = filed(&posts).await?;
     ran("what they are filed under");
     let link = |id: i64, name: &str, slug: &str| TermLink {
@@ -311,7 +314,7 @@ async fn what_a_list_of_posts_is_filed_under_is_one_statement(app: Application) 
     Ok(())
 }
 
-/// A list, a menu and a sitemap take the entries in brief: the same ones, by one statement that doesn't ask for a body.
+/// A list, a menu and a sitemap take the entries in brief: the same ones, by as many statements, none of which asks for a body.
 #[laravel::test(app = create)]
 async fn a_list_in_brief_is_the_same_list_without_the_bodies(app: Application) -> laravel::Result<()> {
     site(&app).await?;
@@ -365,15 +368,22 @@ async fn a_list_in_brief_is_the_same_list_without_the_bodies(app: Application) -
         ("nobody's", posts().filter(Entry::author_id.eq(987_654)), 0),
         ("a category's that isn't there", posts().in_category("News"), 0),
     ];
+    let ran = || std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner));
     for (which, list, many) in lists {
+        ran();
         let whole = list.clone().get().await?;
-        ran.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let statements = ran().len();
         let brief = list.in_brief().await?;
-        let ran = std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner));
-        assert_eq!(ran.len(), 1, "{which} ran:\n  {}", ran.join("\n  "));
-        let (asked_for, _) = ran[0].split_once(" from ").expect("a statement that reads");
-        assert!(asked_for.contains("excerpt"), "{asked_for}");
-        assert!(!asked_for.contains("body"), "{which} read the bodies: {asked_for}");
+        let ran = ran();
+        assert_eq!(ran.len(), statements, "{which} ran:\n  {}", ran.join("\n  "));
+        let asked_for: Vec<&str> = ran.iter().filter_map(|sql| Some(sql.split_once(" from ")?.0)).collect();
+        assert!(
+            asked_for.last().is_some_and(|asked| asked.contains("excerpt")),
+            "{asked_for:?}"
+        );
+        for asked in asked_for {
+            assert!(!asked.contains("body"), "{which} read the bodies: {asked}");
+        }
         assert_eq!(whole.len(), many, "{which}");
         assert_eq!(brief.len(), many, "{which}");
         for (brief, entry) in brief.into_iter().zip(whole) {

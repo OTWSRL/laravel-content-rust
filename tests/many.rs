@@ -5,7 +5,7 @@ mod common;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use common::*;
-use laravel::db::{self, col};
+use laravel::db::{self, col, values};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Entry, Kind, Status, TermKind, filed, post_counts, published};
@@ -150,19 +150,39 @@ async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
     Ok(steps.into_iter().map(|step| step.detail).collect())
 }
 
+/// A tag "Rust" and a category "News", each on one post more than a list reads by their keys.
+async fn many_under_both(app: &Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(app, "Eve").await;
+    let news = add_category(app, &eves, "News", None).await?;
+    let post = [("title", "One"), ("status", "publish"), ("tags", "Rust")];
+    add(app, &eves, "posts", &post).await.assert_redirect();
+    let rust = term(TermKind::Tag.name(), "Rust").await?;
+    let first = titled("One").await?.id;
+    for tag in [news, rust] {
+        let links: Vec<_> = (first + 1..=first + 101)
+            .map(|post| values! { tag_id: tag, taggable_id: post, taggable_type: "content_entry" })
+            .collect();
+        db::table("taggables").insert(links).await?;
+    }
+
+    Ok(())
+}
+
 /// The page of a tag or a category shows the newest of its entries. With statistics on 50,000 of them and 739,000 links
 /// SQLite read every entry of a wide one first and put them in order, for 75 to 87 ms. The `+` keeps it from beginning
 /// with those: it goes through the entries from the newest on, for 4.5 to 18 ms, and 21 at most where a tag is on few.
 /// So few rows as a test has don't show it, and this holds the statement to it.
 #[laravel::test(app = create)]
-async fn the_newest_entries_of_a_tag_are_read_first(_app: Application) -> laravel::Result<()> {
+async fn the_newest_entries_of_a_tag_are_read_first(app: Application) -> laravel::Result<()> {
+    many_under_both(&app).await?;
     let ran = heard();
     for of_it in [
         published(Kind::Post).tagged("rust"),
-        published(Kind::Post).in_category("uncategorized"),
+        published(Kind::Post).in_category("news"),
     ] {
         of_it.limit(10).get().await?;
-        let sql = ran().swap_remove(0);
+        let sql = ran().pop().expect("a list is a statement");
         assert_eq!(sql.contains("+content_entries.id in ("), driver() == "sqlite", "{sql}");
     }
 
@@ -243,20 +263,33 @@ async fn no_link_is_looked_for_more_than_once(app: Application) -> laravel::Resu
     Ok(())
 }
 
-/// The posts of one tag, or of one category, are found by the tag. SQLite has no statistics until somebody has it make
-/// them, and then began with every link of every entry.
+/// The posts of one tag, or of one category, are found by the tag, where it is on few and where it is on many. SQLite has no
+/// statistics until somebody has it make them, and then began with every link of every entry.
 #[laravel::test(app = create)]
 async fn the_posts_of_one_tag_are_found_by_the_tag(app: Application) -> laravel::Result<()> {
-    let _app = app;
     if driver() != "sqlite" {
         return Ok(());
     }
-    let ran = heard();
-    published(Kind::Post).tagged("rust").limit(10).get().await?;
-    published(Kind::Post).in_category("news").limit(10).get().await?;
-    let ran = ran();
-    assert_eq!(ran.len(), 2, "{ran:#?}");
-    for sql in &ran {
+    many_under_both(&app).await?;
+    let heard = heard();
+    let mut ran = Vec::new();
+    for (tag, category) in [("rust", "news"), ("on-nothing", "nothing-in-it")] {
+        published(Kind::Post).tagged(tag).limit(10).get().await?;
+        published(Kind::Post).in_category(category).limit(10).get().await?;
+        ran.extend(heard());
+    }
+    assert_eq!(ran.len(), 8, "how many it is on, and its posts: {ran:#?}");
+    // A count judges the rest of an entry only where it is on the tag, and may begin with those that are.
+    published(Kind::Post).tagged("rust").count().await?;
+    published(Kind::Post).in_category("news").count().await?;
+    let mut counts = heard();
+    counts.retain(|sql| sql.contains("content_entries"));
+    assert_eq!(counts.len(), 2, "{counts:#?}");
+    for sql in &counts {
+        let first = "select count(*) as aggregate from content_entries where content_entries.id in (select taggables.";
+        assert!(sql.starts_with(first), "{sql}");
+    }
+    for sql in ran.iter().chain(&counts) {
         let steps = steps(sql).await?;
         let of_links: Vec<&String> = steps.iter().filter(|step| step.contains("taggables")).collect();
         assert_eq!(of_links.len(), 1, "{sql}: {steps:#?}");

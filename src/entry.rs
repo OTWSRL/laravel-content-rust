@@ -6,9 +6,11 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::few::{Wanted, those_of};
 use crate::on_site::refuse_to_save;
 use crate::reading::carries;
 use crate::rules::{Sight, Standing};
+use crate::term::TermKind;
 use crate::when::Zone;
 
 /// The table every entry lives in, whatever its kind. It carries the package's own prefix, so
@@ -634,8 +636,8 @@ pub struct Published {
     /// The moment the list was asked for: what is public then is in it.
     pub(crate) now: Timestamp,
     pub(crate) narrowed: Vec<Narrowed>,
-    oldest_first: bool,
-    limit: Option<u64>,
+    pub(crate) oldest_first: bool,
+    pub(crate) limit: Option<u64>,
     offset: Option<u64>,
 }
 
@@ -644,8 +646,8 @@ pub struct Published {
 pub(crate) enum Narrowed {
     /// A condition of the entry's own.
     By(Condition),
-    /// What it is filed under: the entry carries one of these, a query for keys of Spatie's tags.
-    Under(Builder),
+    /// What it is filed under, a category or a tag: the entry carries one of these, a query for keys of Spatie's tags.
+    Under(TermKind, Builder),
 }
 
 impl Published {
@@ -694,7 +696,7 @@ impl Published {
         for narrowed in self.narrowed {
             entries = entries.filter(match narrowed {
                 Narrowed::By(condition) => condition,
-                Narrowed::Under(terms) => carries(terms),
+                Narrowed::Under(_, terms) => carries(terms),
             });
         }
         entries = if self.oldest_first {
@@ -715,11 +717,20 @@ impl Published {
     /// The entries, whole: each with its body, of up to 500,000 characters. A page that shows no body takes
     /// [`in_brief`](Self::in_brief).
     ///
+    /// It is one statement. In a category or with a tag a list without a limit, or with one above a hundred, takes a short
+    /// one before it, and on SQLite every list does.
+    ///
     /// # Errors
     ///
-    /// Returns the database's error when the query fails.
+    /// Returns the database's error when a query fails.
     pub async fn get(self) -> laravel::Result<Vec<Entry>> {
-        self.of(Entry::query()).get().await
+        let Some(keys) = self.within_terms(self.wanted()).await? else {
+            return self.of(Entry::query()).get().await;
+        };
+        let mut entries = whole(those_of(keys)).get::<Entry>().await?;
+        self.put_in_order(&mut entries, |entry| (entry.published_at, entry.id));
+
+        Ok(entries)
     }
 
     /// How many entries there are: the number for a page's "1 of 12". It counts what
@@ -727,8 +738,18 @@ impl Published {
     ///
     /// # Errors
     ///
-    /// Returns the database's error when the query fails.
+    /// Returns the database's error when a query fails.
     pub async fn count(self) -> laravel::Result<u64> {
+        // MariaDB begins with the least by itself where it has no order to keep.
+        if driver() != Some(Driver::MariaDb)
+            && let Some(keys) = self.within_terms(Wanted::Count).await?
+        {
+            return db::table(db::raw!("{keys} few")).count().await;
+        }
+        if driver() == Some(Driver::Sqlite) {
+            return self.filed_first().count().await;
+        }
+
         self.of(Entry::query()).count().await
     }
 }
@@ -775,6 +796,11 @@ pub(crate) fn not_in_the_column(error: &laravel::Error) -> bool {
         .downcast_ref::<db::DatabaseError>()
         .and_then(db::DatabaseError::as_server_error)
         .is_some_and(|server| matches!(server.mysql_errno, Some(1267 | 3988)))
+}
+
+/// `entries` with the columns an [`Entry`] is read from.
+fn whole(entries: Builder) -> Builder {
+    entries.select(ALL_BUT_THE_BODY).add_select(["body"])
 }
 
 /// The published entry of `kind` whose slug is `slug`, or `None`: there is none, or it isn't

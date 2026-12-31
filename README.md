@@ -270,6 +270,8 @@ unfinished. Look at its end and leave it.
   where it had the latest first. One click on "Date" shows them so again, and a second the oldest first. A site with more than
   2,000 pages keeps the list it has ("Pages"). A test of yours that goes by the order of the list, or by a dash in the name of a
   category, finds neither: the dashes are the admin's now, and the row says its `level`.
+- **A list in a category or with a tag takes one short statement more where it has no limit, or one above a hundred, and on SQLite
+  always** ("Categories and tags on the site"). A test of yours that counts the statements of such a page finds it.
 
 ## Upgrading from 0.2
 
@@ -1309,7 +1311,7 @@ let latest = published(Kind::Post).limit(10).in_brief().await?;
 ```
 
 **A list, a menu and a sitemap show no body: read them with `.in_brief()`.** It gives the same entries in the same
-order, by one statement as `.get()` does, each as a `Brief`: its key and kind, title, `public_slug`, excerpt, author,
+order, by as many statements as `.get()` takes, each as a `Brief`: its key and kind, title, `public_slug`, excerpt, author,
 parent, place, featured image, and when it was published and last saved. A `Brief` has no `body` at all, where an `Entry`
 with its body left out would look like one whose body is empty. A body has up to 500,000 characters, so what this saves
 grows with them: five hundred posts of six kilobytes are 3.1 MB with their bodies and 150 kB without. WordPress's nearest
@@ -1399,7 +1401,10 @@ every public page there is, without its body or excerpt, in the order of the men
 
 ### Categories and tags on the site
 
-Each function is one statement, however much there is. A tag is among them once a post that is
+Each function is one statement, however much there is. A list in a category or with a tag takes a short one more, for each of
+them at most, where it has no limit or one above a hundred, and on SQLite always; its `.count()` does so on SQLite alone.
+
+A tag is among them once a post that is
 published has it: whoever may write a post can name a tag, and until the post is approved that name is nobody's to read.
 A category is public as it is made, since only whoever holds `manage_categories` makes one.
 

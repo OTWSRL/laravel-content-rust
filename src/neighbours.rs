@@ -7,11 +7,9 @@ use serde::Serialize;
 
 use crate::brief::{Brief, in_brief};
 use crate::entry::{Entry, Narrowed, Published, TABLE, driver, earliest, latest, public_by_its_date, public_now};
+use crate::few::FEW;
 use crate::reading::{carriers, carries_one};
 use crate::term;
-
-/// A category or a tag that no more entries than these carry has its neighbours found among them, by their keys.
-const FEW: usize = 100;
 
 /// The entries on both sides of one, as [`Published::next_to`] finds them: what a post's page links to at its foot.
 /// Each is `None` where there is none.
@@ -62,15 +60,15 @@ impl Published {
             .iter()
             .filter_map(|narrowed| match narrowed {
                 Narrowed::By(_) => None,
-                Narrowed::Under(terms) => Some(carriers(terms.clone())),
+                Narrowed::Under(_, terms) => Some(carriers(terms.clone())),
             })
             .reduce(|links, others| links.filter(col(&*entry).is_in(others)));
         let Some(links) = links else {
             return Ok(None);
         };
-        let few: Vec<(i64,)> = links.limit(FEW as u64 + 1).get().await?;
+        let few: Vec<(i64,)> = links.limit(FEW + 1).get().await?;
 
-        Ok((few.len() <= FEW).then(|| few.into_iter().map(|(key,)| key).collect()))
+        Ok((few.len() as u64 <= FEW).then(|| few.into_iter().map(|(key,)| key).collect()))
     }
 
     /// The neighbours of `entry` among those with these keys.
@@ -170,7 +168,7 @@ impl Published {
         for narrowed in self.narrowed.clone() {
             others = others.filter(match narrowed {
                 Narrowed::By(condition) => condition,
-                Narrowed::Under(terms) => carries_one(terms),
+                Narrowed::Under(_, terms) => carries_one(terms),
             });
         }
 

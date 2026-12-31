@@ -138,6 +138,12 @@ async fn every_way_of_asking_finds_the_same_entries(app: Application) -> laravel
     let ada = account_as("Ada", "administrator").await?;
     let adas = enter(&app, "Ada").await;
     let category = add_category(&app, &adas, "Filed", None).await?;
+    // This one has the same, and so many more that aren't there that it has not few.
+    let crowded = add_category(&app, &adas, "Crowded", None).await?;
+    let nobodys: Vec<_> = (987_001..=987_101)
+        .map(|key| values! { tag_id: crowded, taggable_id: key, taggable_type: "content_entry" })
+        .collect();
+    db::table("taggables").insert(nobodys).await?;
     let mut its_tags = Vec::new();
     for name in ["marked", "unseen"] {
         add(&app, &adas, "tags", &[("name", name)]).await.assert_redirect();
@@ -186,7 +192,7 @@ async fn every_way_of_asking_finds_the_same_entries(app: Application) -> laravel
         let post = plant(Kind::Post, &ada, &format!("Row {number}"), Status::Publish, at).await?;
         db::table(TABLE).filter(Entry::id.eq(post.id)).update(values).await?;
         // One tag is on all of them, and the other on those alone that nobody sees.
-        for term in [Some(category), Some(tag), (!is_public).then_some(unseen)]
+        for term in [Some(category), Some(crowded), Some(tag), (!is_public).then_some(unseen)]
             .into_iter()
             .flatten()
         {
@@ -212,6 +218,7 @@ async fn every_way_of_asking_finds_the_same_entries(app: Application) -> laravel
             posts().filter(Entry::id.gt(0)).limit(20),
         ),
         ("in a category", posts().in_category("filed").limit(20)),
+        ("in a category that has more", posts().in_category("crowded").limit(20)),
         ("with a tag", posts().tagged("marked").limit(20)),
     ] {
         assert_eq!(keys(list.clone().get().await?), public, "{way}");
@@ -233,7 +240,12 @@ async fn every_way_of_asking_finds_the_same_entries(app: Application) -> laravel
         found.extend(find_published(Kind::Post, slug).await?.map(|post| post.id));
     }
     assert_eq!(found, public, "by the address");
-    for narrowed in [posts(), posts().in_category("filed"), posts().filter(Entry::id.gt(0))] {
+    for narrowed in [
+        posts(),
+        posts().in_category("filed"),
+        posts().in_category("crowded"),
+        posts().filter(Entry::id.gt(0)),
+    ] {
         let mut beside = BTreeSet::new();
         let mut at = posts().limit(1).get().await?.pop();
         while let Some(post) = at {
@@ -267,6 +279,12 @@ async fn the_statements_are_the_ones_we_know(app: Application) -> laravel::Resul
     let post = plant(Kind::Post, &cara, "A post", Status::Publish, moment(AT)).await?;
     let adas = enter(&app, "Ada").await;
     let caras = enter(&app, "Cara").await;
+    // From a hundred and one on a category has many, and is asked for in another way.
+    let news = add_category(&app, &adas, "News", None).await?;
+    let links: Vec<_> = (1..=101)
+        .map(|key| values! { tag_id: news, taggable_id: key, taggable_type: "content_entry" })
+        .collect();
+    db::table("taggables").insert(links).await?;
     let queries = heard();
 
     let mut texts = Vec::new();
@@ -287,6 +305,12 @@ async fn the_statements_are_the_ones_we_know(app: Application) -> laravel::Resul
     say("published, further on");
     published(Kind::Post).in_category("news").limit(10).get().await?;
     say("published, in a category");
+    published(Kind::Post).in_category("news").get().await?;
+    say("published, all of a category");
+    published(Kind::Post).in_category("small").get().await?;
+    say("published, all of a category with few");
+    published(Kind::Post).in_category("news").count().await?;
+    say("published, counted in a category");
     published(Kind::Post)
         .filter(Entry::author_id.eq(7))
         .limit(10)

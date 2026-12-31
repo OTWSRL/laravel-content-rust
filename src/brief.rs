@@ -7,6 +7,7 @@ use serde::Serialize;
 #[cfg(doc)]
 use crate::entry::Entry;
 use crate::entry::{Kind, Published, TABLE};
+use crate::few::those_of;
 
 /// A published entry without its body, as [`Published::in_brief`] reads it.
 ///
@@ -43,8 +44,8 @@ pub struct Brief {
 }
 
 impl Published {
-    /// The entries without their bodies, in one statement as [`get`](Self::get), for a list, a menu or a sitemap. They
-    /// are the entries that `get` hands out, in the same order.
+    /// The entries without their bodies, for a list, a menu or a sitemap. They are the entries that [`get`](Self::get)
+    /// hands out, in the same order and by as many statements.
     ///
     /// ```ignore
     /// for post in published(Kind::Post).limit(10).in_brief().await? {
@@ -54,9 +55,15 @@ impl Published {
     ///
     /// # Errors
     ///
-    /// Returns the database's error when the query fails.
+    /// Returns the database's error when a query fails.
     pub async fn in_brief(self) -> laravel::Result<Vec<Brief>> {
-        in_brief(self.of(db::table(TABLE))).get().await
+        let Some(keys) = self.within_terms(self.wanted()).await? else {
+            return in_brief(self.of(db::table(TABLE))).get().await;
+        };
+        let mut entries = in_brief(those_of(keys)).get::<Brief>().await?;
+        self.put_in_order(&mut entries, |entry| (entry.published_at, entry.id));
+
+        Ok(entries)
     }
 }
 
