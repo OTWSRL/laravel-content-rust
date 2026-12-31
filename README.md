@@ -1390,8 +1390,9 @@ stops the start.
 - **A line without a beginning is no path.** Only something else than this package stores a page above itself, or, but for one
   moment ("Left as it is"), more than ten under each other. Such a page is at its slug alone.
 
-`path_of` asks nothing for a page at the top and one short statement for any other, so `find_page` is one statement or two:
-0.04 to 0.4 ms for the second, with 500 pages and with 5,000. For more than one path ask `page_tree`: it is one statement for
+`path_of` asks nothing for a page at the top and one short statement for any other: 0.04 to 0.4 ms, with 500 pages and with
+5,000. `find_page` is one statement for a page asked for at its path. A page under others that is asked for by its slug
+alone, as at an address it had before, takes that of `path_of` too. For more than one path ask `page_tree`: it is one statement for
 every public page there is, without its body or excerpt, in the order of the menu (`menu_order`, then the title), and takes up to
 3 ms for 500. A site with thousands keeps what it makes of them. In WordPress these are `get_page_by_path`,
 `get_page_uri`, and `get_pages` or `wp_list_pages`, whose HTML is the application's own here: `site/src/pages.rs` has a menu.

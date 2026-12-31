@@ -161,6 +161,26 @@ pub struct Entry {
     pub updated_at: Timestamp,
 }
 
+/// The columns an [`Entry`] is read from, without its body: for a statement that reads some entries whole and others not.
+pub(crate) const ALL_BUT_THE_BODY: [&str; 16] = [
+    "id",
+    "type",
+    "title",
+    "slug",
+    "public_slug",
+    "excerpt",
+    "status",
+    "trashed_status",
+    "author_id",
+    "parent_id",
+    "menu_order",
+    "featured_media",
+    "published_at",
+    "month",
+    "created_at",
+    "updated_at",
+];
+
 /// Lets an application read and write what an entry is tagged with through Spatie's own calls.
 impl spatie_tags::HasTags for Entry {
     type Tag = spatie_tags::Tag;
@@ -772,26 +792,14 @@ pub(crate) fn not_in_the_column(error: &laravel::Error) -> bool {
 ///
 /// Returns the database's error when the query fails.
 pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<Entry>> {
-    // PostgreSQL takes no text with a NUL in it, as a value or to compare with: no slug stored
-    // there has one, and asking for one would be an error instead of an answer.
-    if slug.contains('\0') {
-        return Ok(None);
-    }
     // Asked in no order and without a limit: one entry at most has the slug, by the unique
     // index, and the database then goes straight to it by that index. Asked for "the newest,
     // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
     // twenty thousand posts).
     let found = Entry::query()
         .filter(public_now(kind, laravel::now().timestamp()))
-        .filter(Entry::public_slug.eq(slug))
-        .get()
-        .await;
-    let found = match found {
-        Ok(found) => found,
-        // Text the table's character set can't hold is the slug of no entry in it.
-        Err(error) if not_in_the_column(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
+        .filter(Entry::public_slug.eq(slug));
+    let found = found_by_slug(slug, found.get()).await?;
 
     // The database compared the slug its own way. The entry's address is the one spelling it
     // is stored under: a page that answered at every spelling the database folds into it
@@ -799,6 +807,24 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     Ok(found
         .into_iter()
         .find(|entry| entry.public_slug.as_deref() == Some(slug)))
+}
+
+/// What `asked` finds by the public slug `slug`: nothing where no entry can have it, and then it may not be asked at all.
+pub(crate) async fn found_by_slug(
+    slug: &str,
+    asked: impl Future<Output = laravel::Result<Vec<Entry>>>,
+) -> laravel::Result<Vec<Entry>> {
+    // PostgreSQL takes no text with a NUL in it, as a value or to compare with: no slug stored
+    // there has one, and asking for one would be an error instead of an answer.
+    if slug.contains('\0') {
+        return Ok(Vec::new());
+    }
+
+    match asked.await {
+        // Text the table's character set can't hold is the slug of no entry in it.
+        Err(error) if not_in_the_column(&error) => Ok(Vec::new()),
+        found => found,
+    }
 }
 
 #[cfg(test)]

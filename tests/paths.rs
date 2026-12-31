@@ -406,6 +406,92 @@ async fn a_path_costs_one_statement_and_only_a_page_that_has_one_above_it() -> l
     Ok(())
 }
 
+/// Whether a page is asked for by its slug alone or with something before it, the answer is the same page, whole, at the
+/// same path, for every page there is: under others, below one that is hidden, in a ring, deeper than pages go, and stored
+/// otherwise. With something before it that is one statement, and none reads the body of a page above.
+#[laravel::test(app = create)]
+async fn whatever_stands_before_it_a_page_is_the_same_one(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let mut above = None;
+    for number in 0..13 {
+        above = Some(under(&eve, &format!("Deep {number:02}"), above).await?.id);
+    }
+    let hidden = under(&eve, "Hidden", Some(titled("Deep 01").await?.id)).await?;
+    under(&eve, "Below the hidden", Some(hidden.id)).await?;
+    set(hidden.id, values! { status: "draft", public_slug: None::<String> }).await?;
+    let planned = under(&eve, "Planned", None).await?;
+    set(planned.id, values! { published_at: moment(LATER) }).await?;
+    let itself = under(&eve, "Itself", None).await?;
+    set(itself.id, values! { parent_id: Some(itself.id) }).await?;
+    let one = under(&eve, "One", None).await?;
+    let two = under(&eve, "Two", Some(one.id)).await?;
+    under(&eve, "Below the ring", Some(two.id)).await?;
+    set(one.id, values! { parent_id: Some(two.id) }).await?;
+    let slash = under(&eve, "Slash", None).await?;
+    under(&eve, "Below a slash", Some(slash.id)).await?;
+    set(slash.id, values! { public_slug: "a/b" }).await?;
+    let old = under(&eve, "Old", None).await?;
+    under(&eve, "Below an old date", Some(old.id)).await?;
+    set(old.id, values! { created_at: moment("0999-12-31T00:00:00Z") }).await?;
+    let accented = under(&eve, "Accented", Some(titled("Deep 02").await?.id)).await?;
+    set(accented.id, values! { public_slug: "été" }).await?;
+    let post = plant(Kind::Post, &eve, "A post", Status::Publish, moment(NOW)).await?;
+    under(&eve, "Below a post", Some(post.id)).await?;
+
+    let slugs: Vec<Option<String>> = db::table(TABLE).order_by("id").pluck("public_slug").await?;
+    let mut slugs: Vec<String> = slugs.into_iter().flatten().collect();
+    slugs.extend(
+        [
+            "hidden",
+            "Été",
+            "ete",
+            "DEEP-03",
+            "deep-03 ",
+            "deep-0%",
+            "nobody",
+            "\u{1F600}",
+        ]
+        .map(str::to_owned),
+    );
+    let mut there = 0;
+    let heard = heard();
+    for slug in &slugs {
+        let whole = |found: Option<FoundPage>| {
+            found.map(|FoundPage { page, path, .. }| (serde_json::to_value(page).expect("it is serialized"), path))
+        };
+        let slug = slug.replace('%', "%25").replace('/', "%2F");
+        let alone = whole(find_page(&slug).await?);
+        for before in ["elsewhere", "deep-00", "hidden", "deep-00/deep-01", "%00", ""] {
+            heard();
+            let asked = format!("/{before}/{slug}");
+            assert_eq!(whole(find_page(&asked).await?), alone, "{asked}");
+            let ran = heard();
+            assert!(ran.len() <= 1, "{asked}: {ran:?}");
+            for sql in ran {
+                assert!(!sql.contains("content_entries.body,"), "{asked}: {sql}");
+                assert!(
+                    sql.contains("case when content_entries.public_slug = "),
+                    "{asked}: {sql}"
+                );
+            }
+        }
+        if let Some((page, path)) = alone {
+            there += 1;
+            assert_eq!(
+                page["body"],
+                format!("<p>{}</p>", page["title"].as_str().expect("a title"))
+            );
+            let there = find_page(&path).await?.expect("the page is at its path");
+            assert!(!there.moved && there.path == path, "{path}");
+        }
+    }
+    // Thirteen deep ones, five below something, the three of the rings and the accented one.
+    assert_eq!(there, 22);
+
+    Ok(())
+}
+
 /// The preview of a page, the link after a save and the pattern the browser fills in are what they were.
 #[laravel::test]
 async fn the_admin_links_to_a_page_by_its_path_and_previews_it_as_before() -> laravel::Result<()> {

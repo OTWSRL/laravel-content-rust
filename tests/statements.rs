@@ -106,8 +106,10 @@ async fn what_is_asked_for_never_stands_in_the_statement(app: Application) -> la
         }
         words.extend(quoted(sql).map(str::to_owned));
     }
+    // The empty text stands for the body of a page above the one that was asked for, which isn't read.
     let ours: &[&str] = match driver().as_str() {
         "postgres" => &[
+            "",
             "post",
             "page",
             "draft",
@@ -119,7 +121,7 @@ async fn what_is_asked_for_never_stands_in_the_statement(app: Application) -> la
         ],
         // What a column holds and how a date is spelled there are asked with words too: see the text below.
         "sqlite" => return Ok(()),
-        _ => &[],
+        _ => &[""],
     };
     let ours: BTreeSet<String> = ours.iter().map(|word| (*word).to_owned()).collect();
     assert_eq!(words, ours);

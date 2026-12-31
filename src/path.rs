@@ -11,7 +11,7 @@ use laravel::time::Timestamp;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
-use crate::entry::{Entry, Kind, TABLE, driver, find_published, public_now};
+use crate::entry::{ALL_BUT_THE_BODY, Entry, Kind, TABLE, driver, find_published, found_by_slug, of_kind, public_now};
 use crate::form::MAX_DEPTH;
 use crate::term::in_order;
 
@@ -88,12 +88,13 @@ fn path(line: &[&Step]) -> Option<String> {
         .then(|| slugs.join("/"))
 }
 
-/// The public pages above any whose parent is among `parents`, with those parents: one statement, however many pages.
-fn above(parents: Vec<i64>, now: Timestamp) -> laravel::Result<Builder> {
-    let steps = i64::try_from(MAX_DEPTH)?;
+/// The public ones among the pages that `first` holds for and the pages above each, `pages` of them at most, the first
+/// included: one statement, however many pages.
+fn upwards(first: db::Raw, pages: usize, now: Timestamp) -> laravel::Result<Builder> {
+    let steps = i64::try_from(pages)?;
     let line = db::raw!(
         "(with recursive line (id, above, step) as (\
-             select id, parent_id, 1 from content_entries where id in ({...parents}) \
+             select id, parent_id, 1 from content_entries where {first} \
              union \
              select higher.id, higher.parent_id, line.step + 1 \
              from content_entries higher join line on higher.id = line.above \
@@ -111,11 +112,31 @@ fn above(parents: Vec<i64>, now: Timestamp) -> laravel::Result<Builder> {
         _ => by_key(db::raw!("content_entries")),
     };
 
-    Ok(pages.filter(public_now(Kind::Page, now)).select([
+    Ok(pages.filter(public_now(Kind::Page, now)))
+}
+
+/// The public pages above any whose parent is among `parents`, with those parents.
+fn above(parents: Vec<i64>, now: Timestamp) -> laravel::Result<Builder> {
+    let line = upwards(db::raw!("id in ({...parents})"), MAX_DEPTH, now)?;
+
+    Ok(line.select([
         "content_entries.id",
         "content_entries.parent_id",
         "content_entries.public_slug",
     ]))
+}
+
+/// The public page with the slug `slug`, whole, and the public ones above it, without their bodies: nothing shows those,
+/// and one may be of 500,000 characters.
+fn with_those_above(slug: &str, now: Timestamp) -> laravel::Result<Builder> {
+    let its = of_kind(Kind::Page) & Entry::public_slug.eq(slug);
+    // One more than `above` reads, for the page itself.
+    let line = upwards(db::raw!("{its}"), MAX_DEPTH + 1, now)?;
+    let body = db::raw!("case when content_entries.public_slug = {slug} then content_entries.body else '' end");
+
+    Ok(line
+        .select(ALL_BUT_THE_BODY.map(|column| format!("{TABLE}.{column}")))
+        .add_select([db::expr(body).alias("body")]))
 }
 
 /// The paths of public pages, by their keys. It asks nothing where none has a parent, and has none for a page that no
@@ -146,16 +167,47 @@ pub(crate) async fn paths(pages: &[Step], now: Timestamp) -> laravel::Result<BTr
 ///
 /// Returns the database's error when the query fails.
 pub async fn path_of(page: &Entry) -> laravel::Result<Option<String>> {
-    let (Kind::Page, true, Some(slug)) = (page.kind, page.is_public(), &page.public_slug) else {
+    let Some(step) = step_of(page) else {
         return Ok(None);
-    };
-    let step = Step {
-        id: page.id,
-        parent_id: page.parent_id,
-        public_slug: slug.clone(),
     };
 
     Ok(paths(&[step], laravel::now().timestamp()).await?.remove(&page.id))
+}
+
+/// What a path is made of for `page`, or `None` where it is no public page.
+fn step_of(page: &Entry) -> Option<Step> {
+    let (Kind::Page, true, Some(slug)) = (page.kind, page.is_public(), &page.public_slug) else {
+        return None;
+    };
+
+    Some(Step {
+        id: page.id,
+        parent_id: page.parent_id,
+        public_slug: slug.clone(),
+    })
+}
+
+/// The public page with the slug `slug` and its path, by one statement for a page at the top and by two for any other.
+async fn at_the_top(slug: &str) -> laravel::Result<Option<(Entry, String)>> {
+    let Some(page) = find_published(Kind::Page, slug).await? else {
+        return Ok(None);
+    };
+
+    Ok(path_of(&page).await?.map(|path| (page, path)))
+}
+
+/// The same by one statement, which costs a page at the top more than its own does.
+async fn under_others(slug: &str) -> laravel::Result<Option<(Entry, String)>> {
+    let line = with_those_above(slug, laravel::now().timestamp())?;
+    let line = found_by_slug(slug, line.get::<Entry>()).await?;
+    let public: HashMap<i64, Step> = line.iter().filter_map(step_of).map(|step| (step.id, step)).collect();
+    // The spelling it is stored under alone, as `find_published` takes it.
+    let Some(page) = line.into_iter().find(|page| page.public_slug.as_deref() == Some(slug)) else {
+        return Ok(None);
+    };
+    let path = public.get(&page.id).and_then(|step| path(&self::line(step, &public)));
+
+    Ok(path.map(|path| (page, path)))
 }
 
 /// The page at `path`, and the path it is found at.
@@ -181,7 +233,7 @@ pub async fn path_of(page: &Entry) -> laravel::Result<Option<String>> {
 /// What stood before it is not judged: whether it named a page that isn't public, or one that never was, the answer is
 /// the same.
 ///
-/// For a page at the top it is the one statement of [`find_published`], and for any other one more.
+/// It is one statement for a page asked for at its path. One under others that is asked for by its slug alone takes one more.
 ///
 /// # Errors
 ///
@@ -201,11 +253,14 @@ pub async fn find_page(path: &str) -> laravel::Result<Option<FoundPage>> {
     let Some(slug) = parts.last().filter(|slug| is_a_part(slug)) else {
         return Ok(None);
     };
-    let Some(page) = find_published(Kind::Page, slug).await? else {
-        return Ok(None);
+    // Where an address names pages above it, the page is most likely under some.
+    let found = if parts.len() == 1 {
+        at_the_top(slug).await?
+    } else {
+        under_others(slug).await?
     };
 
-    Ok(path_of(&page).await?.map(|path| FoundPage {
+    Ok(found.map(|(page, path)| FoundPage {
         page,
         moved: !path.split('/').eq(parts.iter().map(|part| part.as_ref())),
         path,
