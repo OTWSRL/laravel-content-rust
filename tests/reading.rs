@@ -140,6 +140,52 @@ async fn posts_are_read_by_category_and_by_tag(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// A list that has nothing in it, asked for again and again. MySQL 8.0.19 ends at the second time where a union was planned in
+/// a part of the statement that turned out empty (Bug #30438038, mended in 8.0.20).
+#[laravel::test(app = create)]
+async fn a_list_with_nothing_in_it_can_be_asked_for_again(app: Application) -> laravel::Result<()> {
+    site(&app).await?;
+    let posts = |category| published(Kind::Post).in_category(category);
+    let later = Entry::query()
+        .filter(Entry::title.eq("Next week"))
+        .first()
+        .await?
+        .unwrap();
+    for turn in 1..=10 {
+        for (which, list) in [
+            ("none of them", posts("news").limit(0)),
+            ("a post that isn't there", posts("news").filter(Entry::id.eq(0))),
+            ("a tag that isn't there", posts("news").tagged("nowhere")),
+            (
+                "a tag that isn't there, ten at most",
+                posts("news").tagged("nowhere").limit(10),
+            ),
+            ("a category that isn't there", posts("nowhere").tagged("rust")),
+            ("neither", posts("nowhere").tagged("nowhere")),
+            ("no category that is there", posts("news").in_category("nowhere")),
+        ] {
+            assert_eq!(titles_of(list).await?, Vec::<String>::new(), "{which}, turn {turn}");
+        }
+        assert_eq!(posts("news").tagged("nowhere").count().await?, 0, "turn {turn}");
+        // One that isn't public yet has no neighbour in its own second.
+        let beside = posts("news").next_to(&later).await?;
+        assert_eq!(
+            beside.older.map(|older| older.title).as_deref(),
+            Some("Village and art")
+        );
+        // Of another length each time, so that it stands where the last one's plan was.
+        let other = "x".repeat(turn * 3_000);
+        db::table("content_entries")
+            .filter(col("slug").eq(other))
+            .count()
+            .await?;
+        let both = titles_of(posts("news").tagged("web-dev")).await?;
+        assert_eq!(both, ["Close by"], "turn {turn}");
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn the_categories_come_as_a_tree_and_the_tags_by_name(app: Application) -> laravel::Result<()> {
     let site = site(&app).await?;

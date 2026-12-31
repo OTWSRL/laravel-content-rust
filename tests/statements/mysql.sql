@@ -167,12 +167,12 @@ and `updated_at` >= ?
 and `updated_at` <= ?
 and `content_entries`.`published_at` <= ?
 and `content_entries`.`id` in (select `taggables`.`taggable_id` from `taggables` where `taggables`.`taggable_type` = ?
-and `taggables`.`tag_id` in (select `branch`.`tag_id` from (with recursive branch (tag_id, step) as (select top.tag_id, 1 from content_terms top join tags on tags.id = top.tag_id where top.kind = ?
+and `taggables`.`tag_id` in (select `branch`.`tag_id` from (select distinct `branch`.`tag_id` from (with recursive branch (tag_id, step) as (select top.tag_id, 1 from content_terms top join tags on tags.id = top.tag_id where top.kind = ?
 and top.slug = ?
 and cast(tags.type as binary) = ?
 union all
 select below.tag_id, branch.step + 1 from content_terms below join branch on below.parent_id = branch.tag_id join tags on tags.id = below.tag_id where branch.step < ?
-and cast(tags.type as binary) = ?) select tag_id from branch) branch)) order by `content_entries`.`published_at` desc, `content_entries`.`id` desc limit 10
+and cast(tags.type as binary) = ?) select tag_id from branch) branch) as `branch`)) order by `content_entries`.`published_at` desc, `content_entries`.`id` desc limit 10
 
 -- published, narrowed by the site
 select `content_entries`.`id`, `content_entries`.`type`, `content_entries`.`title`, `content_entries`.`slug`, `content_entries`.`public_slug`, `content_entries`.`body`, `content_entries`.`excerpt`, `content_entries`.`status`, `content_entries`.`trashed_status`, `content_entries`.`author_id`, `content_entries`.`parent_id`, `content_entries`.`menu_order`, `content_entries`.`featured_media`, `content_entries`.`published_at`, `content_entries`.`month`, `content_entries`.`created_at`, `content_entries`.`updated_at` from `content_entries` where `content_entries`.`type` = ?

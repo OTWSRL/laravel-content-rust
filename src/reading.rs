@@ -350,8 +350,15 @@ impl Published {
                  ) select tag_id from branch) branch"
             )
         };
+        let mut below = db::table(branch).select(["branch.tag_id"]);
+        if driver() == Some(Driver::MySql) {
+            // In a derived table that is no union itself, so that no other part of the statement has the union right in it:
+            // MySQL 8.0.19 ends at the next run of a statement in which such a part turned out empty before it was read
+            // (Bug #30438038, mended in 8.0.20).
+            below = db::table(db::sub(below.distinct(), "branch")).select(["branch.tag_id"]);
+        }
 
-        self.under(db::table(branch).select(["branch.tag_id"]))
+        self.under(below)
     }
 
     /// Only the entries with the tag whose slug is `slug`. A slug that no tag has gives none.
