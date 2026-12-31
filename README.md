@@ -266,6 +266,13 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.2
 
+- **Run `migrate`, and then `admin:install`.** `migrate` makes one table, `content_settings`, and changes no other. Where the
+  database has a table of that name already it stops, leaves yours as it is, and names it. The new program also answers before
+  either has run: only Settings → Reading is missing until then.
+- **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. A server asks the database one short statement for it as it starts, and one in a minute that somebody visits the site in, ticked or not.
+- **The Dashboard has two boxes,** At a Glance and Activity ("On the Dashboard"). Nothing has to be set for them.
+- **An entry can be given to another author,** in the "Author" box of its form, by whoever may edit other people's. And whoever
+  deletes a user is asked who gets what that user wrote.
 - **Whoever adds an entry stays in its form,** as in WordPress, where the list came next. A test of yours that goes by that
   finds `{admin}/posts/7/edit` in place of `{admin}/posts`.
 - **The page says what became of an entry,** such as "Post published." or "Post draft updated.", where it said "Post added." and
@@ -273,11 +280,19 @@ unfinished. Look at its end and leave it.
 - **`CONTENT_TIMEZONE` is empty unless it is set, and then the site's zone counts,** the admin's `ADMIN_TIMEZONE`, which is UTC
   unless it is set. A site that sets `CONTENT_TIMEZONE` goes on by it. Code that reads `ContentConfig::timezone` finds it empty
   where nothing is set, and gets the zone from `otwdesign_admin::time_zone()`.
+- **A bulk action that came to nothing leaves the list as it stands,** with what is ticked. A program that sends one is answered `409` where
+  another change was in the way, or `504` where time ran out, and no longer sent to the list with a `302` as after one that was made.
+  The error log has a line of one whose time ran out ("What is logged").
+- **"Move to Trash" is on an entry's form and under its row,** for whoever may delete the entry. Before, it was among the
+  list's bulk actions alone.
+- **The list has a box only beside what this person may delete.** Before, "Select all" chose other people's entries as well,
+  and the whole action was refused.
+- **A change that the database ended to let another through is made again up to five times, no longer three,** within the eight seconds it has, and also where the database's error comes inside the error of a library that a box of another package wrote its row with: that was an error page.
 
 ## Upgrading from 0.1
 
-What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first sixteen points are new to
-a site on 0.1.1, which has done the rest.
+What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first thirteen points are new to
+a site on 0.1.1, which has done the rest. What stands under "Upgrading from 0.2" is new to both.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
 - **It needs the admin's 0.2 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1").
@@ -288,18 +303,8 @@ a site on 0.1.1, which has done the rest.
 - **Posts and pages have a history** ("Earlier versions, and what is typed"). `migrate` makes two tables, `content_revisions` and `content_autosaves`, and adds three columns to `content_entries` and one to `content_state`, each of which may be empty: no row is written for them, and none of the entries' tables is copied (`tests/before_revisions.rs` asks each database). A save that is on its way as `migrate` begins is made, and so is the migration. A database that has another table by one of those two names is left as it is: the migration stops, names it, and says what to do.
 - **Entries from before have no earlier versions.** The first save that changes the words of one keeps what it said until then. Who wrote that is known where the entry was never changed since it was added; elsewhere the version has a dash for its writer, and the date of the entry's last change.
 - **What is typed is kept every minute** while a form has unsaved words, and a new post or page becomes a draft with the first of them. Nothing has to be set for it.
-- **Settings → Reading is new,** with WordPress's "Discourage search engines from indexing this site" ("Discouraging search engines"). It is off, and no answer of the site's is different until somebody ticks it. `migrate` makes the table `content_settings` for it, and `admin:install`, run again, gives the Administrator the capability `manage_reading_settings`: until then nobody sees the screen. A server asks the database one short statement for it as it starts, and one in a minute that somebody visits the site in, ticked or not.
-- **The Dashboard has two boxes,** At a Glance and Activity ("On the Dashboard"). Nothing has to be set for them.
 - **The admin can link to the site's posts and pages, and preview them** ("Where the site shows an entry, and previews"). Nothing changes until `CONTENT_POST_ADDRESS` or `CONTENT_PAGE_ADDRESS` is set. Code that builds a `ContentConfig` field by field has four more to fill in.
 - **A save that changes the title, the text or the excerpt costs one statement more,** and opening an entry's form one. Every change costs two more on PostgreSQL and four on MySQL and MariaDB, which tell the server how long it has: one that takes more than eight seconds is ended there. A post costs what its categories and tags take besides: the tables under "What a page costs" have each number.
-- **A change that the database ended to let another through is made again up to five times, no longer three,** within the eight seconds it has, and also where the database's error comes inside the error of a library that a box of another package wrote its row with: that was an error page.
-- **A bulk action that came to nothing leaves the list as it stands,** with what is ticked. A program that sends one is answered `409` where
-  another change was in the way, or `504` where time ran out, and no longer sent to the list with a `302` as after one that was made.
-  The error log has a line of one whose time ran out ("What is logged").
-- **"Move to Trash" is on an entry's form and under its row,** for whoever may delete the entry. Before, it was among the
-  list's bulk actions alone.
-- **The list has a box only beside what this person may delete.** Before, "Select all" chose other people's entries as well,
-  and the whole action was refused.
 - **A query of the application's own that inserts into `content_entries` without naming its columns has to name them.**
 - **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
