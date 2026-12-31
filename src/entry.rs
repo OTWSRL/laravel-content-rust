@@ -305,6 +305,10 @@ const STATUSES: [Status; 4] = [Status::Draft, Status::Pending, Status::Publish, 
 ///   2.0 in place of 0.5 where nearly all posts are planned ones. With the words bound no size and no mixture of entries
 ///   was found where the one plan is a bad one.
 ///
+/// The conditions stand in the order that was measured, one by one and not put together: without statistics PostgreSQL 11
+/// reckons an entry by its address as dear by the index of the dates as by that of the addresses, and what they are and how
+/// they stand is all that has it take the right one, for 0.08 ms and not 3.6.
+///
 /// SQLite has the words in the statement either way, and MySQL and MariaDB have them bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Words {
