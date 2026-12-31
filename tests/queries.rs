@@ -128,6 +128,8 @@ const PAGES: [(&str, usize); 17] = [
     ("/admin/posts?s=entry", 8),
     ("/admin/posts?filter[category]={category}", 8),
     ("/admin/posts?filter[category]={category}&s=entry", 8),
+    // A tree reads where every page stands: one more, once they don't fit on one page of the list. See
+    // `tests/in_a_tree.rs`.
     ("/admin/pages", 5),
     // The categories to choose from: one.
     ("/admin/posts/new", 3),
@@ -157,8 +159,10 @@ async fn assert_within_budget(
     post: i64,
     a_page: i64,
     shelf: &Shelf,
+    pages_fit: bool,
 ) {
     for (path, budget) in PAGES {
+        let budget = budget + usize::from(path == "/admin/pages" && !pages_fit);
         let path = path
             .replace("{post}", &post.to_string())
             .replace("{page}", &a_page.to_string())
@@ -210,7 +214,7 @@ async fn a_page_runs_a_fixed_number_of_queries_however_much_there_is(app: Applic
         let session = enter(&app, name).await;
         let queries = Queries::listen();
         if name == "Eve" {
-            assert_within_budget(&app, &session, &queries, post.id, a_page.id, &shelf).await;
+            assert_within_budget(&app, &session, &queries, post.id, a_page.id, &shelf, true).await;
         } else {
             for (path, budget) in [
                 ("/admin/posts", 7),
@@ -227,7 +231,7 @@ async fn a_page_runs_a_fixed_number_of_queries_however_much_there_is(app: Applic
 
     // Two hundred more posts by ten more authors, in every status, and sixty more pages, some
     // under others, and sixty more categories and tags with two hundred posts on them: the same
-    // numbers.
+    // numbers. The list of pages runs the one more that it runs with more than one page of them.
     let mut authors = Vec::new();
     for number in 0..10 {
         authors.push(account_as(&format!("Writer{number}"), "author").await?);
@@ -261,7 +265,7 @@ async fn a_page_runs_a_fixed_number_of_queries_however_much_there_is(app: Applic
     }
     let session = enter(&app, "Eve").await;
     let queries = Queries::listen();
-    assert_within_budget(&app, &session, &queries, post.id, a_page.id, &shelf).await;
+    assert_within_budget(&app, &session, &queries, post.id, a_page.id, &shelf, false).await;
 
     Ok(())
 }

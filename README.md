@@ -264,6 +264,13 @@ change to the body that leaves its end open is refused, whoever makes it. A body
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
+## Upgrading from 0.3
+
+- **The list of pages is a tree,** as in WordPress: each page after the one it is under, by its order number and then by its title,
+  where it had the latest first. A click on "Date" shows them by date. A site with more than 2,000 pages keeps the list it has
+  ("Pages"). A test of yours that goes by the order of the list, or by a dash in the name of a category, finds neither: the
+  dashes are the admin's now, and the row says its `level`.
+
 ## Upgrading from 0.2
 
 - **Run `migrate`, and then `admin:install`.** `migrate` makes one table, `content_settings`, and changes no other. Where the
@@ -292,7 +299,7 @@ unfinished. Look at its end and leave it.
 ## Upgrading from 0.1
 
 What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did. The first thirteen points are new to
-a site on 0.1.1, which has done the rest. What stands under "Upgrading from 0.2" is new to both.
+a site on 0.1.1, which has done the rest. What stands under "Upgrading from 0.3" and "Upgrading from 0.2" is new to both.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
 - **It needs the admin's 0.3 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1").
@@ -626,7 +633,34 @@ that links to it writes into the link.
 A page has a parent and an order among its siblings. Pages go ten levels deep: a save or a move that would make an
 eleventh level is refused with a message that says so.
 
-**No request reads the tree of pages.** Until 0.1.1 every form of a page read every page and carried every
+**The list of pages is a tree,** as in WordPress: each page after the one it is under, by its order number and then by its title,
+with a dash for every step below the top.
+
+- A page of the list that begins inside a branch shows the pages above it once more, on top, and says "from an earlier page".
+  They can be opened. They have no box and no "Move to Trash", so an action of the list is done to the pages this one
+  holds and to no other; in WordPress they have both.
+- It is a tree in "All", "Published", "Scheduled" and "Trash", and in a month. A search, an order by a column, and the views "Drafts"
+  and "Pending" are in a line. WordPress has a search in a line too, with the dashes and the parent's name at each page.
+- A page whose parent isn't in the list is at the top. That is so where the parent is in the Trash, and where this person may
+  not see it: neither the row nor what a screen reader says tells them that there is one
+  (`a_parent_that_somebody_may_not_see_is_not_named`).
+- **Above 2,000 pages the list is in a line, the latest first,** as it is for posts. The tree reads where every page stands, one
+  small row for each, and that is felt sooner or later. Counted are the pages the person is shown, in the view they are in or
+  in "All", whichever is more. The number is known before anything is read for a tree, so above it nothing is
+  (`the_tree_has_a_limit_and_costs_nothing_above_it`).
+- **What the tree adds to the list**, in milliseconds, beside the same list by date. The medians of 600 pairs of requests to each
+  of three lists, asked in turns on 31 December 2026 with an optimised build, beside 20,000 posts, bodies of six kilobytes, and
+  the database on the same machine, which was busy with other work:
+
+  | Pages | SQLite | PostgreSQL 17 | PostgreSQL 11 | MySQL 8.4 | MariaDB 10.6 | MariaDB 11.4 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 500 | 1.2 | 0.4 | 0.5 | 1.2 | 1.3 | 1.2 |
+  | 1,000 | 2.2 | 0.7 | 0.8 | 1.9 | 1.7 | 1.9 |
+  | 2,000 | 4.5 | 1.4 | 1.6 | 3.3 | 3.0 | 3.4 |
+
+  And about ten bytes for each row that is under another, and the rows above a page that begins inside a branch.
+
+**No other request of the admin's reads the tree of pages.** Until 0.1.1 every form of a page read every page and carried every
 title, and a move read them all again (the numbers are under "What a page costs"). Now:
 
 - **The parent is found by searching.** A page's form is sent the parent the page has, first, and at most a
@@ -784,6 +818,8 @@ have neither.
   `content_entry`. Other code that reads Spatie's tables sees them. Their rows are written through Spatie's package and
   nowhere else.
   What Spatie keeps no place for is in `content_terms`, a row for each, which goes when the tag goes.
+- **The list of categories is a tree,** as the list of pages is ("Pages"), however many there are: they are read whole for
+  every list and form that shows them. A search and an order by a column show them in a line.
 - **"+ Add Category"** under the box of categories opens a name and a list of parents, as in WordPress. The new
   category is made there and then, as on the Categories screen and by the same rules, and stands ticked in the box.
   The post is put under it when the post is saved, and nothing else on the form is sent or changed. One name is one
@@ -1460,7 +1496,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | --- | --- | --- |
 | The list of posts, with any view, month or order | 7 | the counts and months, the page of rows, their authors' names, their categories and tags, and the categories for the filter |
 | The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
-| The list of pages, and with a search | 5, 6 | the first three of those, and the count. Where `CONTENT_PAGE_ADDRESS` has `{path}`, one more when a public page on it stands under another |
+| The list of pages | 6 | the first three of those, and where every page stands. That isn't asked where they fit on one page of the list, nor above 2,000 pages: 5. Where `CONTENT_PAGE_ADDRESS` has `{path}`, one more when a public page on it stands under another |
+| The same by date or title, or in the views of drafts and of what waits; and with a search | 5; 6 | the first three; and the count |
 | A post's add screen | 3 | the categories, for the box and for the parents of a new one |
 | A search in the Author box | as the form it is asked of, and two more | who holds the capability, and those of them who are found |
 | A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |

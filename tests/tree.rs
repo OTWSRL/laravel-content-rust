@@ -1,5 +1,6 @@
-//! No request reads every page: a page's form is sent one page of parents to choose from, a
-//! search narrows it, and a move reads the line above the parent it asks for and nothing else.
+//! No request but the list of pages reads where every page stands, and that one up to 2,000 of them (`tests/in_a_tree.rs`):
+//! a page's form is sent one page of parents to choose from, a search narrows it, and a move reads the line above the
+//! parent it asks for and nothing else.
 
 mod common;
 

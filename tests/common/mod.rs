@@ -555,6 +555,16 @@ pub fn titles(props: &Value) -> Vec<String> {
         .collect()
 }
 
+/// How many steps below the top each row stands, in the order shown.
+pub fn levels(props: &Value) -> Vec<u64> {
+    props["rows"]
+        .as_array()
+        .expect("a list has rows")
+        .iter()
+        .map(|row| row["level"].as_u64().unwrap_or_default())
+        .collect()
+}
+
 /// The titles of the rows shown without a way into their edit screen.
 pub fn locked(props: &Value) -> Vec<String> {
     those(props, |row| row["locked"] == true || row["closed"] == true)
@@ -569,7 +579,7 @@ pub fn unticked(props: &Value) -> Vec<String> {
     those(props, |row| {
         let without = row["without"].as_array().map(Vec::as_slice).unwrap_or_default();
 
-        row["locked"] == true || actions.iter().all(|action| without.contains(&action["key"]))
+        row["locked"] == true || row["again"] == true || actions.iter().all(|action| without.contains(&action["key"]))
     })
 }
 

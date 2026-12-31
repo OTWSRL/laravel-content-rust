@@ -19,7 +19,7 @@ use laravel::db::{self, Builder, Driver, Json, col};
 use laravel::prelude::Request;
 use otwdesign_admin::{
     Action, AdminUser, BeginAgain, Boxes, BulkAction, Column, Field, Invalid, ListQuery, Listing, Notice, Resource,
-    Row, Values, fingerprint, look_in_turn, seen, shown,
+    Row, TreePage, Values, fingerprint, look_in_turn, seen, shown,
 };
 use serde_json::Value;
 use spatie_tags::{Tag, Taggable};
@@ -45,9 +45,6 @@ const DELETE: &str = "delete";
 
 /// The longest description, in characters.
 const MAX_DESCRIPTION: usize = 5_000;
-
-/// What stands before the name of a category that is under another: WordPress's own mark.
-const UNDER: &str = "\u{2014} ";
 
 /// What stands before a choice that is under another, in a list to choose from.
 const INDENT: &str = "\u{a0}\u{a0}\u{a0}";
@@ -942,21 +939,51 @@ async fn every_category() -> laravel::Result<std::sync::Arc<Every>> {
     }))
 }
 
-/// The rows of the Categories screen, one page of them, and how many there are.
+/// The rows of one page of either screen, and the order they stand in.
+struct Listed {
+    rows: Vec<Shown>,
+    order: Order,
+}
+
+enum Order {
+    /// One after the other, and how many there are on every page together.
+    InALine(u64),
+    /// Each after the one it is under.
+    InATree(TreePage<i64>),
+}
+
+/// The rows of the Categories screen, one page of them.
 ///
 /// Categories are read whole, as their tree is: on their own screen each is shown after the one it
 /// is under, and a search or an order by a column shows them in a line, as WordPress does.
-async fn categories_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
+async fn categories_listed(query: &ListQuery) -> laravel::Result<Listed> {
     let every = every_category().await?;
-    let mut categories = every.tree.0.clone();
+    let shown = |category: &Category| Shown {
+        description: every.descriptions.get(&category.id).cloned().unwrap_or_default(),
+        name: category.name.clone(),
+        id: category.id,
+        slug: shown_slug(category.slug.clone(), !every.foreign.contains(&category.id)),
+        default: category.default,
+    };
+    if query.search.is_none() && query.sort.is_none() {
+        let page = TreePage::of(every.tree.0.iter().map(|it| (it.id, it.parent)), query);
+        let ids: BTreeSet<i64> = page.ids().into_iter().collect();
+
+        return Ok(Listed {
+            rows: every
+                .tree
+                .0
+                .iter()
+                .filter(|it| ids.contains(&it.id))
+                .map(shown)
+                .collect(),
+            order: Order::InATree(page),
+        });
+    }
+    let mut categories: Vec<&Category> = every.tree.0.iter().collect();
     if let Some(search) = &query.search {
         let search = search.to_lowercase();
         categories.retain(|category| category.name.to_lowercase().contains(&search) || category.slug.contains(&search));
-    }
-    if query.search.is_some() || query.sort.is_some() {
-        for category in &mut categories {
-            category.depth = 0;
-        }
     }
     if let Some(sort) = &query.sort {
         categories.sort_by_cached_key(|category| {
@@ -970,22 +997,17 @@ async fn categories_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u6
             categories.reverse();
         }
     }
-    let total = u64::try_from(categories.len())?;
     let page = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
-    let rows = categories
-        .into_iter()
-        .skip(page(query.page.saturating_sub(1).saturating_mul(query.per_page)))
-        .take(page(query.per_page))
-        .map(|category| Shown {
-            description: every.descriptions.get(&category.id).cloned().unwrap_or_default(),
-            name: format!("{}{}", UNDER.repeat(category.depth), category.name),
-            id: category.id,
-            slug: shown_slug(category.slug, !every.foreign.contains(&category.id)),
-            default: category.default,
-        })
-        .collect();
 
-    Ok((rows, total))
+    Ok(Listed {
+        order: Order::InALine(u64::try_from(categories.len())?),
+        rows: categories
+            .into_iter()
+            .skip(page(query.page.saturating_sub(1).saturating_mul(query.per_page)))
+            .take(page(query.per_page))
+            .map(shown)
+            .collect(),
+    })
 }
 
 /// What the list says of a slug. One that has no address yet, since something else made it, says how it is given one.
@@ -1011,7 +1033,7 @@ struct Shown {
 ///
 /// With them is counted how many have a row of this package's that says they are tags. Where some haven't, or one of the
 /// page is kept under another name, something changed them that this package didn't hear of, and the log is told.
-async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
+async fn tags_listed(query: &ListQuery) -> laravel::Result<Listed> {
     #[derive(db::FromRow)]
     struct Total {
         there: i64,
@@ -1055,8 +1077,10 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
         mending::are_without().await?;
     }
 
-    Ok((
-        rows.into_iter()
+    Ok(Listed {
+        order: Order::InALine(u64::try_from(there)?),
+        rows: rows
+            .into_iter()
             .map(|row| Shown {
                 id: row.id,
                 name: row.name(&locale),
@@ -1065,8 +1089,7 @@ async fn tags_listed(query: &ListQuery) -> laravel::Result<(Vec<Shown>, u64)> {
                 default: false,
             })
             .collect(),
-        u64::try_from(there)?,
-    ))
+    })
 }
 
 impl<U: AdminUser> Resource for Terms<U> {
@@ -1146,29 +1169,35 @@ impl<U: AdminUser> Resource for Terms<U> {
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
         // Spatie's table has an index on neither the type nor the names: each reads every tag there is.
         let (kind, query) = (self.kind, query.clone());
-        let (shown, total) = look_in_turn(request, async move {
+        let listed = look_in_turn(request, async move {
             match kind {
                 TermKind::Category => categories_listed(&query).await,
                 TermKind::Tag => tags_listed(&query).await,
             }
         })
         .await?;
-        let ids: Vec<i64> = shown.iter().map(|row| row.id).collect();
+        let ids: Vec<i64> = listed.rows.iter().map(|row| row.id).collect();
         let counted = counted(&ids).await?;
-        let rows = shown
-            .into_iter()
-            .map(|shown| {
-                let row = Row::new(shown.id)
-                    .cell(NAME, shown.name)
-                    .cell(DESCRIPTION, shown.description)
-                    .cell(SLUG, shown.slug)
-                    .cell("count", counted.get(&shown.id).copied().unwrap_or(0));
+        let row_of = |shown: Shown| {
+            let row = Row::new(shown.id)
+                .cell(NAME, shown.name)
+                .cell(DESCRIPTION, shown.description)
+                .cell(SLUG, shown.slug)
+                .cell("count", counted.get(&shown.id).copied().unwrap_or(0));
 
-                if shown.default { row.without(DELETE) } else { row }
-            })
-            .collect();
+            if shown.default { row.without(DELETE) } else { row }
+        };
 
-        Ok(Listing { rows, total })
+        Ok(match listed.order {
+            Order::InALine(total) => Listing {
+                rows: listed.rows.into_iter().map(row_of).collect(),
+                total,
+            },
+            Order::InATree(page) => {
+                let mut read: BTreeMap<i64, Shown> = listed.rows.into_iter().map(|row| (row.id, row)).collect();
+                page.listing(|id| read.remove(&id).map(row_of))
+            }
+        })
     }
 
     async fn find(&self, _: &Request, id: &str) -> laravel::Result<Option<Values>> {

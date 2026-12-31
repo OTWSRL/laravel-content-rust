@@ -449,6 +449,12 @@ pub(crate) fn stands(status: Status) -> Condition {
     spelled("status", status) & known()
 }
 
+/// Entries whose status is `status`, by its own spelling. Such an entry stands as that where its row is one this version
+/// knows, which is for the asker to have asked: see [`stands`].
+pub(crate) fn has_status(status: Status) -> Condition {
+    spelled("status", status)
+}
+
 /// What makes an entry public at `now`: it is published, its date has come, and it is a row this
 /// version knows, which for a published row includes the slug the public finds it by. A draft,
 /// an entry waiting for review, one in the Trash and one scheduled for later are not.

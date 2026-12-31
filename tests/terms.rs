@@ -79,15 +79,9 @@ async fn a_category_is_added_under_another_and_shown_below_it(app: Application) 
     // The default category came with the first change of the tree.
     assert_eq!(
         column(&listed, "name"),
-        [
-            "art",
-            "Uncategorized",
-            "World News",
-            "\u{2014} Asia",
-            "\u{2014} Europe",
-            "\u{2014} \u{2014} Italy"
-        ]
+        ["art", "Uncategorized", "World News", "Asia", "Europe", "Italy"]
     );
+    assert_eq!(levels(&listed), [0, 0, 0, 1, 1, 2]);
     assert_eq!(
         column(&listed, "slug"),
         ["art", "uncategorized", "world-news", "asia", "europe", "italy"]
@@ -100,6 +94,7 @@ async fn a_category_is_added_under_another_and_shown_below_it(app: Application) 
     // A search and an order by a column show them in a line, as WordPress does.
     let found = page(&app, &eves, "/admin/categories?s=IA").await;
     assert_eq!(column(&found, "name"), ["Asia"]);
+    assert_eq!(levels(&found), [0]);
     let found = page(&app, &eves, "/admin/categories?s=world-n").await;
     assert_eq!(column(&found, "name"), ["World News"]);
     let sorted = page(&app, &eves, "/admin/categories?orderby=name&order=desc").await;
@@ -107,6 +102,7 @@ async fn a_category_is_added_under_another_and_shown_below_it(app: Application) 
         column(&sorted, "name"),
         ["World News", "Uncategorized", "Italy", "Europe", "Asia", "art"]
     );
+    assert_eq!(levels(&sorted), [0; 6]);
     let sorted = page(&app, &eves, "/admin/categories?orderby=slug&order=asc").await;
     assert_eq!(
         column(&sorted, "slug"),
@@ -655,6 +651,38 @@ async fn what_something_else_made_is_shown_and_taken_in_when_it_is_saved(app: Ap
     Ok(())
 }
 
+/// A page of the list that begins inside a branch shows the category above it once more, with nothing to be done to it there.
+#[laravel::test(app = create)]
+async fn a_branch_of_categories_goes_over_the_end_of_a_page(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let above = add_category(&app, &eves, "Above", None).await?;
+    for number in 0..21 {
+        add_category(&app, &eves, &format!("Below {number:02}"), Some(above)).await?;
+    }
+    let first = page(&app, &eves, "/admin/categories").await;
+    assert_eq!(
+        (column(&first, "name").len(), &first["shown"]["total"]),
+        (20, &23.into())
+    );
+    assert!(unticked(&first).is_empty());
+    let second = page(&app, &eves, "/admin/categories?paged=2").await;
+    assert_eq!(
+        column(&second, "name"),
+        ["Above", "Below 19", "Below 20", "Uncategorized"]
+    );
+    assert_eq!(levels(&second), [0, 1, 1, 0]);
+    let again: Vec<bool> = second["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["again"] == true)
+        .collect();
+    assert_eq!(again, [true, false, false, false]);
+
+    Ok(())
+}
+
 /// Two categories under one another, which only something else can have stored, are shown, and
 /// each can be saved and deleted.
 #[laravel::test(app = create)]
@@ -668,8 +696,9 @@ async fn a_loop_that_something_else_left_is_shown_and_can_be_mended(app: Applica
         .update(values! { parent_id: two })
         .await?;
 
-    let listed = column(&page(&app, &eves, "/admin/categories").await, "name");
-    assert_eq!(listed, ["Uncategorized", "One", "\u{2014} Two"]);
+    let listed = page(&app, &eves, "/admin/categories").await;
+    assert_eq!(column(&listed, "name"), ["Uncategorized", "One", "Two"]);
+    assert_eq!(levels(&listed), [0, 0, 1]);
     let edit = format!("/admin/categories/{one}/edit");
     assert_eq!(page(&app, &eves, &edit).await["values"]["parent"], "");
     save(&app, &eves, "categories", one, &[("name", "One"), ("slug", "one")])

@@ -1,27 +1,28 @@
 //! The Posts and Pages screens: one resource, registered once for each kind of content.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::db::{self, Builder, Condition};
+use laravel::db::{self, Builder, Condition, Driver};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
     Action, AdminUser, AnyHistory, AnyOnSite, Autosaved, BulkAction, Column, Field, Filter, History, Invalid,
-    KeptBeside, ListQuery, Listing, Notice, Resource, Row, SiteAddress, Values, Version, Versions, View, Which,
-    look_in_turn,
+    KeptBeside, ListQuery, Listing, Notice, Resource, Row, SiteAddress, TreePage, Values, Version, Versions, View,
+    Which, look_in_turn,
 };
 
 use crate::actor::{self, Actor};
 use crate::entry::{
-    Entry, Kind, Loose, Status, TABLE, known, known_as, not_in_the_column, of_kind, public_at, shown_to, stands,
+    Entry, Kind, Loose, Status, TABLE, driver, has_status, known, known_as, not_in_the_column, of_kind, shown_to,
+    stands,
 };
 use crate::filing::{CATEGORIES, TAG_NAMES};
 use crate::on_site::Site;
 use crate::path::{self, Step};
 use crate::rules::{Deleting, Editing, Sight, Standing};
-use crate::term::{self, Filed, names_of};
+use crate::term::{self, Filed, in_order, names_of};
 use crate::terms::choice;
 use crate::when::{Zone, month_from_key, month_key, month_label};
 use crate::{author, bulk, form, history, unfiled};
@@ -100,8 +101,14 @@ impl<U> Entries<U> {
 /// A row this version doesn't know is read as a draft: it is among the drafts and in "All",
 /// whatever it says of itself.
 fn in_view(view: Option<&str>, now: Timestamp) -> Condition {
+    in_view_by(stands, view, now)
+}
+
+/// [`in_view`], with `stands` for what makes an entry stand as a status.
+fn in_view_by(stands: fn(Status) -> Condition, view: Option<&str>, now: Timestamp) -> Condition {
     match view {
-        Some("publish") => public_at(now),
+        // What `public_at` says of an entry that stands as published.
+        Some("publish") => stands(Status::Publish) & Entry::published_at.le(now),
         Some("future") => stands(Status::Publish) & Entry::published_at.gt(now),
         Some("draft") => stands(Status::Draft) | !known(),
         Some("pending") => stands(Status::Pending),
@@ -112,7 +119,11 @@ fn in_view(view: Option<&str>, now: Timestamp) -> Condition {
 
 /// How many entries a person is shown, by status and by month.
 #[derive(Debug, Clone, Default)]
-struct Summary(Vec<Counted>);
+struct Summary {
+    counted: Vec<Counted>,
+    /// Whether every one of them is a row this version knows.
+    all_known: bool,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Counted {
@@ -126,7 +137,7 @@ struct Counted {
 impl Summary {
     /// How many entries `view` holds, in `month` when one is chosen.
     fn count(&self, view: Option<&str>, month: Option<i32>) -> u64 {
-        self.0
+        self.counted
             .iter()
             .filter(|counted| month.is_none_or(|month| month == counted.month))
             .map(|counted| match (view, counted.status) {
@@ -144,7 +155,7 @@ impl Summary {
 
     /// The months that have entries, newest first.
     fn months(&self) -> Vec<i32> {
-        let months: BTreeSet<i32> = self.0.iter().map(|counted| counted.month).collect();
+        let months: BTreeSet<i32> = self.counted.iter().map(|counted| counted.month).collect();
 
         months.into_iter().rev().collect()
     }
@@ -203,7 +214,10 @@ async fn summary(kind: Kind, sight: Sight) -> laravel::Result<Arc<Summary>> {
         .get()
         .await?;
 
-    Ok(Arc::new(Summary(rows.iter().filter_map(CountedRow::counted).collect())))
+    Ok(Arc::new(Summary {
+        counted: rows.iter().filter_map(CountedRow::counted).collect(),
+        all_known: rows.iter().all(|row| row.known.0),
+    }))
 }
 
 /// One row of the list. The body is not read: a page of twenty entries may hold megabytes.
@@ -217,41 +231,149 @@ struct Listed {
     published_at: Loose<Option<Timestamp>>,
     updated_at: Loose<Option<Timestamp>>,
     public_slug: Loose<Option<String>>,
+    parent_id: Loose<Option<i64>>,
+    menu_order: Loose<i32>,
     known: Loose<bool>,
 }
 
-/// A row of the list with the page it is under, which is read only where the site's address names that one.
-struct Under {
-    listed: Listed,
+/// What says where a page stands in the list, read for every page of it.
+#[derive(db::FromRow)]
+struct Key {
+    id: i64,
     parent_id: Loose<Option<i64>>,
+    menu_order: Loose<i32>,
+    title: Loose<String>,
 }
 
-impl db::FromRow for Under {
-    fn from_row(row: &db::Row) -> laravel::Result<Self> {
-        Ok(Self {
-            listed: Listed::from_row(row)?,
-            parent_id: row.try_get("parent_id")?,
-        })
+/// The most pages whose list is a tree. It has to read where every one of them stands, and that is felt sooner or later:
+/// above this many the list is one line, the latest first, and reads the rows it shows and no others.
+const MOST_IN_A_TREE: u64 = 2_000;
+
+/// Whether the list `query` asks for is a tree: the pages, where nobody asked for another order. What a search finds is in
+/// a line, and so are drafts and what waits for review, as in WordPress. `pages` is how many the person has, in this view
+/// or in all of them but the Trash, whichever is more: a site's list is not a tree in one view and a line in the next.
+fn is_tree(kind: Kind, query: &ListQuery, pages: u64) -> bool {
+    kind == Kind::Page
+        && query.search.is_none()
+        && query.sort.is_none()
+        && !matches!(query.view.as_deref(), Some("draft" | "pending"))
+        && pages <= MOST_IN_A_TREE
+}
+
+/// Which entries a list holds: those of a view and a month that the person is shown.
+struct Chosen<'a> {
+    kind: Kind,
+    view: Option<&'a str>,
+    month: Option<i32>,
+    sight: Sight,
+    now: Timestamp,
+}
+
+impl Chosen<'_> {
+    /// Those of `from`, which is the table or some of its rows by its name.
+    fn of(&self, from: impl Into<db::Source>) -> Builder {
+        self.with(from, in_view(self.view, self.now))
+    }
+
+    fn with(&self, from: impl Into<db::Source>, in_view: Condition) -> Builder {
+        let mut entries = db::table(from).filter(of_kind(self.kind)).filter(in_view);
+        if let Some(theirs) = shown_to(self.sight, self.now) {
+            entries = entries.filter(theirs);
+        }
+        if let Some(month) = self.month {
+            entries = entries.filter(Entry::month.eq(month));
+        }
+
+        entries
+    }
+
+    /// The page of the tree that `query` asks for, and its rows. `summary` has counted the entries. A list that fits on one
+    /// page is read once. A longer one is read twice: where each page stands, and the rows of those on this one.
+    async fn tree(&self, summary: &Summary, query: &ListQuery) -> laravel::Result<(TreePage<i64>, Vec<Listed>)> {
+        if summary.count(self.view, self.month) <= query.per_page {
+            let rows = columns(self.of(TABLE)).limit(query.per_page).get::<Listed>().await?;
+            let keys = rows
+                .iter()
+                .map(|it| (it.menu_order.0, in_order(&it.title.0), it.id, it.parent_id.0));
+
+            return Ok((in_their_order(keys.collect(), query), rows));
+        }
+        // The count went through every row a moment ago. Where it knew them all, a row's status is what it stands as, and
+        // the rest of the rule isn't gone through for each of them again: the rows that are shown are held to all of it.
+        let stands = if summary.all_known { has_status } else { stands };
+        let read: Vec<Key> = self
+            .with(TABLE, in_view_by(stands, self.view, self.now))
+            .select(["id", "parent_id", "menu_order", "title"])
+            // However many were added since they were counted.
+            .limit(MOST_IN_A_TREE)
+            .get()
+            .await?;
+        let keys = read
+            .into_iter()
+            .map(|it| (it.menu_order.0, in_order(&it.title.0), it.id, it.parent_id.0));
+        let page = in_their_order(keys.collect(), query);
+        let ids = page.ids();
+        if ids.is_empty() {
+            // Past the last page: the admin leads to the last one.
+            return Ok((page, Vec::new()));
+        }
+        // By all of the rules: what went to the Trash in between, or became another's, isn't shown. Each row is looked up by
+        // its key and judged after that. Left to themselves SQLite and PostgreSQL go through every page of the view for it.
+        let rows = match driver() {
+            Some(Driver::Sqlite) => self
+                .of(db::raw!("content_entries not indexed"))
+                .filter(Entry::id.is_in(ids)),
+            Some(Driver::Postgres) => self.of(db::raw!(
+                "(select * from content_entries where id in ({...ids}) offset 0) content_entries"
+            )),
+            _ => self.of(TABLE).filter(Entry::id.is_in(ids)),
+        };
+        let rows = columns(rows).get().await?;
+
+        Ok((page, rows))
     }
 }
 
-/// The rows that `rows` asks for, and the paths of those among them that a visitor finds.
-async fn with_paths(rows: Builder, now: Timestamp) -> laravel::Result<(Vec<Listed>, BTreeMap<i64, String>)> {
-    let rows: Vec<Under> = rows.add_select(["parent_id"]).get().await?;
+/// As `page_tree` has them, so that the list and the site's menu are in one order: by the order number, then by title.
+fn in_their_order(mut keys: Vec<(i32, String, i64, Option<i64>)>, query: &ListQuery) -> TreePage<i64> {
+    keys.sort_unstable();
+
+    TreePage::of(keys.into_iter().map(|(.., id, parent)| (id, parent)), query)
+}
+
+/// What a row of the list is made of.
+fn columns(entries: Builder) -> Builder {
+    entries
+        .select([
+            "id",
+            "title",
+            "status",
+            "trashed_status",
+            "author_id",
+            "published_at",
+            "updated_at",
+            "public_slug",
+            "parent_id",
+            "menu_order",
+        ])
+        .add_select([known_as()])
+}
+
+/// The paths of those among `rows` that a visitor finds.
+async fn paths_of(rows: &[Listed], now: Timestamp) -> laravel::Result<BTreeMap<i64, String>> {
     let public: Vec<Step> = rows
         .iter()
-        .filter(|row| row.listed.standing().is_public(now))
+        .filter(|row| row.standing().is_public(now))
         .filter_map(|row| {
             Some(Step {
-                id: row.listed.id,
+                id: row.id,
                 parent_id: row.parent_id.0,
-                public_slug: row.listed.public_slug.0.clone()?,
+                public_slug: row.public_slug.0.clone()?,
             })
         })
         .collect();
-    let paths = path::paths(&public, now).await?;
 
-    Ok((rows.into_iter().map(|row| row.listed).collect(), paths))
+    path::paths(&public, now).await
 }
 
 impl Listed {
@@ -308,13 +430,14 @@ async fn listed<U: AdminUser>(
     let now = laravel::now().timestamp();
     let view = query.view.as_deref();
     let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
-    let mut entries = db::table(TABLE).filter(of_kind(kind)).filter(in_view(view, now));
-    if let Some(theirs) = shown_to(editing.sight(), now) {
-        entries = entries.filter(theirs);
-    }
-    if let Some(month) = month {
-        entries = entries.filter(Entry::month.eq(month));
-    }
+    let chosen = Chosen {
+        kind,
+        view,
+        month,
+        sight: editing.sight(),
+        now,
+    };
+    let mut entries = chosen.of(TABLE);
     // A category, with those under it: what the filter's own list shows below it.
     let category = query.filters.get(CATEGORY).and_then(|key| form::entry_id(key));
     if let (Kind::Post, Some(category)) = (kind, category) {
@@ -323,6 +446,7 @@ async fn listed<U: AdminUser>(
         entries = entries.filter(Entry::id.is_in(term::filed_under(branch)));
     }
     // Where only a view and a month choose, the counts already read say how many there are.
+    let mut counted = None;
     let total = match (&query.search, category) {
         (search, category) if search.is_some() || category.is_some() => {
             if let Some(search) = search {
@@ -340,32 +464,27 @@ async fn listed<U: AdminUser>(
                 Err(error) => return Err(error),
             }
         }
-        _ => summary(kind, editing.sight()).await?.count(view, month),
+        _ => {
+            let summary = summary(kind, editing.sight()).await?;
+            let total = summary.count(view, month);
+            if is_tree(kind, &query, summary.count(None, None).max(summary.count(view, None))) {
+                counted = Some(summary);
+            }
+            total
+        }
     };
-    // The key settles the order of equal rows, so a row is on one page and one page only.
-    let entries = match query.sort.as_ref().map(|sort| (sort.column.as_str(), sort.descending)) {
-        Some(("title", false)) => entries.order_by(Entry::title.asc()).order_by(Entry::id.asc()),
-        Some(("title", true)) => entries.order_by(Entry::title.desc()).order_by(Entry::id.desc()),
-        Some(("date", false)) => entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc()),
-        _ => entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc()),
+    let (tree, page) = match counted {
+        Some(summary) => {
+            let (tree, page) = chosen.tree(&summary, &query).await?;
+
+            (Some(tree), page)
+        }
+        None => (None, in_a_line(entries, &query).await?),
     };
-    let rows = entries
-        .select([
-            "id",
-            "title",
-            "status",
-            "trashed_status",
-            "author_id",
-            "published_at",
-            "updated_at",
-            "public_slug",
-        ])
-        .add_select([known_as()])
-        .for_page(query.page, query.per_page);
-    let (page, mut paths): (Vec<Listed>, _) = if by_path {
-        with_paths(rows, now).await?
+    let mut paths = if by_path {
+        paths_of(&page, now).await?
     } else {
-        (rows.get().await?, BTreeMap::new())
+        BTreeMap::new()
     };
     let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
     let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
@@ -378,55 +497,70 @@ async fn listed<U: AdminUser>(
         unfiled::are_without().await?;
     }
     let zone = Zone::of_application();
-    let rows = page
-        .into_iter()
-        // The database chose the rows, by the one condition the counts, the months and a
-        // search's total are taken from: a row is in all of them or in none. What each row is
-        // (public, scheduled, a draft) is read here from the row, with the database's own
-        // word on whether it is a row this version knows.
-        .map(|listed| (listed.standing(), listed))
-        .map(|(standing, listed)| {
-            let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
-            let mut row = Row::new(listed.id)
-                .cell("title", form::called(&listed.title.0))
-                .cell("author", author)
-                .cell("date", listed.date(&standing, now, &zone));
-            if kind == Kind::Post {
-                let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
-                row = row
-                    .cell(CATEGORIES, names_of(&filed.categories))
-                    .cell(TAG_NAMES, names_of(&filed.tags));
+    // The database chose the rows, by the one condition the counts, the months and a search's total are taken from: a row
+    // is in all of them or in none. What each row is (public, scheduled, a draft) is read here from the row, with the
+    // database's own word on whether it is a row this version knows.
+    let mut row_of = |listed: Listed| {
+        let standing = listed.standing();
+        let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
+        let mut row = Row::new(listed.id)
+            .cell("title", form::called(&listed.title.0))
+            .cell("author", author)
+            .cell("date", listed.date(&standing, now, &zone));
+        if kind == Kind::Post {
+            let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
+            row = row
+                .cell(CATEGORIES, names_of(&filed.categories))
+                .cell(TAG_NAMES, names_of(&filed.tags));
+        }
+        // What a visitor finds is linked to, and what they don't find yet is previewed. A row this version
+        // doesn't know is neither until it is saved.
+        if standing.is_public(now) {
+            let found_by = if by_path {
+                paths.remove(&listed.id)
+            } else {
+                listed.public_slug.0
+            };
+            if let Some(found_by) = found_by {
+                row = row.public_at(found_by);
             }
-            // What a visitor finds is linked to, and what they don't find yet is previewed. A row this version
-            // doesn't know is neither until it is saved.
-            if standing.is_public(now) {
-                let found_by = if by_path {
-                    paths.remove(&listed.id)
-                } else {
-                    listed.public_slug.0
-                };
-                if let Some(found_by) = found_by {
-                    row = row.public_at(found_by);
-                }
-            } else if !standing.is_odd() {
-                row = row.previews();
-            }
-            // Every action of the list is one of `deleting`'s: whoever may do none of them on an entry can't tick it.
-            // An entry in the Trash is restored before it is edited, as in WordPress.
-            match (
-                deleting.may_delete(&standing),
-                editing.may_edit(&standing) && !standing.in_trash(),
-            ) {
-                (true, true) => row,
-                (true, false) if standing.in_trash() => row.without_edit().without(bulk::TRASH),
-                (true, false) => row.without_edit(),
-                (false, true) => bulk::ACTIONS.into_iter().fold(row, Row::without),
-                (false, false) => row.locked(),
-            }
-        })
-        .collect();
+        } else if !standing.is_odd() {
+            row = row.previews();
+        }
+        // Every action of the list is one of `deleting`'s: whoever may do none of them on an entry can't tick it.
+        // An entry in the Trash is restored before it is edited, as in WordPress.
+        match (
+            deleting.may_delete(&standing),
+            editing.may_edit(&standing) && !standing.in_trash(),
+        ) {
+            (true, true) => row,
+            (true, false) if standing.in_trash() => row.without_edit().without(bulk::TRASH),
+            (true, false) => row.without_edit(),
+            (false, true) => bulk::ACTIONS.into_iter().fold(row, Row::without),
+            (false, false) => row.locked(),
+        }
+    };
+    if let Some(tree) = tree {
+        let mut read: HashMap<i64, Listed> = page.into_iter().map(|listed| (listed.id, listed)).collect();
+
+        return Ok(tree.listing(|id| read.remove(&id).map(&mut row_of)));
+    }
+    let rows = page.into_iter().map(row_of).collect();
 
     Ok(Listing { rows, total })
+}
+
+/// The rows of the page of the list that `query` asks for, one after the other in the order it names or the latest first.
+async fn in_a_line(entries: Builder, query: &ListQuery) -> laravel::Result<Vec<Listed>> {
+    // The key settles the order of equal rows, so a row is on one page and one page only.
+    let entries = match query.sort.as_ref().map(|sort| (sort.column.as_str(), sort.descending)) {
+        Some(("title", false)) => entries.order_by(Entry::title.asc()).order_by(Entry::id.asc()),
+        Some(("title", true)) => entries.order_by(Entry::title.desc()).order_by(Entry::id.desc()),
+        Some(("date", false)) => entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc()),
+        _ => entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc()),
+    };
+
+    columns(entries).for_page(query.page, query.per_page).get().await
 }
 
 impl<U: AdminUser> Resource for Entries<U> {
@@ -676,13 +810,16 @@ mod tests {
 
     #[test]
     fn the_counts_say_what_each_view_holds() {
-        let summary = Summary(vec![
-            counted(Status::Draft, 202_612, 3, 0),
-            counted(Status::Pending, 202_612, 2, 0),
-            counted(Status::Publish, 202_612, 5, 2),
-            counted(Status::Publish, 202_611, 4, 0),
-            counted(Status::Trash, 202_611, 7, 1),
-        ]);
+        let summary = Summary {
+            counted: vec![
+                counted(Status::Draft, 202_612, 3, 0),
+                counted(Status::Pending, 202_612, 2, 0),
+                counted(Status::Publish, 202_612, 5, 2),
+                counted(Status::Publish, 202_611, 4, 0),
+                counted(Status::Trash, 202_611, 7, 1),
+            ],
+            all_known: true,
+        };
 
         // "All" leaves the Trash out, and a scheduled entry is published for a later time.
         assert_eq!(summary.count(None, None), 14);
