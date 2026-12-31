@@ -7,6 +7,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::on_site::refuse_to_save;
+use crate::reading::carries;
 use crate::rules::{Sight, Standing};
 use crate::when::Zone;
 
@@ -371,6 +372,19 @@ fn dated(column: &'static str) -> Condition {
     }
 }
 
+/// [`dated`] for a statement that names a place among the dates itself. SQLite goes by the first bound it is given for
+/// a date, and from the year 1000 on it reads every entry there is. Marked with a `+`, a bound is asked of each row and
+/// no index begins with it.
+fn dated_beside(column: &'static str) -> Condition {
+    if !on_sqlite() {
+        return dated(column);
+    }
+    // A column name of this table: nothing here was typed by anyone.
+    let asked = || db::expr(db::raw!(AssertSqlSafe(format!("+{column}"))));
+
+    written(column) & asked().ge(earliest()) & asked().le(latest())
+}
+
 /// On SQLite, where a column takes a value of any kind: rows whose columns each hold the kind
 /// of value the column is for. A row with text where a number belongs is one that something
 /// else wrote, and the model can't read it.
@@ -404,13 +418,18 @@ fn typed() -> Condition {
 ///
 /// The condition is true or false for every row, never unknown: its negation is asked too.
 pub(crate) fn known() -> Condition {
+    known_with(dated("published_at"))
+}
+
+/// [`known`], with `published` for whether the date an entry is published at is one this version reads.
+fn known_with(published: Condition) -> Condition {
     let remembered =
         Entry::trashed_status.is_null() | db::any(STATUSES.map(|status| spelled("trashed_status", status)));
     let addressed = !spelled("status", Status::Publish) | Entry::public_slug.is_not_null();
     let known = db::any(STATUSES.map(|status| spelled("status", status)))
         & remembered
         & addressed
-        & dated("published_at")
+        & published
         & dated("created_at")
         & dated("updated_at");
 
@@ -438,6 +457,12 @@ pub(crate) fn stands(status: Status) -> Condition {
 /// functions the site reads through all ask it.
 pub(crate) fn public_at(now: Timestamp) -> Condition {
     stands(Status::Publish) & Entry::published_at.le(now)
+}
+
+/// Entries of `kind` that are public once their date has come, for a statement that names the dates it is about: it asks
+/// for no date after its own now. With [`public_at`] it is one rule.
+pub(crate) fn public_by_its_date(kind: Kind) -> Condition {
+    of_kind(kind) & spelled("status", Status::Publish) & known_with(dated_beside("published_at"))
 }
 
 /// Entries in the Trash that were public when they went there, or would be by `now`: what
@@ -485,17 +510,29 @@ pub(crate) fn of_kind(kind: Kind) -> Condition {
     Entry::kind.eq(kind) & to_the_letter("type", kind.name())
 }
 
-/// The published entries of one kind, newest first: what the application's own pages may show.
+/// The published entries of one kind, newest first unless told otherwise: what the application's own pages may show.
 /// It is what [`published`] returns.
 ///
 /// It is a query, so that a page takes only what it shows. [`get`](Self::get) reads the entries whole, and
 /// [`in_brief`](Self::in_brief) without their bodies.
 #[derive(Debug, Clone)]
 pub struct Published {
-    /// What an entry has to be: public first, and then whatever narrows it.
-    conditions: Vec<Condition>,
+    pub(crate) kind: Kind,
+    /// The moment the list was asked for: what is public then is in it.
+    pub(crate) now: Timestamp,
+    pub(crate) narrowed: Vec<Narrowed>,
+    oldest_first: bool,
     limit: Option<u64>,
     offset: Option<u64>,
+}
+
+/// What narrows a list to some of what is public.
+#[derive(Debug, Clone)]
+pub(crate) enum Narrowed {
+    /// A condition of the entry's own.
+    By(Condition),
+    /// What it is filed under: the entry carries one of these, a query for keys of Spatie's tags.
+    Under(Builder),
 }
 
 impl Published {
@@ -503,7 +540,14 @@ impl Published {
     /// `Entry::author_id.eq(7)`. It is handed nothing more by doing so.
     #[must_use]
     pub fn filter(mut self, condition: impl IntoCondition) -> Self {
-        self.conditions.extend(condition.into_condition());
+        self.narrowed.extend(condition.into_condition().map(Narrowed::By));
+        self
+    }
+
+    /// The oldest first, in place of the newest: for a course read from its beginning, or an archive.
+    #[must_use]
+    pub const fn oldest_first(mut self) -> Self {
+        self.oldest_first = true;
         self
     }
 
@@ -523,11 +567,18 @@ impl Published {
 
     /// These entries as `entries` reads them, a query for all there are.
     pub(crate) fn of<M>(self, entries: Builder<M>) -> Builder<M> {
-        let mut entries = entries;
-        for condition in self.conditions {
-            entries = entries.filter(condition);
+        let mut entries = entries.filter(public_now(self.kind, self.now));
+        for narrowed in self.narrowed {
+            entries = entries.filter(match narrowed {
+                Narrowed::By(condition) => condition,
+                Narrowed::Under(terms) => carries(terms),
+            });
         }
-        entries = entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc());
+        entries = if self.oldest_first {
+            entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc())
+        } else {
+            entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc())
+        };
         if let Some(limit) = self.limit {
             entries = entries.limit(limit);
         }
@@ -574,15 +625,18 @@ impl Published {
 #[must_use]
 pub fn published(kind: Kind) -> Published {
     Published {
-        conditions: vec![public_now(kind)],
+        kind,
+        now: laravel::now().timestamp(),
+        narrowed: Vec::new(),
+        oldest_first: false,
         limit: None,
         offset: None,
     }
 }
 
-/// Entries of `kind` that are public now.
-fn public_now(kind: Kind) -> Condition {
-    of_kind(kind) & public_at(laravel::now().timestamp())
+/// Entries of `kind` that are public `now`.
+pub(crate) fn public_now(kind: Kind, now: Timestamp) -> Condition {
+    of_kind(kind) & public_at(now)
 }
 
 /// Whether `error` is MySQL's or MariaDB's refusal to hold a text against a column whose
@@ -634,7 +688,7 @@ pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<En
     // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
     // twenty thousand posts).
     let found = Entry::query()
-        .filter(public_now(kind))
+        .filter(public_now(kind, laravel::now().timestamp()))
         .filter(Entry::public_slug.eq(slug))
         .get()
         .await;

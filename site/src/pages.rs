@@ -12,7 +12,8 @@ use laravel::prelude::*;
 use laravel::view::Html;
 use otwdesign_admin::Library;
 use otwdesign_content::{
-    Brief, Entry, Kind, Term, TermKind, TermLink, categories, filed, find_published, find_term, post_counts, published,
+    Brief, Entry, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_published, find_term,
+    post_counts, published,
 };
 
 use crate::seo;
@@ -109,19 +110,37 @@ pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
     }
 }
 
-/// The page of `post`, with what it is filed under: for a visitor, and in the admin for a preview.
+/// Links to the post before one and to the one after it, whichever there is.
+fn beside(neighbours: &Neighbours) -> String {
+    let link = |post: &Option<Brief>, rel: &str, said: &str| {
+        post.as_ref().map_or_else(String::new, |post| {
+            format!(
+                "<p>{said}: <a rel=\"{rel}\" href=\"/blog/{}\">{}</a></p>",
+                segment(&post.public_slug),
+                text(&post.title)
+            )
+        })
+    };
+
+    link(&neighbours.older, "prev", "Older") + &link(&neighbours.newer, "next", "Newer")
+}
+
+/// The page of `post`, with what it is filed under and what stands beside it: for a visitor, and in the admin for a
+/// preview.
 pub async fn show_post(post: Entry) -> laravel::Result<Html> {
     let filed = filed(std::slice::from_ref(&post))
         .await?
         .remove(&post.id)
         .unwrap_or_default();
+    let neighbours = published(Kind::Post).next_to(&post).await?;
 
     Ok(Html::raw(format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         head(&post).await?,
         written(&post).await?,
         links("In", "category", &filed.categories),
-        links("Tagged", "tag", &filed.tags)
+        links("Tagged", "tag", &filed.tags),
+        beside(&neighbours)
     )))
 }
 

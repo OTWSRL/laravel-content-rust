@@ -1,6 +1,6 @@
 //! An entry in brief: what a list, a menu or a sitemap shows of it, read without its body.
 
-use laravel::db::{self, col};
+use laravel::db::{self, Builder, col};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
@@ -56,21 +56,24 @@ impl Published {
     ///
     /// Returns the database's error when the query fails.
     pub async fn in_brief(self) -> laravel::Result<Vec<Brief>> {
-        self.of(db::table(TABLE))
-            .select([
-                "id",
-                "title",
-                "public_slug",
-                "excerpt",
-                "author_id",
-                "parent_id",
-                "menu_order",
-                "featured_media",
-                "published_at",
-                "updated_at",
-            ])
-            .add_select([col("type").alias("kind")])
-            .get()
-            .await
+        in_brief(self.of(db::table(TABLE))).get().await
     }
+}
+
+/// `entries` with the columns a [`Brief`] is read from.
+pub(crate) fn in_brief(entries: Builder) -> Builder {
+    entries
+        .select([
+            "id",
+            "title",
+            "public_slug",
+            "excerpt",
+            "author_id",
+            "parent_id",
+            "menu_order",
+            "featured_media",
+            "published_at",
+            "updated_at",
+        ])
+        .add_select([col("type").alias("kind")])
 }

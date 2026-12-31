@@ -14,7 +14,7 @@ use laravel::db::{self, Builder, Condition, Driver, Json, col};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::entry::{Entry, Kind, Loose, Published, TABLE, driver, of_kind, public_at};
+use crate::entry::{Entry, Kind, Loose, Narrowed, Published, TABLE, driver, of_kind, public_at};
 use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
 use crate::{slug, suggest};
@@ -370,24 +370,57 @@ impl Published {
     }
 
     /// Only the entries that carry one of `terms`, a query for keys of Spatie's tags.
-    fn under(self, terms: Builder) -> Self {
-        let pivot = term::pivot();
-        let links = if driver() == Some(Driver::Sqlite) {
-            // Without statistics it would begin with the index that names the type, and read what every entry carries.
-            pivot.of_anything().filter(pivot.is_an_entrys_link())
-        } else {
-            pivot.of_entries()
-        };
-        let carriers = links.filter(col(pivot.tag()).is_in(terms)).select([pivot.entry()]);
-        if driver() == Some(Driver::Sqlite) {
-            // With statistics it would read all of them and put them in order, for the ten that are the newest.
-            return self.filter(db::expr(db::raw!("+\"content_entries\".\"id\"")).is_in(carriers));
-        }
-
-        self.filter(Entry::id.is_in(carriers))
+    fn under(mut self, terms: Builder) -> Self {
+        self.narrowed.push(Narrowed::Under(terms));
+        self
     }
 
     fn with_none(self) -> Self {
         self.filter(Entry::id.is_in(Vec::<i64>::new()))
     }
+}
+
+/// The keys of the entries that carry one of `terms`, a query for keys of Spatie's tags.
+pub(crate) fn carriers(terms: Builder) -> Builder {
+    let pivot = term::pivot();
+    let links = if driver() == Some(Driver::Sqlite) {
+        // Without statistics it would begin with the index that names the type, and read what every entry carries.
+        pivot.of_anything().filter(pivot.is_an_entrys_link())
+    } else {
+        pivot.of_entries()
+    };
+
+    links.filter(col(pivot.tag()).is_in(terms)).select([pivot.entry()])
+}
+
+/// Whether an entry carries one of `terms`, for a list.
+pub(crate) fn carries(terms: Builder) -> Condition {
+    let carriers = carriers(terms);
+    if driver() == Some(Driver::Sqlite) {
+        // With statistics it would read all of them and put them in order, for the ten that are the newest.
+        return db::expr(db::raw!("+\"content_entries\".\"id\"")).is_in(carriers);
+    }
+
+    Entry::id.is_in(carriers)
+}
+
+/// The same, for a statement that stops at the first entry that does.
+///
+/// It is asked of each entry, by its key. Otherwise a server writes down all that the terms are on before it looks at
+/// the first entry, and MariaDB begins with those: with an `exists` too, which it makes the same of. A single value it
+/// has to ask for as it is written. PostgreSQL chooses well by itself, and is slower when it is told.
+pub(crate) fn carries_one(terms: Builder) -> Condition {
+    if driver() == Some(Driver::Postgres) {
+        return carries(terms);
+    }
+    let pivot = term::pivot();
+    let its = pivot
+        .of_entries()
+        .filter(col("content_entries.id").eq(col(pivot.entry())));
+    let one = its
+        .filter(col(pivot.tag()).is_in(terms))
+        .select([db::raw!("1")])
+        .limit(1);
+
+    db::expr(db::raw!("1")).eq(one)
 }

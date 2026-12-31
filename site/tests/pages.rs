@@ -93,7 +93,9 @@ async fn the_pages_escape_everything_they_print_but_the_body(app: Application) -
     post.assert_ok();
     assert_eq!(
         post.text(),
-        "<title>&lt;i&gt;Plain slug&lt;/i&gt;</title><h1>&lt;i&gt;Plain slug&lt;/i&gt;</h1><p>Body <em>kept</em></p>"
+        "<title>&lt;i&gt;Plain slug&lt;/i&gt;</title><h1>&lt;i&gt;Plain slug&lt;/i&gt;</h1><p>Body <em>kept</em></p>\
+         <p>Older: <a rel=\"prev\" href=\"/blog/%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E%3Ca%20href%3D%27\">\
+         &lt;b&gt;Loud&lt;/b&gt; &amp; &quot;quoted&quot;</a></p>"
     );
     // A slug that no entry has finds nothing, and the one that something else planted has a
     // page under its own spelling, printed as text like the rest.
@@ -185,14 +187,32 @@ async fn the_home_page_links_each_entry_by_the_address_it_answers_at(app: Applic
         );
         let page = app.get(*link).await;
         page.assert_ok();
-        assert_eq!(
-            page.text(),
-            format!("<title>{title}</title><h1>{title}</h1><p>{title}</p>"),
-            "{link}"
-        );
+        let its_own = format!("<title>{title}</title><h1>{title}</h1><p>{title}</p>");
+        assert!(page.text().starts_with(&its_own), "{link}: {}", page.text());
         // And the slug that is not its address leads nowhere.
         if slug != public {
             app.get(format!("/blog/{slug}")).await.assert_not_found();
+        }
+    }
+
+    // Each post leads to the ones beside it, all of the same second here: from the newest down to the oldest, and up.
+    let mut link = links[0].to_owned();
+    for (rel, titles) in [
+        ("prev", entries.iter().rev().map(|entry| entry.0).collect::<Vec<_>>()),
+        ("next", entries.iter().map(|entry| entry.0).collect()),
+    ] {
+        for (place, title) in titles.iter().enumerate() {
+            let page = app.get(&*link).await;
+            page.assert_ok();
+            let page = page.text();
+            assert!(page.contains(&format!("<h1>{title}</h1>")), "{rel} from {link}: {page}");
+            let on = page
+                .split_once(&format!("<a rel=\"{rel}\" href=\""))
+                .and_then(|(_, rest)| rest.split_once('"'));
+            assert_eq!(on.is_some(), place + 1 < titles.len(), "{rel} from {link}: {page}");
+            if let Some((address, _)) = on {
+                address.clone_into(&mut link);
+            }
         }
     }
 

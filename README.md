@@ -1260,6 +1260,30 @@ with its body left out would look like one whose body is empty. A body has up to
 grows with them: five hundred posts of six kilobytes are 3.1 MB with their bodies and 150 kB without. WordPress's nearest
 is `'fields'` of `WP_Query`, which leaves the ids alone, or the ids with their parents.
 
+**The post before one and the post after it**, for the foot of its page:
+
+```rust
+let beside = published(Kind::Post).next_to(&post).await?;
+if let Some(older) = &beside.older {
+    // older.title, older.public_slug
+}
+/// Among the posts of a category and those under it, or with a tag, or by a condition of your own.
+let beside = published(Kind::Post).in_category("news").next_to(&post).await?;
+```
+
+These are WordPress's `get_previous_post` and `get_next_post` in one call, each a `Brief` or `None`: `older` is the
+"previous" one. Of posts published in the same second the one that was added first is the older, as in WordPress since
+6.9, so whoever goes from one to the next meets each once. The post itself needn't be public. In a preview a draft has the
+public ones on both sides of its date, and what is still to come has the newest one as its older. Both together are one
+statement, and in a category or with a tag two, that begin at the post's own place in the order: the oldest of 20,000
+posts takes no longer than the newest. WordPress's `$in_same_term` means whatever the post itself is filed under; here the
+page names the category. Its `$excluded_terms` has no counterpart: use a `.filter(..)`. Nor is there a list of what is
+newer than a date, to take one from, as with `get_adjacent_post` or `date_query`: a list has the newest first, so the
+first one newer than a post would be the newest of all, and not the one after it.
+
+`.oldest_first()` turns a list round, for a course that is read from its beginning: WordPress's `'order' => 'ASC'`.
+Whichever way a list goes, `older` is older.
+
 Categories and tags, each function one statement however much there is. A tag is among them once a post that is
 published has it: whoever may write a post can name a tag, and until the post is approved that name is nobody's to read.
 A category is public as it is made, since only whoever holds `manage_categories` makes one.
@@ -1335,7 +1359,7 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
   `otwdesign_admin::stored_as_written(tx, otwdesign_content::TABLE, "body", "id", id, &body)`. A body is safe to
   print only as it was written ("A body is kept only as it was written").
 
-- `published(kind)` is a query, newest first, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
+- `published(kind)` is a query, newest first unless it is told `.oldest_first()`, so a page takes what it shows: add `.limit(..)`, `.offset(..)` or a
   `.filter(..)` of your own, then `.get()`; `.count()` is the number for a pager. `.get()` gives each
   entry whole, with a body of up to 500,000 characters, and `.in_brief()` without it. Take no more entries than the
   page shows (`.limit(..)`), and never all of them.
