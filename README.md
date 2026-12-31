@@ -236,11 +236,11 @@ author and an editor add and save a body that fits: stored, and read back once e
 alone reads nothing. In `a_body_the_row_does_not_hold_as_written_is_not_kept` the connections say they speak
 `latin1`, in strict mode, and the server stores other characters for an accented letter without an error: refused
 for the author and for the editor, nothing stored, the entry as it was, on MySQL and on MariaDB. In
-`a_body_the_connection_cannot_carry_is_not_kept` they speak `utf8mb3` outside strict mode: MariaDB would store
-`????` where an emoji stood, and an author's and an editor's add are refused; MySQL refuses the statement. And in
-`an_editors_change_to_an_authors_body_is_read_back_too` the connections read their statements as `utf8mb3`: an
-editor's change to an author's stored body, with an emoji the connection doesn't carry, is refused on MariaDB
-with the entry as it was and the old body written back first; on MySQL it is the server's error.
+`a_body_the_connection_cannot_carry_is_not_kept` they speak `utf8mb3` outside strict mode: MariaDB and MySQL 8.0.19
+would store `????` where an emoji stood, and an author's and an editor's add are refused; MySQL 8.4 refuses the statement.
+And in `an_editors_change_to_an_authors_body_is_read_back_too` the connections read their statements as `utf8mb3`: an
+editor's change to an author's stored body, with an emoji the connection doesn't carry, is refused on MariaDB and MySQL
+8.0.19 with the entry as it was and the old body written back first; on MySQL 8.4 it is the server's error.
 
 ### Bodies that were stored before 0.1.1
 
@@ -1965,11 +1965,13 @@ tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at 
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers, and the browser tests
 in `e2e/`, in Chromium, Firefox and WebKit. What a migration and a
 change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and all of the Rust tests
-on MariaDB 10.6: the oldest versions the package was run on. The package and that application are checked with the oldest
+on MySQL 8.0.19 and MariaDB 10.6: the oldest versions the package was run on. If a server ends in the middle of them, the
+script says so as its reason, with the server's last words. The package and that application are checked with the oldest
 Rust that `Cargo.toml` promises (`tests/oldest-rust.sh`), which rustup installs beside the newest: without it the script
 stops and says how. The servers are containers from
-`tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772 and 33773
-(MariaDB 10.6) of this machine. No variable names another project or port.
+`tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772, 33773
+(MariaDB 10.6) and 33774 (MySQL 8.0.19) of this machine. The image of MySQL 8.0.19 is for `amd64` alone; on another
+processor Docker has to translate it. No variable names another project or port.
 
 Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,

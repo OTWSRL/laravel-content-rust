@@ -7,6 +7,7 @@
 # the parts ran together has to be what the whole ran, and none of the tests may be in two of them. Each part
 # has to ask for the servers that its job in .github/workflows/ci.yml starts, for every one of them and for no other. Then a
 # step is left without a part, and another is added that says none: both have to stop the script before it has run anything.
+# And a server ends while the tests are run on it: that has to be the reason the script gives.
 set -eu
 unset CDPATH E2E_DATABASE E2E_DATABASE_URL
 cd "$(dirname "$0")/.."
@@ -19,10 +20,15 @@ cp tests/databases.yml "$work/tests/"
 WORK=$work
 export WORK
 
-# Writes down its name, what it was given and which database it was told, and does nothing.
+# Writes down its name, what it was given and which database it was told, and does nothing. The one named in $ASKS asks a
+# server, which ends then if $ENDS says so, and gives $SAYS for an answer.
 cat >"$work/bin/stand-in" <<'STANDIN'
 #!/bin/sh
 printf '%s %s | %s %s %s\n' "$(basename "$0")" "$*" "${E2E_DATABASE:-}" "${CONTENT_TEST_DATABASE_URL:-}" "${E2E_ENGINES:-}" >>"$WORK/ran"
+if [ "$(basename "$0")" = "${ASKS:-}" ]; then
+    [ -z "$ENDS" ] || touch "$WORK/ended"
+    exit "$SAYS"
+fi
 STANDIN
 # The start script refuses what the script checks that it refuses. With a server's name it
 # becomes a program that goes on, as the application would.
@@ -52,7 +58,8 @@ for word in "$@"; do
     case " $UP " in *" $server "*) ;; *) exit 1 ;; esac
 done
 case "$1" in
-    inspect) echo "running healthy" ;;
+    inspect) if [ -f "$WORK/ended" ]; then echo exited; else echo "running healthy"; fi ;;
+    logs) echo "its last words" ;;
     port) sed -n "/^  $server:\$/,/healthcheck:/s/.*\"\(127.0.0.1:[0-9]*\):$3\".*/\1/p" tests/databases.yml ;;
 esac
 STANDIN
@@ -69,7 +76,7 @@ done
 # Runs the copy with the options given. What it said is in $work/said, the steps it named in
 # $work/steps, and what it ran in $work/ran.
 run() {
-    rm -f "$work/ran" "$work/asked" "$work/listens"
+    rm -f "$work/ran" "$work/asked" "$work/listens" "$work/ended"
     : >"$work/ran"
     : >"$work/asked"
     status=0
@@ -146,6 +153,25 @@ run --part
 # shellcheck disable=SC2086 # Each part is an argument of its own here.
 run --part $parts
 [ "$status" -eq 2 ] && grep -q '^usage: ' "$work/said" || fail "--part with two names wasn't refused"
+
+# A server that ended is the reason, whatever was said by what asked it, and no reason when it stands.
+export ASKS ENDS SAYS
+# <what asks it> <its answer> <whether the server ends> <the part>
+asked() {
+    ASKS=$1
+    SAYS=$2
+    ENDS=$3
+    run --part "$4"
+    ASKS=
+}
+for one in 'cargo 0 yes rust-mysql80' 'cargo 101 yes rust-mysql80' 'python3 0 yes races-mysql'; do
+    # shellcheck disable=SC2086 # Each word is an argument of its own.
+    asked $one
+    [ "$status" -eq 1 ] && grep -q '^The server content-tests-mysql[80]*-1 ended while this step ran' "$work/said" && grep -q '^its last words$' "$work/said" ||
+        fail "a server that ended isn't the reason ($one)"
+done
+asked cargo 101 '' rust-mysql80
+[ "$status" -eq 101 ] && ! grep -q 'ended while' "$work/said" || fail "a server that stands was taken for one that ended"
 
 # A step without a part stops the script before it has run anything, whichever way it is run.
 stopped() {

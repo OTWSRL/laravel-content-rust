@@ -69,6 +69,7 @@ jobs:
         include:
           - { part: rust-postgres, servers: postgres postgres11 }
           - { part: rust-mysql, servers: mysql mariadb mariadb106 }
+          - { part: rust-mysql80, servers: mysql80 }
           - { part: races-postgres, servers: postgres }
           - { part: races-mysql, servers: mysql }
           - { part: races-mariadb, servers: mariadb }

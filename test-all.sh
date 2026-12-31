@@ -10,12 +10,12 @@
 # long: rust, races and browsers. The first two run each by itself, on its own copy of the servers,
 # because both empty the same two databases; the browser tests need no server. It is the whole only
 # when every one has passed on one commit, which is what the last line of each names. The first two are in smaller parts
-# again, each run by its own name: rust-postgres (with what needs no server) and rust-mysql (with MariaDB), and the
-# requests on one server (races-postgres). `parts_of` below says which step is in which, and `servers_of` which servers a
-# part asks for. On GitHub each of the smallest is a job of its own.
+# again, each run by its own name: rust-postgres (with what needs no server), rust-mysql (with MariaDB) and rust-mysql80
+# (the oldest MySQL), and the requests on one server (races-postgres). `parts_of` below says which step is in which, and
+# `servers_of` which servers a part asks for. On GitHub each of the smallest is a job of its own.
 #
-# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, on the oldest MariaDB the framework
-# runs on (10.6) too, the check of requests sent at once on the three servers, and the browser tests
+# The Rust tests run on SQLite, PostgreSQL, MySQL and MariaDB, on the oldest MySQL and MariaDB the framework
+# runs on (8.0.19 and 10.6) too, the check of requests sent at once on the three servers, and the browser tests
 # in Chromium, Firefox and WebKit. What a migration
 # and a change ask of their server is run on PostgreSQL 11 too, which knows less of it. The servers
 # come from tests/databases.yml and have to be running: this script says how to start them, and
@@ -23,9 +23,9 @@
 # Cargo.toml promises too (tests/oldest-rust.sh), which has to be installed: without it the script stops and says how.
 #
 # They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 54772
-# (PostgreSQL 11), 33771 (MySQL), 33772 (MariaDB) and 33773 (MariaDB 10.6), on this machine's own address. No variable names another project or
-# another port: this script makes and drops databases, and they are on these servers and no
-# others.
+# (PostgreSQL 11), 33771 (MySQL), 33772 (MariaDB), 33773 (MariaDB 10.6) and 33774 (MySQL 8.0.19), on this machine's own
+# address. No variable names another project or another port: this script makes and drops databases, and they are on these
+# servers and no others.
 #
 # The databases it makes and drops are `content_tests`, `content_e2e` and the copies of the first
 # that the framework makes for tests running at once, `content_tests_<number>` and
@@ -46,7 +46,7 @@ cd "$(dirname "$0")"
 for script in test-all.sh tests/*.sh; do sh -n "$script"; done
 # Each of them is run with --part, and together they are the whole. What stands before the hyphen is a part as well:
 # all of those that begin with it.
-PARTS='rust-postgres rust-mysql races-postgres races-mysql races-mariadb browsers'
+PARTS='rust-postgres rust-mysql rust-mysql80 races-postgres races-mysql races-mariadb browsers'
 usage() {
     echo "usage: ./test-all.sh [--quick | --part $(printf '%s' "$PARTS" | tr ' ' '|')]" >&2
     exit 2
@@ -81,6 +81,7 @@ parts_of() {
             "Rust tests on postgres" | \
             "What a migration and a change ask of their server, on PostgreSQL 11" | \
             "The crate as it is packed") echo rust-postgres ;;
+        "Rust tests on MySQL 8.0.19") echo rust-mysql80 ;;
         "Rust tests on "*) echo rust-mysql ;;
         "Requests at once on postgres") echo races-postgres ;;
         "Requests at once on mysql") echo races-mysql ;;
@@ -93,11 +94,12 @@ servers_of() {
     case "$1" in
         rust-postgres) echo "postgres postgres11" ;;
         rust-mysql) echo "mysql mariadb mariadb106" ;;
+        rust-mysql80) echo mysql80 ;;
         races) echo "postgres mysql mariadb" ;;
         races-*) echo "${1#races-}" ;;
         # The browser tests run on SQLite.
         browsers) ;;
-        *) echo "postgres postgres11 mysql mariadb mariadb106" ;;
+        *) echo "postgres postgres11 mysql mysql80 mariadb mariadb106" ;;
     esac
 }
 in_a_part() {
@@ -149,6 +151,7 @@ one_framework() {
 postgres() { docker exec content-tests-postgres-1 psql -U postgres "$@"; }
 postgres11() { docker exec content-tests-postgres11-1 psql -U postgres "$@"; }
 mysql() { docker exec content-tests-mysql-1 mysql -uroot "$@"; }
+mysql80() { docker exec content-tests-mysql80-1 mysql -uroot "$@"; }
 mariadb() { docker exec content-tests-mariadb-1 mariadb -uroot "$@"; }
 mariadb106() { docker exec content-tests-mariadb106-1 mariadb -uroot "$@"; }
 # name | where the server listens | a command that runs SQL in content_e2e
@@ -273,6 +276,7 @@ drop() {
         # It has no words for dropping one that somebody is connected to. Nobody is, once the tests are through.
         postgres11) postgres11 -qc "DROP DATABASE IF EXISTS \"$2\"" >/dev/null 2>&1 || true ;;
         mysql) mysql -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
+        mysql80) mysql80 -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
         mariadb) mariadb -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
         mariadb106) mariadb106 -e "DROP DATABASE IF EXISTS \`$2\`" >/dev/null 2>&1 || true ;;
     esac
@@ -311,6 +315,7 @@ ports_of() {
         mysql) echo "3306 33771" ;;
         mariadb) echo "3306 33772" ;;
         mariadb106) echo "3306 33773" ;;
+        mysql80) echo "3306 33774" ;;
     esac
 }
 for server in $servers; do
@@ -353,6 +358,31 @@ if ! port_is_free; then
     exit 1
 fi
 
+# How a server stands, and since when: the same before a step and after it, unless the server ended in between.
+stands() { docker inspect --format '{{.State.Status}} since {{.State.StartedAt}}' "content-tests-$1-1" 2>/dev/null || true; }
+# Stops the script if <server> doesn't stand as it did, with that as the reason and the server's last words. What was asked
+# of it from then on says only that a connection was lost, or refused. After a step that failed it is given a moment: a
+# server writes its last words before it is gone.
+still_stands() {
+    [ "$3" -eq 0 ] || sleep 3
+    [ "$(stands "$1")" != "$2" ] || return 0
+    echo >&2
+    docker logs --tail 60 "content-tests-$1-1" >&2 || true
+    echo "The server content-tests-$1-1 ended while this step ran, and that is why the step failed. Above are its last words." >&2
+    exit 1
+}
+# The Rust tests on one server: <server> <its address> <what cargo is told besides>.
+tests_on() {
+    on=$1
+    address=$2
+    shift 2
+    began=$(stands "$on")
+    status=0
+    CONTENT_TEST_DATABASE_URL="$address/content_tests" cargo test --locked "$@" || status=$?
+    still_stands "$on" "$began" "$status"
+    return "$status"
+}
+
 step "Rust tests on SQLite"
 if here; then
     cargo test --workspace --locked
@@ -363,19 +393,19 @@ fi
 while IFS='|' read -r name url _ <&3; do
     step "Rust tests on $name"
     here || continue
-    CONTENT_TEST_DATABASE_URL="$url/content_tests" cargo test --workspace --locked
+    tests_on "$name" "$url" --workspace
 done 3<<LIST
 $SERVERS
 LIST
 step "What a migration and a change ask of their server, on PostgreSQL 11"
 if here; then
-    CONTENT_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54772/content_tests cargo test --locked \
+    tests_on postgres11 postgres://postgres@127.0.0.1:54772 \
         --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
 fi
 step "Rust tests on MariaDB 10.6"
-if here; then
-    CONTENT_TEST_DATABASE_URL=mariadb://root@127.0.0.1:33773/content_tests cargo test --workspace --locked
-fi
+if here; then tests_on mariadb106 mariadb://root@127.0.0.1:33773 --workspace; fi
+step "Rust tests on MySQL 8.0.19"
+if here; then tests_on mysql80 mysql://root@127.0.0.1:33774 --workspace; fi
 
 packed_crate
 
@@ -393,6 +423,7 @@ while IFS='|' read -r name url sql <&3; do
     # out of e2e/.run, which the site's start empties.
     mkdir -p target
     log="$PWD/target/e2e-serve.log"
+    began=$(stands "$name")
     E2E_DATABASE="$name" E2E_PASSWORD="$password" ./e2e/serve.sh >/dev/null 2>"$log" &
     site=$!
     tries=0
@@ -431,6 +462,7 @@ while IFS='|' read -r name url sql <&3; do
     kill "$site" 2>/dev/null || true
     wait "$site" 2>/dev/null || true
     site=
+    still_stands "$name" "$began" "$status"
     [ "$status" -eq 0 ] || exit "$status"
 done 3<<LIST
 $SERVERS

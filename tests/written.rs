@@ -44,8 +44,7 @@ fn in_latin1() -> Application {
     opened_with(&["set names latin1"])
 }
 
-/// Every connection speaks `utf8mb3`, outside strict mode: it can't carry an emoji, and MariaDB
-/// stores the text up to it.
+/// Every connection speaks `utf8mb3`, outside strict mode: it can't carry an emoji ([`stored_instead`]).
 fn in_utf8mb3() -> Application {
     opened_with(&["set names utf8mb3", "set session sql_mode = ''"])
 }
@@ -131,6 +130,47 @@ async fn with_a_body(author: &Account, title: &str) -> laravel::Result<i64> {
 
 async fn titled(title: &str) -> laravel::Result<Option<Entry>> {
     Entry::query().filter(Entry::title.eq(title)).first().await
+}
+
+/// What the server makes of `body` on a connection that can't carry it, sent by a statement nobody reads back: what it stored
+/// instead, or `None` where it refused the statement. The entry holds again what it held.
+///
+/// MariaDB and MySQL 8.0.19 store a `?` for each byte of an emoji and say nothing, and MySQL 8.4 refuses. What a test expects
+/// goes by this answer, so each of them is held to its own here.
+async fn stored_instead(id: i64, body: &str) -> laravel::Result<Option<String>> {
+    let held = stored(id).await?.unwrap().body;
+    let write = async |body: &str| {
+        db::table(TABLE)
+            .filter(db::col("id").eq(id))
+            .update(values! { body: body })
+            .await
+    };
+    let instead = match write(body).await {
+        Ok(_) => Some(stored(id).await?.unwrap().body),
+        Err(refused) => {
+            assert!(
+                refused.to_string().contains("utf8mb"),
+                "refused for another reason: {refused}"
+            );
+            None
+        }
+    };
+    write(&held).await?;
+    assert_eq!(stored(id).await?.unwrap().body, held);
+
+    let version: Option<String> = db::default_connection()?.query("select version()").scalar().await?;
+    let version = version.expect("a server has a version");
+    if driver() == "mariadb" || version.starts_with("8.0.19") {
+        let without = body.replace('\u{1f600}', "????");
+        assert_ne!(without, body, "a body with an emoji is asked about");
+        assert_eq!(instead.as_deref(), Some(without.as_str()), "{version}");
+    } else if version.starts_with("8.4") {
+        assert_eq!(instead, None, "{version}");
+    }
+    // Another version may do either, and carries the emoji no more than these.
+    assert_ne!(instead.as_deref(), Some(body), "{version} carried it");
+
+    Ok(instead)
 }
 
 /// A body a change writes is read back once, on the transaction that wrote it, whoever wrote
@@ -324,9 +364,9 @@ async fn what_is_typed_is_kept_as_it_was_written_or_not_at_all(app: Application)
     Ok(())
 }
 
-/// A connection in `utf8mb3`, outside strict mode, can't carry an emoji: MariaDB stores a `?`
-/// for each of its four bytes and says nothing, and MySQL refuses the statement. Neither keeps
-/// anything of such a body, whoever wrote it: on MariaDB the add is undone, and its row removed
+/// A connection in `utf8mb3`, outside strict mode, can't carry an emoji: the server stores something else
+/// and says nothing, or refuses the statement ([`stored_instead`]). Either way nothing of such a body is kept,
+/// whoever wrote it. Where the server said nothing the add is undone, and its row removed
 /// first; a save is undone, and the body the row held put back first.
 ///
 /// The last part is an Editor's change to an Author's stored body: a body that holds what the Author
@@ -336,55 +376,45 @@ async fn a_body_the_connection_cannot_carry_is_not_kept(app: Application) -> lar
     let people = people().await?;
     let (arts, eves) = (enter(&app, "Art").await, enter(&app, "Eve").await);
     let own = with_a_body(&people.author, "Art's draft").await?;
+    if !mysql_or_mariadb() {
+        add(&app, &arts, "Art adds", EMOJI).await.assert_redirect();
+        let body = titled("Art adds").await?.expect("the add").body;
+        assert!(body.contains('\u{1f600}'), "{body}");
+        return Ok(());
+    }
+    let says_nothing = stored_instead(own, EMOJI).await?.is_some();
     let statements = Statements::listen();
 
-    statements.take();
-    let answered = add(&app, &arts, "Art adds", EMOJI).await;
-    let ran = statements.take();
-    match driver().as_str() {
-        "mariadb" => {
+    // An editor's body is read back like anyone's: nothing of it is kept either.
+    for (session, title) in [(&arts, "Art adds"), (&eves, "Eve adds")] {
+        statements.take();
+        let answered = add(&app, session, title, EMOJI).await;
+        let ran = statements.take();
+        if says_nothing {
             answered.assert_redirect_to("/admin/posts/new");
             assert_eq!(
                 errors(&app, &answered, "/admin/posts/new").await["body"],
-                NOT_AS_WRITTEN
+                NOT_AS_WRITTEN,
+                "{title}"
             );
             assert!(
                 ran.iter().any(|sql| sql.to_lowercase().starts_with("delete from")),
-                "the row is removed by its key before the transaction is ended: {ran:?}"
+                "{title}: the row is removed by its key before the transaction is ended: {ran:?}"
             );
-            // An editor's body is read back like anyone's: nothing of it is kept either.
-            let answered = add(&app, &eves, "Eve adds", EMOJI).await;
-            answered.assert_redirect_to("/admin/posts/new");
-            assert_eq!(
-                errors(&app, &answered, "/admin/posts/new").await["body"],
-                NOT_AS_WRITTEN
-            );
-            assert!(
-                titled("Eve adds").await?.is_none(),
-                "nothing of the editor's add is stored"
-            );
-            // That the connection does change the text: written by a statement nobody reads back.
-            db::table(TABLE)
-                .filter(db::col("id").eq(own))
-                .update(values! { body: EMOJI })
-                .await?;
-            assert_eq!(stored(own).await?.unwrap().body, EMOJI.replace('\u{1f600}', "????"));
-            db::table(TABLE)
-                .filter(db::col("id").eq(own))
-                .update(values! { body: KEPT })
-                .await?;
-        }
-        "mysql" => {
+        } else {
             answered.assert_server_error();
         }
-        _ => {
-            answered.assert_redirect();
-            return Ok(());
-        }
+        assert!(titled(title).await?.is_none(), "{title}: nothing of the add is stored");
     }
-    assert!(titled("Art adds").await?.is_none(), "nothing of the add is stored");
-    // A save is answered with the form, on MySQL with the server's error; the entry is as it was.
-    save(&app, &arts, own, "Art saves", EMOJI).await;
+    // A save is answered with the form, or with the server's error; the entry is as it was.
+    let answered = save(&app, &arts, own, "Art saves", EMOJI).await;
+    if says_nothing {
+        let edit = format!("/admin/posts/{own}/edit");
+        answered.assert_redirect_to(&edit);
+        assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN);
+    } else {
+        answered.assert_server_error();
+    }
     let now = stored(own).await?.unwrap();
     assert_eq!((now.title.as_str(), now.body.as_str()), ("Art's draft", KEPT));
 
@@ -403,9 +433,9 @@ fn reads_utf8mb3() -> Application {
 /// the save changes is read back, the save undone where the row holds anything else, and the
 /// body the row held put back first.
 ///
-/// On MariaDB, which stores a `?` for each byte of the emoji and says nothing. MySQL refuses a
-/// statement with such a text on such a connection, so there the save is the server's error and
-/// nothing is kept; what a refused save puts back is counted on MySQL by
+/// That is on a server which stores something else for the emoji and says nothing. One that refuses a
+/// statement with such a text on such a connection ([`stored_instead`]) answers the save with its error, and
+/// nothing is kept; what a save that is undone puts back is counted on every MySQL by
 /// `a_body_the_row_does_not_hold_as_written_is_not_kept`.
 #[laravel::test(app = reads_utf8mb3)]
 async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application) -> laravel::Result<()> {
@@ -424,35 +454,15 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
         .await
         .assert_redirect_to(&edit);
     assert_eq!(stored(own).await?.unwrap().body, authors);
-    // That the connection does not carry a text with an emoji: written by a statement nobody
-    // reads back, the row holds something else on MariaDB; MySQL refuses the statement.
     let reviewed = authors.replace("more here", "more \u{1f600} here");
-    let by_hand = db::table(TABLE)
-        .filter(db::col("id").eq(own))
-        .update(values! { body: reviewed.clone() })
-        .await;
-    let carries = driver() == "mariadb";
-    if carries {
-        by_hand?;
-        assert_ne!(
-            stored(own).await?.unwrap().body,
-            reviewed,
-            "the connection carried the emoji"
-        );
-        db::table(TABLE)
-            .filter(db::col("id").eq(own))
-            .update(values! { body: authors })
-            .await?;
-    } else {
-        assert!(by_hand.is_err(), "MySQL took the statement");
-    }
+    let says_nothing = stored_instead(own, &reviewed).await?.is_some();
 
     // The editor's change to it, and then the author's own: refused, and the entry as it was.
     for (session, title) in [(&eves, "Reviewed by Eve"), (&arts, "Art again")] {
         statements.take();
         let answered = save(&app, session, own, title, &reviewed).await;
         let ran = statements.take();
-        if carries {
+        if says_nothing {
             answered.assert_redirect_to(&edit);
             assert_eq!(errors(&app, &answered, &edit).await["body"], NOT_AS_WRITTEN, "{title}");
             // The body the row held is written back before the transaction is ended: a table
@@ -473,7 +483,7 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
     statements.take();
     let answered = add(&app, &eves, "Eve adds", &reviewed).await;
     let ran = statements.take();
-    if carries {
+    if says_nothing {
         answered.assert_redirect_to("/admin/posts/new");
         assert_eq!(
             errors(&app, &answered, "/admin/posts/new").await["body"],
@@ -494,7 +504,7 @@ async fn an_editors_change_to_an_authors_body_is_read_back_too(app: Application)
 /// A save that leaves the body as the row holds it does not write it: the statement names no
 /// body. Written again it would be read again by the connection of the moment, and nobody
 /// reads such a body back. The row here holds an emoji, whole; these connections don't carry
-/// one in a statement (MariaDB stores a `?` for each byte of it, MySQL refuses the statement).
+/// one in a statement ([`stored_instead`]).
 #[laravel::test(app = reads_utf8mb3)]
 async fn a_body_a_save_leaves_alone_is_not_written(app: Application) -> laravel::Result<()> {
     let people = people().await?;

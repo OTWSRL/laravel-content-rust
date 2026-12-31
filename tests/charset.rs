@@ -57,6 +57,8 @@ fn character_sets(shape: &[String]) -> Vec<String> {
         .filter(|line| !line.starts_with("table "))
         .filter_map(|line| line.rsplit(' ').nth(1))
         .filter(|set| *set != "-")
+        // Older versions of MySQL 8.0 call it so.
+        .map(|set| if set == "utf8" { "utf8mb3" } else { set })
         .map(str::to_owned)
         .collect();
     sets.sort();
