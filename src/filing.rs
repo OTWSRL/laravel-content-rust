@@ -718,9 +718,9 @@ fn noted(id: i64, heard: Heard) -> bool {
         .is_ok()
 }
 
-/// Has a category or a tag that the application makes or renames, or gives another type, through a model of its own
-/// over Spatie's table heard of as one made through Spatie's own model is: it is given its row of this package's, and
-/// is then found by its name and has an address.
+/// Tells this package of `T`, a model of the application's own over Spatie's table of tags. A category or a tag that the
+/// application makes or renames with it, or gives another type, is then heard of as one made through Spatie's own model
+/// is: it is given its row of this package's, and is found by its name and has an address.
 ///
 /// ```ignore
 /// impl ServiceProvider for AppServiceProvider {

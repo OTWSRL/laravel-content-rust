@@ -22,9 +22,9 @@ pub struct Capabilities {
     pub edit_published: &'static str,
     /// Move one's own entries to the Trash, restore them and delete them.
     pub delete: &'static str,
-    /// The same for other people's entries.
+    /// Move other people's entries to the Trash, restore them and delete them.
     pub delete_others: &'static str,
-    /// The same for entries that are published.
+    /// Move entries that are published to the Trash, and restore and delete those that were.
     pub delete_published: &'static str,
 }
 

@@ -26,7 +26,8 @@ pub struct ContentConfig {
     /// The admin then links to it. Until it is set there are no links.
     #[env("CONTENT_POST_ADDRESS")]
     pub post_address: Option<String>,
-    /// The same for a page, such as `/{slug}`.
+    /// Where the site shows a page, with `{slug}` where its slug stands, such as `/{slug}`: written as
+    /// [`post_address`](Self::post_address) is for a post. Until it is set there are no links.
     #[env("CONTENT_PAGE_ADDRESS")]
     pub page_address: Option<String>,
 }
