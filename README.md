@@ -1811,7 +1811,9 @@ tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at 
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers, and the browser tests
 in `e2e/`, in Chromium, Firefox and WebKit. What a migration and a
 change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and all of the Rust tests
-on MariaDB 10.6: the oldest versions the package was run on. The servers are containers from
+on MariaDB 10.6: the oldest versions the package was run on. The package and that application are checked with the oldest
+Rust that `Cargo.toml` promises (`tests/oldest-rust.sh`), which rustup installs beside the newest: without it the script
+stops and says how. The servers are containers from
 `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772 and 33773
 (MariaDB 10.6) of this machine. No variable names another project or port.
 

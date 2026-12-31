@@ -19,7 +19,8 @@
 # in Chromium, Firefox and WebKit. What a migration
 # and a change ask of their server is run on PostgreSQL 11 too, which knows less of it. The servers
 # come from tests/databases.yml and have to be running: this script says how to start them, and
-# never starts, stops or removes them itself.
+# never starts, stops or removes them itself. The package and the example site are checked with the oldest Rust that
+# Cargo.toml promises too (tests/oldest-rust.sh), which has to be installed: without it the script stops and says how.
 #
 # They are the Compose project `content-tests`, listening on 54771 (PostgreSQL), 54772
 # (PostgreSQL 11), 33771 (MySQL), 33772 (MariaDB) and 33773 (MariaDB 10.6), on this machine's own address. No variable names another project or
@@ -75,6 +76,7 @@ parts_of() {
         "The start script takes a server's name and no address, and runs the binary cargo built") echo "$PARTS" ;;
         "Databases: PostgreSQL, MySQL and MariaDB") echo "${PARTS% browsers}" ;;
         "Rust: format, lint" | \
+            "The oldest Rust that Cargo.toml promises" | \
             "Rust tests on SQLite" | \
             "Rust tests on postgres" | \
             "What a migration and a change ask of their server, on PostgreSQL 11" | \
@@ -229,6 +231,10 @@ if [ -n "$quick" ]; then
     printf '\nQuick: the three database servers and the browser tests were not run.\n'
     exit 0
 fi
+
+step "The oldest Rust that Cargo.toml promises"
+# Before the long part: a machine that doesn't have it is told so at once.
+if here; then ./tests/oldest-rust.sh; fi
 
 # A part that asks for no server runs through the lines down to the site's port with nothing to do.
 step "Databases: PostgreSQL, MySQL and MariaDB"
