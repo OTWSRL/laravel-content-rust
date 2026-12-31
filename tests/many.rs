@@ -170,7 +170,8 @@ async fn the_newest_entries_of_a_tag_are_read_first(_app: Application) -> larave
 }
 
 /// SQLite compiles a statement anew each time it runs where a bound value might have it choose another index. The kinds
-/// and the statuses of entries are this package's own words, and stand in the statement there.
+/// and the statuses of entries are this package's own words, and stand in the statement there. On PostgreSQL they do in
+/// some, which `tests/statements.rs` holds, and on MySQL and MariaDB in none.
 #[laravel::test(app = create)]
 async fn no_statement_of_the_sites_reading_is_compiled_anew(app: Application) -> laravel::Result<()> {
     account_as("Eve", "editor").await?;
@@ -190,7 +191,8 @@ async fn no_statement_of_the_sites_reading_is_compiled_anew(app: Application) ->
         for bound in ["glob ?", " type = ?", "content_entries.type = ?", "status = ?"] {
             assert!(!on_sqlite || !sql.contains(bound), "{bound}: {sql}");
         }
-        assert!(on_sqlite || !sql.contains("= 'publish'"), "{sql}");
+        let may_stand_there = on_sqlite || driver() == "postgres";
+        assert!(may_stand_there || !sql.contains("= 'publish'"), "{sql}");
     }
 
     Ok(())

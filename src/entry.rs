@@ -266,32 +266,168 @@ impl<T: Decode + Default> Decode for Loose<T> {
 /// The four statuses there are.
 const STATUSES: [Status; 4] = [Status::Draft, Status::Pending, Status::Publish, Status::Trash];
 
-/// Rows whose `column` holds `status`, by the status's own spelling.
+/// How our own words stand in a statement on PostgreSQL: the kinds, the statuses, and the first and the last date.
 ///
-/// The status is asked for twice. MySQL and MariaDB read `Publish`, and MariaDB `publish `, as
-/// the status `publish`; the second asking takes the spelling as it is written. So a row that
-/// something else stored under a status of its own is that status on no database.
-fn spelled(column: &'static str, status: Status) -> Condition {
-    if on_sqlite() {
-        return in_the_statement(column, status.name());
-    }
-
-    db::col(column).eq(status.name()) & to_the_letter(column, status.name())
+/// **It says nothing of which entries are found.** Both ways are one rule, each part of it written once, below, and the
+/// tests ask both about the same rows. It says which plan PostgreSQL makes, and how often.
+///
+/// PostgreSQL makes a plan for the values at hand each time a statement runs, which takes 0.1 to 0.3 ms, until the one
+/// plan for all values looks no dearer. Of a word it isn't told it takes few rows to match, so a list's one plan looks
+/// dear beside its own and is never taken.
+///
+/// - [`Written`](Self::Written), for all that isn't named below: the first page of a list, an entry by its address, its
+///   neighbours, the admin's lists. The plan is made once, and by what the table holds: ten posts of 20,000 take 0.16 ms
+///   in place of 0.29, and the admin's list 10.4 in place of 14.4.
+/// - [`Bound`](Self::Bound), for what goes further into a list than [`FIRST_PAGE`], takes all of it or counts it, for
+///   what a site narrows, and for the tags most posts have. Of a date bound at the run PostgreSQL takes a third of the
+///   rows to be before it. With the words written that is the only guess left, and a wrong one here: the page in the
+///   middle of 20,000 posts would put all of them in order, for 19.7 ms in place of 7.4, and a category's page would take
+///   2.0 in place of 0.5 where nearly all posts are planned ones. With the words bound no size and no mixture of entries
+///   was found where the one plan is a bad one.
+///
+/// SQLite has the words in the statement either way, and MySQL and MariaDB have them bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Words {
+    /// In the statement itself.
+    Written,
+    /// Handed over at each run, as what a visitor asks for is.
+    Bound,
 }
 
-/// On SQLite: whether `column` holds `word`, letter for letter, asked with the word in the statement itself.
-///
-/// SQLite compiles a statement anew each time it runs where a value bound to it might have it choose another index: the
-/// pattern of a `glob`, and what a column is compared with. Compiling takes longer than most of these statements run,
-/// and the words of this package are the same ones each time. The `+` keeps the pattern from being taken for bounds.
-///
-/// Nothing is escaped here, and `&'static str` doesn't say so: **only a column of this package's own table and a word
-/// this package has written itself may be handed in**, of letters and `_`. A quote in one would end the text it stands
-/// in, and a `*` would match any other word. Whatever comes from a request, a row, a setting or an application is bound.
-fn in_the_statement(column: &'static str, word: &'static str) -> Condition {
-    Condition::from(db::raw!(AssertSqlSafe(format!(
-        "({column} = '{word}' and {column} glob +'{word}')"
-    ))))
+/// The entries a list may go through and still have its plan made once: see [`Words`]. From about a third of all entries
+/// on that plan is a bad one, so this is few enough for a site with a hundred posts.
+const FIRST_PAGE: u64 = 20;
+
+impl Words {
+    /// Whether `column` holds `word`, letter for letter, asked with the word in the statement itself, where it stands there.
+    ///
+    /// On SQLite it always does: a statement is compiled anew at each run where a bound value might have it choose another
+    /// index, as the pattern of a `glob` might, and what a column is compared with. The `+` keeps the pattern from being
+    /// taken for bounds.
+    ///
+    /// On PostgreSQL it is as `self` says, and asked for once, of the column as a text, which `=` compares letter for
+    /// letter. The server takes a second question for one that leaves fewer rows still, and on a table without statistics,
+    /// as after an import, it then read all posts for the neighbours of one: 18 ms in place of 0.2.
+    ///
+    /// Nothing is escaped here, and `&'static str` doesn't say so: **only a column of this package's own table and a word
+    /// this package has written itself may be handed in**, of letters and `_`. A quote in one would end the text it stands
+    /// in, and a `*` or a `%` would match any other word. Whatever comes from a request, a row, a setting or an application
+    /// is bound.
+    fn in_the_statement(self, column: &'static str, word: &'static str) -> Option<Condition> {
+        let holds = match (driver(), self) {
+            (Some(Driver::Sqlite), _) => format!("({column} = '{word}' and {column} glob +'{word}')"),
+            (Some(Driver::Postgres), Self::Written) => format!("{column}::text = '{word}'"),
+            _ => return None,
+        };
+
+        Some(Condition::from(db::raw!(AssertSqlSafe(holds))))
+    }
+
+    /// Rows whose `column` holds `status`, by the status's own spelling.
+    ///
+    /// The status is asked for twice. MySQL and MariaDB read `Publish`, and MariaDB `publish `, as the status `publish`;
+    /// the second asking takes the spelling as it is written. So a row that something else stored under a status of its
+    /// own is that status on no database.
+    fn spelled(self, column: &'static str, status: Status) -> Condition {
+        self.in_the_statement(column, status.name())
+            .unwrap_or_else(|| db::col(column).eq(status.name()) & to_the_letter(column, status.name()))
+    }
+
+    /// Entries of `kind`, by the kind's own spelling, for the same reason. A row of a type this version doesn't know is of
+    /// neither kind: no screen and no reading finds it.
+    fn of_kind(self, kind: Kind) -> Condition {
+        self.in_the_statement("type", kind.name())
+            .unwrap_or_else(|| Entry::kind.eq(kind) & to_the_letter("type", kind.name()))
+    }
+
+    /// Rows whose date in `column` is one this version reads: there is one, and it lies between [`earliest`] and
+    /// [`latest`]. A column without a date, PostgreSQL's `infinity`, a date before the year 1000 and MySQL's `0000-00-00`
+    /// are none; nor is a day no calendar has, nor, on SQLite, a date in another spelling than the framework's.
+    fn dated(self, column: &'static str) -> Condition {
+        let within = || db::col(column).is_not_null() & db::col(column).ge(earliest()) & db::col(column).le(latest());
+
+        match driver() {
+            // A list also asks for dates up to its own now. Of a lower and an upper bound on one column, one of them
+            // handed over at the run, PostgreSQL takes one row in two hundred to lie between them, and the one plan for
+            // all values looks dear again. The `is true` changes no answer, and behind it the two aren't taken for a pair.
+            Some(Driver::Postgres) if self == Self::Written => {
+                let (earliest, latest) = (earliest(), latest());
+                // A column name of this table and the two dates above: nothing here was typed by anyone.
+                Condition::from(db::raw!(AssertSqlSafe(format!(
+                    "({column} is not null and ({column} >= '{earliest}') is true and {column} <= '{latest}')"
+                ))))
+            }
+            Some(Driver::Postgres) => within(),
+            Some(Driver::MySql | Driver::MariaDb) => on_the_calendar(column) & within(),
+            // SQLite, and the safe side for a database nobody has named.
+            _ => written(column) & within(),
+        }
+    }
+
+    /// [`dated`](Self::dated) for a statement that names a place among the dates itself. SQLite goes by the first bound it
+    /// is given for a date, and from the year 1000 on it reads every entry there is. Marked with a `+`, a bound is asked of
+    /// each row and no index begins with it.
+    fn dated_beside(self, column: &'static str) -> Condition {
+        if !on_sqlite() {
+            return self.dated(column);
+        }
+        // A column name of this table: nothing here was typed by anyone.
+        let asked = || db::expr(db::raw!(AssertSqlSafe(format!("+{column}"))));
+
+        written(column) & asked().ge(earliest()) & asked().le(latest())
+    }
+
+    /// Rows this version knows: ones it could have written itself.
+    ///
+    /// - The status and the remembered status are among the four there are.
+    /// - A published or scheduled row has the slug the public finds it by.
+    /// - Each of its three dates is one this version reads.
+    ///
+    /// Any other row was written by something else. It is an error on no screen and in neither of the two functions: it is
+    /// not public, and the admin reads it as a draft that only someone who may edit other people's entries is shown, who
+    /// can open it, save it and move it to the Trash, which makes it a row this version knows. [`Standing::of`] says the
+    /// same of a row in hand, and is told this condition's own answer for the row ([`known_as`]).
+    ///
+    /// The condition is true or false for every row, never unknown: its negation is asked too.
+    fn known(self) -> Condition {
+        self.known_with(self.dated("published_at"))
+    }
+
+    /// [`known`](Self::known), with `published` for whether the date an entry is published at is one this version reads.
+    fn known_with(self, published: Condition) -> Condition {
+        let remembered =
+            Entry::trashed_status.is_null() | db::any(STATUSES.map(|status| self.spelled("trashed_status", status)));
+        let addressed = !self.spelled("status", Status::Publish) | Entry::public_slug.is_not_null();
+        let known = db::any(STATUSES.map(|status| self.spelled("status", status)))
+            & remembered
+            & addressed
+            & published
+            & self.dated("created_at")
+            & self.dated("updated_at");
+
+        if on_sqlite() { typed() & known } else { known }
+    }
+
+    /// Entries that stand as `status`: it is their status, by its own spelling, and nothing else about the row makes it a
+    /// row this version doesn't know.
+    fn stands(self, status: Status) -> Condition {
+        self.spelled("status", status) & self.known()
+    }
+
+    /// What makes an entry public at `now`: it is published, its date has come, and it is a row this version knows, which
+    /// for a published row includes the slug the public finds it by. A draft, an entry waiting for review, one in the Trash
+    /// and one scheduled for later are not.
+    ///
+    /// The one rule for "public": the list's views and counts, what a person is shown, and the two functions the site reads
+    /// through all ask it.
+    pub(crate) fn public_at(self, now: Timestamp) -> Condition {
+        self.stands(Status::Publish) & Entry::published_at.le(now)
+    }
+
+    /// Entries of `kind` that are public at `now`.
+    pub(crate) fn public_now(self, kind: Kind, now: Timestamp) -> Condition {
+        self.of_kind(kind) & self.public_at(now)
+    }
 }
 
 /// Whether `column` holds `name` letter for letter.
@@ -357,34 +493,6 @@ fn on_the_calendar(column: &'static str) -> Condition {
     ))))
 }
 
-/// Rows whose date in `column` is one this version reads: there is one, and it lies between
-/// [`earliest`] and [`latest`]. A column without a date, PostgreSQL's `infinity`, a date before
-/// the year 1000 and MySQL's `0000-00-00` are none; nor is a day no calendar has, nor, on
-/// SQLite, a date in another spelling than the framework's.
-fn dated(column: &'static str) -> Condition {
-    let within = db::col(column).is_not_null() & db::col(column).ge(earliest()) & db::col(column).le(latest());
-
-    match driver() {
-        Some(Driver::Postgres) => within,
-        Some(Driver::MySql | Driver::MariaDb) => on_the_calendar(column) & within,
-        // SQLite, and the safe side for a database nobody has named.
-        _ => written(column) & within,
-    }
-}
-
-/// [`dated`] for a statement that names a place among the dates itself. SQLite goes by the first bound it is given for
-/// a date, and from the year 1000 on it reads every entry there is. Marked with a `+`, a bound is asked of each row and
-/// no index begins with it.
-fn dated_beside(column: &'static str) -> Condition {
-    if !on_sqlite() {
-        return dated(column);
-    }
-    // A column name of this table: nothing here was typed by anyone.
-    let asked = || db::expr(db::raw!(AssertSqlSafe(format!("+{column}"))));
-
-    written(column) & asked().ge(earliest()) & asked().le(latest())
-}
-
 /// On SQLite, where a column takes a value of any kind: rows whose columns each hold the kind
 /// of value the column is for. A row with text where a number belongs is one that something
 /// else wrote, and the model can't read it.
@@ -404,36 +512,9 @@ fn typed() -> Condition {
     ))))
 }
 
-/// Rows this version knows: ones it could have written itself.
-///
-/// - The status and the remembered status are among the four there are.
-/// - A published or scheduled row has the slug the public finds it by.
-/// - Each of its three dates is one this version reads.
-///
-/// Any other row was written by something else. It is an error on no screen and in neither of
-/// the two functions: it is not public, and the admin reads it as a draft that only someone who
-/// may edit other people's entries is shown, who can open it, save it and move it to the Trash,
-/// which makes it a row this version knows. [`Standing::of`] says the same of a row in hand, and
-/// is told this condition's own answer for the row ([`known_as`]).
-///
-/// The condition is true or false for every row, never unknown: its negation is asked too.
+/// Rows this version knows: see [`Words::known`].
 pub(crate) fn known() -> Condition {
-    known_with(dated("published_at"))
-}
-
-/// [`known`], with `published` for whether the date an entry is published at is one this version reads.
-fn known_with(published: Condition) -> Condition {
-    let remembered =
-        Entry::trashed_status.is_null() | db::any(STATUSES.map(|status| spelled("trashed_status", status)));
-    let addressed = !spelled("status", Status::Publish) | Entry::public_slug.is_not_null();
-    let known = db::any(STATUSES.map(|status| spelled("status", status)))
-        & remembered
-        & addressed
-        & published
-        & dated("created_at")
-        & dated("updated_at");
-
-    if on_sqlite() { typed() & known } else { known }
+    Words::Written.known()
 }
 
 /// [`known`]'s answer for each row, as a column called `known` beside whatever else is read of
@@ -443,44 +524,51 @@ pub(crate) fn known_as() -> Selection {
     known().into_expr().alias("known")
 }
 
-/// Entries that stand as `status`: it is their status, by its own spelling, and nothing else
-/// about the row makes it a row this version doesn't know.
+/// Entries that stand as `status`: see [`Words::stands`].
 pub(crate) fn stands(status: Status) -> Condition {
-    spelled("status", status) & known()
+    Words::Written.stands(status)
 }
 
 /// Entries whose status is `status`, by its own spelling. Such an entry stands as that where its row is one this version
 /// knows, which is for the asker to have asked: see [`stands`].
 pub(crate) fn has_status(status: Status) -> Condition {
-    spelled("status", status)
+    Words::Written.spelled("status", status)
 }
 
-/// What makes an entry public at `now`: it is published, its date has come, and it is a row this
-/// version knows, which for a published row includes the slug the public finds it by. A draft,
-/// an entry waiting for review, one in the Trash and one scheduled for later are not.
-///
-/// The one rule for "public": the list's views and counts, what a person is shown, and the two
-/// functions the site reads through all ask it.
+/// Entries that are public at `now`: see [`Words::public_at`].
 pub(crate) fn public_at(now: Timestamp) -> Condition {
-    stands(Status::Publish) & Entry::published_at.le(now)
+    Words::Written.public_at(now)
+}
+
+/// Entries of `kind` that are public `now`: see [`Words::public_at`].
+pub(crate) fn public_now(kind: Kind, now: Timestamp) -> Condition {
+    Words::Written.public_now(kind, now)
 }
 
 /// Entries of `kind` that are public once their date has come, for a statement that names the dates it is about: it asks
 /// for no date after its own now. With [`public_at`] it is one rule.
 pub(crate) fn public_by_its_date(kind: Kind) -> Condition {
-    of_kind(kind) & spelled("status", Status::Publish) & known_with(dated_beside("published_at"))
+    let words = Words::Written;
+
+    words.of_kind(kind)
+        & words.spelled("status", Status::Publish)
+        & words.known_with(words.dated_beside("published_at"))
 }
 
 /// Entries in the Trash that were public when they went there, or would be by `now`: what
 /// someone who may delete other people's entries could have moved there, and so may restore.
 /// Whether the row is one this version knows is asked beside it, in [`shown_to`].
 fn binned_from_public(now: Timestamp) -> Condition {
-    spelled("status", Status::Trash) & spelled("trashed_status", Status::Publish) & Entry::published_at.le(now)
+    let words = Words::Written;
+
+    words.spelled("status", Status::Trash)
+        & words.spelled("trashed_status", Status::Publish)
+        & Entry::published_at.le(now)
 }
 
 /// Entries in the Trash, by the status's own spelling.
 pub(crate) fn binned() -> Condition {
-    spelled("status", Status::Trash)
+    has_status(Status::Trash)
 }
 
 /// What narrows a query to the entries a person is shown, when they aren't shown all: the same
@@ -495,7 +583,7 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
     // when it is a row this version knows. What a row says of itself is asked first, and costs a
     // comparison; whether it is a known row is asked once, of the rows that are left, and on
     // SQLite costs a reading of its three dates.
-    let published = spelled("status", Status::Publish) & Entry::published_at.le(now);
+    let published = has_status(Status::Publish) & Entry::published_at.le(now);
     let theirs = Entry::author_id.eq(sight.me) | published;
     let theirs = if sight.bin {
         theirs | binned_from_public(now)
@@ -506,14 +594,9 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
     Some(theirs & known())
 }
 
-/// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
-/// a type this version doesn't know is of neither kind: no screen and no reading finds it.
+/// Entries of `kind`: see [`Words::of_kind`].
 pub(crate) fn of_kind(kind: Kind) -> Condition {
-    if on_sqlite() {
-        return in_the_statement("type", kind.name());
-    }
-
-    Entry::kind.eq(kind) & to_the_letter("type", kind.name())
+    Words::Written.of_kind(kind)
 }
 
 /// The published entries of one kind, newest first unless told otherwise: what the application's own pages may show.
@@ -571,9 +654,19 @@ impl Published {
         self
     }
 
+    /// How our own words stand in the statement: see [`Words`].
+    fn words(&self) -> Words {
+        let last = self.limit.map(|limit| limit.saturating_add(self.offset.unwrap_or(0)));
+        if self.narrowed.is_empty() && last.is_some_and(|last| last <= FIRST_PAGE) {
+            Words::Written
+        } else {
+            Words::Bound
+        }
+    }
+
     /// These entries as `entries` reads them, a query for all there are.
     pub(crate) fn of<M>(self, entries: Builder<M>) -> Builder<M> {
-        let mut entries = entries.filter(public_now(self.kind, self.now));
+        let mut entries = entries.filter(self.words().public_now(self.kind, self.now));
         for narrowed in self.narrowed {
             entries = entries.filter(match narrowed {
                 Narrowed::By(condition) => condition,
@@ -638,11 +731,6 @@ pub fn published(kind: Kind) -> Published {
         limit: None,
         offset: None,
     }
-}
-
-/// Entries of `kind` that are public `now`.
-pub(crate) fn public_now(kind: Kind, now: Timestamp) -> Condition {
-    of_kind(kind) & public_at(now)
 }
 
 /// Whether `error` is MySQL's or MariaDB's refusal to hold a text against a column whose
@@ -725,7 +813,7 @@ mod tests {
         assert_eq!(latest(), moment("9999-12-30T00:00:00Z"));
     }
 
-    /// On SQLite these words stand in a statement as they are ([`in_the_statement`]).
+    /// On SQLite and PostgreSQL these words stand in a statement as they are ([`Words::in_the_statement`]).
     #[test]
     fn a_kind_and_a_status_are_named_with_letters_and_an_underscore_alone() {
         // Whoever adds one is told by the compiler to add it here.

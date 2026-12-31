@@ -10,7 +10,7 @@ use laravel::prelude::{Json, Request};
 use otwdesign_admin::{authorize, look_in_turn, searched};
 use serde_json::Value;
 
-use crate::entry::{Kind, Loose, TABLE, of_kind, public_at};
+use crate::entry::{Kind, Loose, TABLE, Words};
 use crate::filing::TAG_NAMES;
 use crate::term::{self, TAGS, TERMS, TermKind, called};
 
@@ -74,7 +74,7 @@ pub(crate) fn used(most: u64) -> Builder {
     let counted = pivot
         .of_entries()
         .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
+        .filter(Words::Bound.public_now(Kind::Post, laravel::now().timestamp()))
         .group_by([pivot.tag()])
         .select((col(pivot.tag()).alias("tag_id"), col("*").count().alias("posts")));
 

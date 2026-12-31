@@ -197,14 +197,18 @@ fn is_row(row: &Value, id: i64) -> bool {
         .map_or_else(|| row["id"].as_i64() == Some(id), |key| key.parse() == Ok(id))
 }
 
-/// What the site is handed, by both of its functions, and how many it counts. Without the bodies it is the same entries.
+/// What the site is handed, by both of its functions, and how many it counts. Without the bodies it is the same entries,
+/// and so is a first page that has place for all of them, which PostgreSQL is asked for in other words.
 async fn site(kind: Kind) -> laravel::Result<(Vec<String>, u64)> {
     let entries = published(kind).get().await?;
-    let in_brief = published(kind).in_brief().await?;
-    assert_eq!(
-        in_brief.iter().map(|entry| entry.id).collect::<Vec<_>>(),
-        entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
-    );
+    let keys: Vec<i64> = entries.iter().map(|entry| entry.id).collect();
+    assert!(keys.len() <= 20, "a first page has no place for {}", keys.len());
+    for in_brief in [
+        published(kind).in_brief().await?,
+        published(kind).limit(20).in_brief().await?,
+    ] {
+        assert_eq!(in_brief.iter().map(|entry| entry.id).collect::<Vec<_>>(), keys);
+    }
 
     Ok((
         entries.into_iter().map(|entry| entry.title).collect(),
