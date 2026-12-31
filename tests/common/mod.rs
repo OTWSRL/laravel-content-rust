@@ -470,6 +470,29 @@ pub async fn save(
         .await
 }
 
+/// Asks for the words of the version `which`.
+pub async fn words(app: &Application, session: &TestResponse, screen: &str, id: i64, which: &str) -> TestResponse {
+    app.get(format!("/admin/{screen}/{id}/revisions/{which}"))
+        .header("accept", "application/json")
+        .with_cookies_from(session)
+        .await
+}
+
+/// Keeps what was typed into the form of the entry `id`, as the page does once a minute.
+pub async fn typed(
+    app: &Application,
+    session: &TestResponse,
+    screen: &str,
+    id: i64,
+    [title, body, excerpt]: [&str; 3],
+) -> TestResponse {
+    app.post(format!("/admin/{screen}/{id}/autosave"))
+        .json(serde_json::json!({ "values": { "title": title, "body": body, "excerpt": excerpt } }))
+        .header("accept", "application/json")
+        .with_cookies_from(session)
+        .await
+}
+
 /// Runs a bulk action on the entries `ids`, as the page asks for it.
 pub async fn bulk(app: &Application, session: &TestResponse, screen: &str, action: &str, ids: &[i64]) -> TestResponse {
     let mut sent = vec![("action".to_owned(), action.to_owned())];

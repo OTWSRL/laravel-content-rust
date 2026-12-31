@@ -141,7 +141,7 @@ pub(crate) async fn keep_what_was(id: i64, was: &Written) -> laravel::Result<()>
 }
 
 /// The key of the autosave that `user` has of the entry `id`.
-fn key_of(id: i64, user: i64) -> String {
+pub(crate) fn key_of(id: i64, user: i64) -> String {
     format!("{id}-{user}")
 }
 

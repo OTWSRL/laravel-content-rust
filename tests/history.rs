@@ -55,14 +55,6 @@ fn names(names: &[&str]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Asks for the words of the version `which`.
-async fn words(app: &Application, session: &TestResponse, screen: &str, id: i64, which: &str) -> TestResponse {
-    app.get(format!("/admin/{screen}/{id}/revisions/{which}"))
-        .header("accept", "application/json")
-        .with_cookies_from(session)
-        .await
-}
-
 /// Presses the button that restores the version `which`, as the compare screen shows it.
 async fn restore(app: &Application, session: &TestResponse, screen: &str, id: i64, which: &str) -> TestResponse {
     let seen = compare(app, session, screen, id).await["seen"].clone();
@@ -74,22 +66,7 @@ async fn restore(app: &Application, session: &TestResponse, screen: &str, id: i6
         .await
 }
 
-/// Keeps what was typed into the form of the entry `id`, as the page does once a minute.
-async fn typed(
-    app: &Application,
-    session: &TestResponse,
-    screen: &str,
-    id: i64,
-    [title, body, excerpt]: [&str; 3],
-) -> TestResponse {
-    app.post(format!("/admin/{screen}/{id}/autosave"))
-        .json(json!({ "values": { "title": title, "body": body, "excerpt": excerpt } }))
-        .header("accept", "application/json")
-        .with_cookies_from(session)
-        .await
-}
-
-/// The same for the form that adds an entry.
+/// Keeps what was typed into the form that adds an entry, as the page does once a minute.
 async fn typed_anew(
     app: &Application,
     session: &TestResponse,

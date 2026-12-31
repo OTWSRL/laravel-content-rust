@@ -41,6 +41,7 @@ mod slug;
 mod suggest;
 mod term;
 mod terms;
+mod texts;
 mod unfiled;
 mod when;
 
@@ -204,6 +205,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.resource(pages).icon("page").order(20);
         // Who gets the entries of a user who is deleted.
         admin.belongings(belongings::Written);
+        admin.texts(texts::Written);
         admin.dashboard(dashboard::AtAGlance).dashboard(activity);
         // Where WordPress has it among its settings.
         admin.settings(settings::Reading).under("settings").order(20);

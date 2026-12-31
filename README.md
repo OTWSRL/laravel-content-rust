@@ -1059,6 +1059,24 @@ database outside strict mode can cut what is copied, and a text cut inside a tag
 tables has the mark of its three texts, and one that doesn't fit is an error, and nobody is shown or restores it
 (`words_that_were_changed_on_their_way_are_shown_to_nobody`).
 
+## An address that changed, in every text
+
+A site that moves to another address, or its pictures to another storage, still has the old address in what people wrote.
+Whoever looks through the texts of all packages, as the media library does with `media:move --texts`, finds these here: the
+bodies, excerpts and titles of posts and pages, in the Trash too, their earlier versions, what was typed and not saved, and
+the descriptions of categories and tags. ("The texts a package keeps, and whoever looks through all of them", in the admin's
+README, is how a command of your own does it.)
+
+- **A text is written only if it is still the one that was read**, and it is read back behind the same lock, as a save is. One that
+  the database would keep otherwise, or cut, stays as it was, and the log says so.
+- **Nobody edited it.** Its date, its writer and its history stay as they were: no earlier version is added, since the
+  earlier ones are changed too.
+- Somebody who has the entry open at that moment is told on saving that it was changed since, and nothing is written over.
+- **Nothing else is told of the change.** What your application does when an entry is saved, a search index for one, isn't done.
+  Build such an index anew afterwards.
+
+`tests/texts.rs` holds it.
+
 ## Where the site shows an entry, and previews
 
 The site's pages are the application's own, so this package doesn't know where they are until it is told, once for
