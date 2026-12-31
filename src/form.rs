@@ -27,6 +27,7 @@ use crate::entry::{
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::history::{self, Written};
 use crate::on_site::PUBLIC;
+use crate::path::{self, Step};
 use crate::prune::{self, Limit};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
@@ -54,7 +55,7 @@ pub(crate) const SUGGESTED: &str = "tags/names";
 const MAX_BODY: usize = 500_000;
 
 /// How many levels deep pages go: a top page, and nine under it.
-const MAX_DEPTH: usize = 10;
+pub(crate) const MAX_DEPTH: usize = 10;
 
 /// What stands in the place of a title that says nothing: a draft that was kept while it was typed has none until
 /// its writer types one. In WordPress's words.
@@ -1130,7 +1131,13 @@ pub(crate) async fn opened(kind: Kind, request: &Request, id: &str) -> laravel::
 }
 
 /// The values of the entry `id`, for its edit screen.
-pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
+/// With `by_path`, the site's address names the pages above a page.
+pub(crate) async fn find<U: AdminUser>(
+    kind: Kind,
+    request: &Request,
+    id: &str,
+    by_path: bool,
+) -> laravel::Result<Option<Values>> {
     let Some(entry) = opened(kind, request, id).await? else {
         return Ok(None);
     };
@@ -1140,8 +1147,20 @@ pub(crate) async fn find<U: AdminUser>(kind: Kind, request: &Request, id: &str) 
     let filed = shown_filing(kind, entry.id).await?;
 
     let mut values = values_of(kind, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
-    if entry.standing().is_public(laravel::now().timestamp()) {
-        values.extend(entry.public_slug.0.clone().map(|slug| (PUBLIC.to_owned(), slug)));
+    let now = laravel::now().timestamp();
+    if let Some(public_slug) = entry.public_slug.0.clone().filter(|_| entry.standing().is_public(now)) {
+        let found_by = if by_path {
+            let (id, parent_id) = (entry.id, entry.parent_id.0);
+            let page = Step {
+                id,
+                parent_id,
+                public_slug,
+            };
+            path::paths(&[page], now).await?.remove(&id)
+        } else {
+            Some(public_slug)
+        };
+        values.extend(found_by.map(|found_by| (PUBLIC.to_owned(), found_by)));
     }
     if editing.others {
         values.insert(AUTHOR_ID.to_owned(), entry.author_id.0.to_string());

@@ -445,3 +445,65 @@ async fn a_preview_runs_nothing_that_a_contributor_typed(app: Application) -> la
 
     Ok(())
 }
+
+/// A page is at its path, under those above it that are public. By another address of it one is sent there, and nothing
+/// says that there is a page which isn't public.
+#[laravel::test(app = create)]
+async fn a_page_is_at_its_path_and_in_the_menu(app: Application) -> laravel::Result<()> {
+    let mut above = None;
+    for (title, slug) in [("About <us>", "about"), ("Our team", "our team"), ("Ada", "ada")] {
+        row(title, slug, &format!("<p>{slug}</p>")).await?;
+        let page = db::table(TABLE).filter(db::col("slug").eq(slug));
+        page.clone()
+            .update(values! { "type": "page", parent_id: above })
+            .await?;
+        above = page.max::<i64>("id").await?;
+    }
+    row("Contact", "contact", "").await?;
+    db::table(TABLE)
+        .filter(db::col("slug").eq("contact"))
+        .update(values! { "type": "page" })
+        .await?;
+
+    let home = app.get("/").await.text();
+    let menu = "<nav><ul><li><a href=\"/about\">About &lt;us&gt;</a><ul><li><a href=\"/about/our%20team\">Our team</a>\
+                <ul><li><a href=\"/about/our%20team/ada\">Ada</a></li></ul></li></ul></li>\
+                <li><a href=\"/contact\">Contact</a></li></ul></nav>";
+    assert!(home.starts_with(menu), "{home}");
+
+    let ada = app.get("/about/our%20team/ada").await;
+    ada.assert_ok();
+    assert_eq!(ada.text(), "<h1>Ada</h1><p>ada</p>");
+    // What isn't a page is served as before: the admin's own files among them.
+    app.get("/vendor/admin/style.css").await.assert_ok();
+    let sent_on = async |asked: &str| {
+        let answer = app.get(asked).await;
+        answer.assert_redirect();
+        answer.headers()["location"].to_str().unwrap_or_default().to_owned()
+    };
+    for asked in ["/ada", "/contact/ada", "/our%20team/ada"] {
+        let to = sent_on(asked).await;
+        assert!(to.ends_with("/about/our%20team/ada"), "{asked} to {to}");
+    }
+
+    // Taken back, the page above is in no address and in no menu.
+    db::table(TABLE)
+        .filter(db::col("slug").eq("our team"))
+        .update(values! { status: "draft", public_slug: None::<String> })
+        .await?;
+    for asked in ["/about/our%20team/ada", "/never/was/ada"] {
+        let to = sent_on(asked).await;
+        assert!(
+            to.ends_with("/ada") && !to.contains("team") && !to.contains("never"),
+            "{asked} to {to}"
+        );
+    }
+    app.get("/ada").await.assert_ok();
+    for nowhere in ["/about/our%20team", "/about/nobody", "/never/was"] {
+        app.get(nowhere).await.assert_not_found();
+    }
+    let home = app.get("/").await.text();
+    assert!(!home.contains("team"), "{home}");
+
+    Ok(())
+}

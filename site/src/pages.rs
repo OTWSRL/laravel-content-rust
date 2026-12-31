@@ -10,13 +10,13 @@
 
 use laravel::prelude::*;
 use laravel::view::Html;
-use otwdesign_admin::Library;
+use otwdesign_admin::{Library, SiteAddress};
 use otwdesign_content::{
-    Brief, Entry, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_published, find_term,
-    post_counts, published,
+    Brief, Entry, FoundPage, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_page, find_published,
+    find_term, page_tree, post_counts, published,
 };
 
-use crate::seo;
+use crate::{app, seo};
 
 /// `value` as text in a page, or inside a quoted attribute.
 fn text(value: &str) -> String {
@@ -97,9 +97,45 @@ pub async fn home() -> laravel::Result<Html> {
         .collect();
 
     Ok(Html::raw(format!(
-        "<h1>Blog</h1>{}<h2>Categories</h2><ul>{categories}</ul>",
+        "{}<h1>Blog</h1>{}<h2>Categories</h2><ul>{categories}</ul>",
+        menu().await?,
         list(&posts)
     )))
+}
+
+/// Where a page is, by its path: the address the admin links to.
+fn address(path: &str) -> laravel::Result<String> {
+    let address = SiteAddress::new(app::PAGE).map_err(laravel::Error::msg)?;
+
+    address
+        .of(path)
+        .ok_or_else(|| laravel::Error::msg("a path has no empty part"))
+}
+
+/// Links to every page, each under the one it stands under.
+async fn menu() -> laravel::Result<String> {
+    let mut menu = String::new();
+    let mut open = 0;
+    for page in page_tree().await? {
+        // One step down opens a list in the item that is still open. Otherwise it is closed, with the lists in it.
+        if menu.is_empty() || page.level > open {
+            menu.push_str("<ul>");
+        } else {
+            menu.push_str("</li>");
+            menu.push_str(&"</ul></li>".repeat(open - page.level));
+        }
+        open = page.level;
+        menu.push_str(&format!(
+            "<li><a href=\"{}\">{}</a>",
+            address(&page.path)?,
+            text(&page.title)
+        ));
+    }
+    if menu.is_empty() {
+        return Ok(menu);
+    }
+
+    Ok(format!("<nav>{menu}</li>{}</ul></nav>", "</ul></li>".repeat(open)))
 }
 
 /// `GET /blog/{slug}`: one post. A draft, an entry in the Trash and one scheduled for later are not found.
@@ -158,12 +194,16 @@ async fn head(post: &Entry) -> laravel::Result<String> {
     Ok(format!("<title>{}</title>{description}", text(title)))
 }
 
-/// `GET /{slug}`: one page, found as a post is.
-pub async fn page(Params(slug): Params<String>) -> laravel::Result<Html> {
-    match find_published(Kind::Page, &slug).await? {
-        Some(page) => show_page(page).await,
-        None => laravel::abort!(404),
+/// One page, at its path under those above it. Whoever comes by another address of it, an old one say, is sent on.
+pub async fn page(request: Request) -> laravel::Result<Response> {
+    let Some(FoundPage { page, path, moved }) = find_page(request.path()).await? else {
+        laravel::abort!(404);
+    };
+    if moved {
+        return Ok(Redirect::to(address(&path)?).into_response());
     }
+
+    Ok(show_page(page).await?.into_response())
 }
 
 /// The page of `page`, for a visitor and for a preview.

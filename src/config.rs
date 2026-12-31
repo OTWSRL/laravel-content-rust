@@ -27,7 +27,8 @@ pub struct ContentConfig {
     #[env("CONTENT_POST_ADDRESS")]
     pub post_address: Option<String>,
     /// Where the site shows a page, with `{slug}` where its slug stands, such as `/{slug}`: written as
-    /// [`post_address`](Self::post_address) is for a post. Until it is set there are no links.
+    /// [`post_address`](Self::post_address) is for a post. Until it is set there are no links. With `{path}` in place
+    /// of `{slug}` it is found under the public pages above it, as at `/about/team`: see [`find_page`](crate::find_page).
     #[env("CONTENT_PAGE_ADDRESS")]
     pub page_address: Option<String>,
 }

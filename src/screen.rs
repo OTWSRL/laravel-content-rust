@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use laravel::db::{self, Condition};
+use laravel::db::{self, Builder, Condition};
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
 use otwdesign_admin::{
     Action, AdminUser, AnyHistory, AnyOnSite, Autosaved, BulkAction, Column, Field, Filter, History, Invalid,
-    KeptBeside, ListQuery, Listing, Notice, Resource, Row, Values, Version, Versions, View, Which, look_in_turn,
+    KeptBeside, ListQuery, Listing, Notice, Resource, Row, SiteAddress, Values, Version, Versions, View, Which,
+    look_in_turn,
 };
 
 use crate::actor::{self, Actor};
@@ -18,6 +19,7 @@ use crate::entry::{
 };
 use crate::filing::{CATEGORIES, TAG_NAMES};
 use crate::on_site::Site;
+use crate::path::{self, Step};
 use crate::rules::{Deleting, Editing, Sight, Standing};
 use crate::term::{self, Filed, names_of};
 use crate::terms::choice;
@@ -218,6 +220,40 @@ struct Listed {
     known: Loose<bool>,
 }
 
+/// A row of the list with the page it is under, which is read only where the site's address names that one.
+struct Under {
+    listed: Listed,
+    parent_id: Loose<Option<i64>>,
+}
+
+impl db::FromRow for Under {
+    fn from_row(row: &db::Row) -> laravel::Result<Self> {
+        Ok(Self {
+            listed: Listed::from_row(row)?,
+            parent_id: row.try_get("parent_id")?,
+        })
+    }
+}
+
+/// The rows that `rows` asks for, and the paths of those among them that a visitor finds.
+async fn with_paths(rows: Builder, now: Timestamp) -> laravel::Result<(Vec<Listed>, BTreeMap<i64, String>)> {
+    let rows: Vec<Under> = rows.add_select(["parent_id"]).get().await?;
+    let public: Vec<Step> = rows
+        .iter()
+        .filter(|row| row.listed.standing().is_public(now))
+        .filter_map(|row| {
+            Some(Step {
+                id: row.listed.id,
+                parent_id: row.parent_id.0,
+                public_slug: row.listed.public_slug.0.clone()?,
+            })
+        })
+        .collect();
+    let paths = path::paths(&public, now).await?;
+
+    Ok((rows.into_iter().map(|row| row.listed).collect(), paths))
+}
+
 impl Listed {
     /// What the rules ask of the row.
     fn standing(&self) -> Standing {
@@ -244,6 +280,11 @@ impl Listed {
 }
 
 impl<U: AdminUser> Entries<U> {
+    /// Whether the site finds these by the pages above them too.
+    fn by_path(&self) -> bool {
+        self.site.address.as_ref().is_some_and(SiteAddress::takes_a_path)
+    }
+
     async fn editing(&self, request: &Request) -> laravel::Result<Editing> {
         Actor::of(request)?.editing(self.kind).await
     }
@@ -256,12 +297,13 @@ impl<U: AdminUser> Entries<U> {
 }
 
 /// The page of the list of a `kind` that `query` asks for, as somebody who may do what `editing` and `deleting` say sees
-/// it.
+/// it. With `by_path`, the site's address names the pages above a page.
 async fn listed<U: AdminUser>(
     kind: Kind,
     editing: Editing,
     deleting: Deleting,
     query: ListQuery,
+    by_path: bool,
 ) -> laravel::Result<Listing> {
     let now = laravel::now().timestamp();
     let view = query.view.as_deref();
@@ -307,7 +349,7 @@ async fn listed<U: AdminUser>(
         Some(("date", false)) => entries.order_by(Entry::published_at.asc()).order_by(Entry::id.asc()),
         _ => entries.order_by(Entry::published_at.desc()).order_by(Entry::id.desc()),
     };
-    let page: Vec<Listed> = entries
+    let rows = entries
         .select([
             "id",
             "title",
@@ -319,9 +361,12 @@ async fn listed<U: AdminUser>(
             "public_slug",
         ])
         .add_select([known_as()])
-        .for_page(query.page, query.per_page)
-        .get()
-        .await?;
+        .for_page(query.page, query.per_page);
+    let (page, mut paths): (Vec<Listed>, _) = if by_path {
+        with_paths(rows, now).await?
+    } else {
+        (rows.get().await?, BTreeMap::new())
+    };
     let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
     let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
     let filed = match kind {
@@ -355,8 +400,13 @@ async fn listed<U: AdminUser>(
             // What a visitor finds is linked to, and what they don't find yet is previewed. A row this version
             // doesn't know is neither until it is saved.
             if standing.is_public(now) {
-                if let Some(slug) = listed.public_slug.0 {
-                    row = row.public_at(slug);
+                let found_by = if by_path {
+                    paths.remove(&listed.id)
+                } else {
+                    listed.public_slug.0
+                };
+                if let Some(found_by) = found_by {
+                    row = row.public_at(found_by);
                 }
             } else if !standing.is_odd() {
                 row = row.previews();
@@ -481,7 +531,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
         let actor = Actor::of(request)?;
         let (editing, deleting) = (actor.editing(self.kind).await?, actor.deleting(self.kind).await?);
-        let listed = listed::<U>(self.kind, editing, deleting, query.clone());
+        let listed = listed::<U>(self.kind, editing, deleting, query.clone(), self.by_path());
         // No index answers either: every title there is, is read.
         let by_title = query.search.is_some() || query.sort.as_ref().is_some_and(|sort| sort.column == "title");
         if by_title {
@@ -496,7 +546,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn find(&self, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
-        form::find::<U>(self.kind, request, id).await
+        form::find::<U>(self.kind, request, id, self.by_path()).await
     }
 
     /// "Move to Trash" is for whoever may delete the entry, and not for everybody who may write in it.

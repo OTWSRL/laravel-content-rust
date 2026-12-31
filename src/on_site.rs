@@ -17,8 +17,8 @@ use crate::entry::{Entry, Kind};
 use crate::form;
 use crate::screen::Entries;
 
-/// The key under which a form's values carry the slug a visitor finds the entry by now. It is no field, so the
-/// admin sends it to no browser.
+/// The key under which a form's values carry the slug a visitor finds the entry by now, or a page's path where the
+/// site's address takes one. It is no field, so the admin sends it to no browser.
 pub(crate) const PUBLIC: &str = "public_slug";
 
 type Drawing = Pin<Box<dyn Future<Output = laravel::Result<Response>> + Send>>;
@@ -66,7 +66,7 @@ impl ContentConfig {
     pub(crate) fn seen_at(&self, kind: Kind) -> Result<Option<SiteAddress>, String> {
         let (setting, written) = self.address(kind);
 
-        written
+        let address = written
             .map(|written| {
                 SiteAddress::new(written).map_err(|why| {
                     // This goes to the log, and what stands before an `@` may be a password.
@@ -80,7 +80,15 @@ impl ContentConfig {
                     )
                 })
             })
-            .transpose()
+            .transpose()?;
+        if kind == Kind::Post && address.as_ref().is_some_and(SiteAddress::takes_a_path) {
+            return Err(format!(
+                "{setting} has `{{path}}` in it, the slugs of the pages above one, and a post stands under none. Write \
+                 `{{slug}}` in its place."
+            ));
+        }
+
+        Ok(address)
     }
 }
 

@@ -10,9 +10,9 @@ use crate::seo::SeoServiceProvider;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
-/// Where a post is seen, and a page.
+/// Where a post is seen, and a page: under those above it.
 const POST: &str = "/blog/{slug}";
-const PAGE: &str = "/{slug}";
+pub const PAGE: &str = "/{path}";
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -50,7 +50,9 @@ pub fn configure() -> ApplicationBuilder {
                 route.get("/category/{slug}", pages::category);
                 route.get("/tag/{slug}", pages::tag);
                 route.get("/pictures/{name}", pictures::drawing);
-                route.get(PAGE, pages::page);
+                // What is none of these and no file is a page, or nothing. A route for it would come before the files:
+                // the admin's style sheet is one.
+                route.fallback(pages::page);
             });
         })
 }

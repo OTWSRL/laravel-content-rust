@@ -146,7 +146,7 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
 | `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
 | `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
-| `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`. |
+| `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`; or `/{path}`, with the pages above it: see "Pages under others". |
 
 Laravel has no time zone setting of its own, so the site's is the admin's: `ADMIN_TIMEZONE` alone is enough for every package.
 Entries are stored with a moment in time, so changing either later
@@ -1038,9 +1038,10 @@ From then on an entry that a visitor finds at that moment has "View" on the list
 post" in the message after a save. One that isn't public has none of them: a draft, one waiting for review, a scheduled
 one, one in the Trash.
 
-`{slug}` is the only thing filled in, and it is the entry's `public_slug`, encoded as one part of the path. A page is
-linked to by its own slug alone, without those of the pages above it, as `find_published` finds it. An address that a
-browser would write otherwise, or that has no `{slug}`, stops the application when it starts, with what to write.
+`{slug}` is the entry's `public_slug`, encoded as one part of the path. A page is linked to by its own slug alone, as
+`find_published` finds it, or with those of the pages above it where you write `{path}`: see "Pages under others". An address
+that a browser would write otherwise, or that has neither of the two, stops the application when it starts, with what to
+write.
 
 **Previews.** Take the page apart where it has found its entry, and hand the second part over:
 
@@ -1228,7 +1229,7 @@ An extension with a box costs the form one statement and one with a column the l
 
 ## Reading what is published
 
-The application's pages use two functions for entries, and a few for categories and tags. The two hand out entries
+The application's pages use two functions for entries, and a few for the tree of pages, categories and tags. The two hand out entries
 that are published and whose date has come, and nothing else: no draft, no entry waiting for review, none from the
 Trash, none scheduled for later, and no row under a status this version doesn't know.
 
@@ -1284,7 +1285,66 @@ first one newer than a post would be the newest of all, and not the one after it
 `.oldest_first()` turns a list round, for a course that is read from its beginning: WordPress's `'order' => 'ASC'`.
 Whichever way a list goes, `older` is older.
 
-Categories and tags, each function one statement however much there is. A tag is among them once a post that is
+### Pages under others
+
+A page that stands under another can have it in its address: `/about/team`, as in WordPress. Three functions know of it.
+
+```rust
+use otwdesign_admin::SiteAddress;
+use otwdesign_content::{FoundPage, find_page, page_tree, path_of};
+
+/// What no route and no file has: `route.fallback(pages::show)`, after the other routes.
+pub async fn show(request: Request) -> laravel::Result<Response> {
+    let Some(FoundPage { page, path, moved }) = find_page(request.path()).await? else {
+        laravel::abort!(404);
+    };
+    if moved {
+        return Ok(Redirect::to(address(&path)?).into_response());
+    }
+    // …
+}
+
+/// Where a page is, by its path. It percent-encodes each part.
+fn address(path: &str) -> laravel::Result<String> {
+    let address = SiteAddress::new("/{path}").map_err(laravel::Error::msg)?;
+    address.of(path).ok_or_else(|| laravel::Error::msg("a path has no empty part"))
+}
+
+/// A menu of every page: each has its title, its path and how deep it is, and comes after the one it stands under.
+let menu = page_tree().await?;
+
+/// The path of a page in hand, for a link to it: `about/team`. `None` for a page that isn't public.
+let path = path_of(&page).await?;
+```
+
+Set `CONTENT_PAGE_ADDRESS="/{path}"` too, and the admin links there. A post stands under none, and `{path}` in its address
+stops the start.
+
+- **A page that isn't public is in no path.** Under a draft, a page that is planned or waits for review, or one in the Trash,
+  a path begins below it, whatever stands above: under the draft `about`, `team` is at `/team`. That is so in the admin too,
+  whoever looks. WordPress keeps the draft's slug in the address. Published, it is in the paths under it from then on, and
+  their old addresses lead to the new ones
+  (`a_page_above_that_is_not_public_is_never_named`).
+- **`find_page` goes by the last part,** which no two public pages share. So a page that was moved is found at its old address
+  too, and `moved` says to send whoever asked there on to its `path`. What stood before the last part isn't judged: the answer
+  is the same whether it named a page that isn't public or one that never was. It takes the path of an address as the request
+  has it, percent-encoded or not.
+- **Two pages of one name have two slugs,** wherever they stand: the second `team` is `team-2`. WordPress lets them share one
+  under two parents.
+- **Write no route `/{*path}` for it.** It would come before the files, the admin's style sheet among them. And a page whose
+  path begins as another route's does isn't reached: with posts at `/blog/{slug}`, what is under a page `blog` is not.
+- **A line without a beginning is no path.** Only something else than this package stores a page above itself, or, but for one
+  moment ("Left as it is"), more than ten under each other. Such a page is at its slug alone.
+
+`path_of` asks nothing for a page at the top and one short statement for any other, so `find_page` is one statement or two:
+0.04 to 0.4 ms for the second, with 500 pages and with 5,000. For more than one path ask `page_tree`: it is one statement for
+every public page there is, without its body or excerpt, in the order of the menu (`menu_order`, then the title), and takes up to
+3 ms for 500. A site with thousands keeps what it makes of them. In WordPress these are `get_page_by_path`,
+`get_page_uri`, and `get_pages` or `wp_list_pages`, whose HTML is the application's own here: `site/src/pages.rs` has a menu.
+
+### Categories and tags on the site
+
+Each function is one statement, however much there is. A tag is among them once a post that is
 published has it: whoever may write a post can name a tag, and until the post is approved that name is nobody's to read.
 A category is public as it is made, since only whoever holds `manage_categories` makes one.
 
@@ -1309,6 +1369,8 @@ let tree = categories().await?;
 let cloud = tags(45).await?;
 let counts = post_counts(&cloud.iter().map(|tag| tag.id).collect::<Vec<_>>()).await?;
 ```
+
+### Pictures, and what to mind
 
 The featured images of a page of posts, asked of the admin's library, whichever package that came with. Media's reads all of
 them in two queries. `featured_media` is an id and no promise: a picture that was deleted isn't among the answer.
@@ -1386,8 +1448,7 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
 - A page that caches what it shows should remember that a scheduled entry appears by the clock, with no event to
   clear a cache on, and that a bulk action of the lists writes its entries in one statement, which raises none of
   the model's events (`Updated<Entry>`, `Deleted<Entry>`) either.
-- `Entry` is a Laravel model, for an application that needs more: `parent_id` and `menu_order` to build a menu of
-  pages, `author_id` for a byline. Queries of the application's own that don't start from `published` see every
+- `Entry` is a Laravel model, for an application that needs more: `author_id` for a byline, say. Queries of the application's own that don't start from `published` see every
   entry, drafts included. They are also where a row of a type this version doesn't know is an error: the model
   can't read one, and the package's own screens and functions never ask for one.
 
@@ -1399,12 +1460,12 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | --- | --- | --- |
 | The list of posts, with any view, month or order | 7 | the counts and months, the page of rows, their authors' names, their categories and tags, and the categories for the filter |
 | The same with a search, or narrowed to a category, or both | 8 | one more, to count what was found |
-| The list of pages, and with a search | 5, 6 | the first three of those, and the count |
+| The list of pages, and with a search | 5, 6 | the first three of those, and the count. Where `CONTENT_PAGE_ADDRESS` has `{path}`, one more when a public page on it stands under another |
 | A post's add screen | 3 | the categories, for the box and for the parents of a new one |
 | A search in the Author box | as the form it is asked of, and two more | who holds the capability, and those of them who are found |
 | A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |
 | A page's add screen | 3 | one page of parents to choose from |
-| A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history |
+| A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history. Where the address has `{path}`, one more for a public page that stands under another |
 | A preview of a post, of a page | 7, 5 | the entry as its edit screen reads it, and once more as the page is given it. With somebody's own unsaved words 8, 6, and one more once those have been replaced or saved. The page's own come on top |
 | The compare screen of a post, of a page | 9, 8 | what the edit screen reads, with three for the history in place of its one: at most a hundred versions without their words, the autosave, the names |
 | The words of a version there | 7 | what the edit screen reads, and the words in place of its one for the history. Those the entry has: 6 |
@@ -1822,9 +1883,8 @@ Categories and tags of pages; quick edit; the most used categories; choosing
 which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
 version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
 for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
-package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; the
-pages above a page in its address; a preview of categories, tags or an image that aren't saved yet; sticky posts; page
-templates.
+package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; a
+preview of categories, tags or an image that aren't saved yet; sticky posts; page templates.
 
 ## Developing
 
