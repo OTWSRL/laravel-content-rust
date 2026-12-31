@@ -267,9 +267,9 @@ unfinished. Look at its end and leave it.
 ## Upgrading from 0.3
 
 - **The list of pages is a tree,** as in WordPress: each page after the one it is under, by its order number and then by its title,
-  where it had the latest first. A click on "Date" shows them by date. A site with more than 2,000 pages keeps the list it has
-  ("Pages"). A test of yours that goes by the order of the list, or by a dash in the name of a category, finds neither: the
-  dashes are the admin's now, and the row says its `level`.
+  where it had the latest first. One click on "Date" shows them so again, and a second the oldest first. A site with more than
+  2,000 pages keeps the list it has ("Pages"). A test of yours that goes by the order of the list, or by a dash in the name of a
+  category, finds neither: the dashes are the admin's now, and the row says its `level`.
 
 ## Upgrading from 0.2
 

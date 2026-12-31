@@ -593,6 +593,12 @@ impl<U: AdminUser> Resource for Entries<U> {
             Kind::Post => &[Column::new(CATEGORIES, "Categories"), Column::new(TAG_NAMES, "Tags")],
             Kind::Page => &[],
         };
+        // The posts have the latest first before anybody sorts them, whatever the view or the search. The pages are a tree.
+        let date = Column::new("date", "Date").sortable().highest_first();
+        let date = match self.kind {
+            Kind::Post => date.opens_sorted(),
+            Kind::Page => date,
+        };
 
         [
             &[
@@ -600,7 +606,7 @@ impl<U: AdminUser> Resource for Entries<U> {
                 Column::new("author", "Author"),
             ],
             filed,
-            &[Column::new("date", "Date").sortable()],
+            &[date],
         ]
         .concat()
     }

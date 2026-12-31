@@ -137,6 +137,40 @@ async fn the_views_hold_what_their_counts_say(app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// "Date" begins with the latest, as in WordPress. The posts stand by it already, so their first click turns them round.
+#[laravel::test(app = create)]
+async fn the_date_begins_with_the_latest_and_the_posts_open_by_it(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    library().await?;
+    let eves = enter(&app, "Eve").await;
+    let column = |shown: &serde_json::Value, key: &str| -> serde_json::Value {
+        let columns = shown["resource"]["columns"].as_array().unwrap();
+        columns.iter().find(|column| column["key"] == key).unwrap().clone()
+    };
+    let sorts = |key: &str, label: &str| json!({ "key": key, "label": label, "sortable": true, "numeric": false });
+
+    let posts = page(&app, &eves, "/admin/posts").await;
+    let mut date = sorts("date", "Date");
+    date["highest_first"] = true.into();
+    let pages = page(&app, &eves, "/admin/pages").await;
+    assert_eq!(column(&pages, "date"), date, "the pages stand as a tree");
+    date["opens_sorted"] = true.into();
+    assert_eq!(column(&posts, "date"), date);
+    for shown in [&posts, &pages] {
+        assert_eq!(column(shown, "title"), sorts("title", "Title"));
+    }
+
+    // What the header says is so in each view, and for a search.
+    for narrowed in ["", "view=publish&", "view=draft&", "view=trash&", "s=a&"] {
+        let as_opened = titles(&page(&app, &eves, &format!("/admin/posts?{narrowed}")).await);
+        let by_date = page(&app, &eves, &format!("/admin/posts?{narrowed}orderby=date&order=desc")).await;
+        assert!(!as_opened.is_empty(), "{narrowed}");
+        assert_eq!(as_opened, titles(&by_date), "{narrowed}");
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn the_list_is_searched_sorted_and_narrowed_by_month(app: Application) -> laravel::Result<()> {
     app.travel_to(moment(NOW));
