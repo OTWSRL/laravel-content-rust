@@ -271,7 +271,26 @@ const STATUSES: [Status; 4] = [Status::Draft, Status::Pending, Status::Publish, 
 /// the status `publish`; the second asking takes the spelling as it is written. So a row that
 /// something else stored under a status of its own is that status on no database.
 fn spelled(column: &'static str, status: Status) -> Condition {
+    if on_sqlite() {
+        return in_the_statement(column, status.name());
+    }
+
     db::col(column).eq(status.name()) & to_the_letter(column, status.name())
+}
+
+/// On SQLite: whether `column` holds `word`, letter for letter, asked with the word in the statement itself.
+///
+/// SQLite compiles a statement anew each time it runs where a value bound to it might have it choose another index: the
+/// pattern of a `glob`, and what a column is compared with. Compiling takes longer than most of these statements run,
+/// and the words of this package are the same ones each time. The `+` keeps the pattern from being taken for bounds.
+///
+/// Nothing is escaped here, and `&'static str` doesn't say so: **only a column of this package's own table and a word
+/// this package has written itself may be handed in**, of letters and `_`. A quote in one would end the text it stands
+/// in, and a `*` would match any other word. Whatever comes from a request, a row, a setting or an application is bound.
+fn in_the_statement(column: &'static str, word: &'static str) -> Condition {
+    Condition::from(db::raw!(AssertSqlSafe(format!(
+        "({column} = '{word}' and {column} glob +'{word}')"
+    ))))
 }
 
 /// Whether `column` holds `name` letter for letter.
@@ -459,6 +478,10 @@ pub(crate) fn shown_to(sight: Sight, now: Timestamp) -> Option<Condition> {
 /// Entries of `kind`, by the kind's own spelling, for the same reason as [`spelled`]. A row of
 /// a type this version doesn't know is of neither kind: no screen and no reading finds it.
 pub(crate) fn of_kind(kind: Kind) -> Condition {
+    if on_sqlite() {
+        return in_the_statement("type", kind.name());
+    }
+
     Entry::kind.eq(kind) & to_the_letter("type", kind.name())
 }
 
@@ -640,6 +663,31 @@ mod tests {
 
         assert_eq!(earliest(), moment("1000-01-01T00:00:00Z"));
         assert_eq!(latest(), moment("9999-12-30T00:00:00Z"));
+    }
+
+    /// On SQLite these words stand in a statement as they are ([`in_the_statement`]).
+    #[test]
+    fn a_kind_and_a_status_are_named_with_letters_and_an_underscore_alone() {
+        // Whoever adds one is told by the compiler to add it here.
+        let next_kind = |kind| match kind {
+            Kind::Post => Some(Kind::Page),
+            Kind::Page => None,
+        };
+        let next_status = |status| match status {
+            Status::Draft => Some(Status::Pending),
+            Status::Pending => Some(Status::Publish),
+            Status::Publish => Some(Status::Trash),
+            Status::Trash => Some(Status::Unknown),
+            Status::Unknown => None,
+        };
+        let kinds = std::iter::successors(Some(Kind::Post), |kind| next_kind(*kind)).map(Kind::name);
+        let statuses = std::iter::successors(Some(Status::Draft), |status| next_status(*status)).map(Status::name);
+        let names: Vec<&str> = kinds.chain(statuses).collect();
+        assert_eq!(names.len(), 7, "{names:?}");
+        for name in names {
+            let plain = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+            assert!(plain && !name.is_empty(), "{name:?}");
+        }
     }
 
     #[test]

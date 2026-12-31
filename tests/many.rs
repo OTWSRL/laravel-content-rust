@@ -169,6 +169,33 @@ async fn the_newest_entries_of_a_tag_are_read_first(_app: Application) -> larave
     Ok(())
 }
 
+/// SQLite compiles a statement anew each time it runs where a bound value might have it choose another index. The kinds
+/// and the statuses of entries are this package's own words, and stand in the statement there.
+#[laravel::test(app = create)]
+async fn no_statement_of_the_sites_reading_is_compiled_anew(app: Application) -> laravel::Result<()> {
+    account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let pairs = [("title", "One"), ("status", "publish"), ("tags", "Rust")];
+    add(&app, &eves, "posts", &pairs).await.assert_redirect();
+    let ran = heard();
+    let posts = published(Kind::Post).limit(10).get().await?;
+    published(Kind::Post).tagged("rust").get().await?;
+    published(Kind::Post).in_category("uncategorized").count().await?;
+    otwdesign_content::find_published(Kind::Post, "one").await?;
+    otwdesign_content::categories().await?;
+    filed(&posts).await?;
+    visit(&app, &eves, "/admin/posts").await.assert_ok();
+    let on_sqlite = driver() == "sqlite";
+    for sql in ran().iter().filter(|sql| sql.contains("from content_entries")) {
+        for bound in ["glob ?", " type = ?", "content_entries.type = ?", "status = ?"] {
+            assert!(!on_sqlite || !sql.contains(bound), "{bound}: {sql}");
+        }
+        assert!(on_sqlite || !sql.contains("= 'publish'"), "{sql}");
+    }
+
+    Ok(())
+}
+
 /// A site may have a hundred thousand tags and as many posts. Which tags the most posts have, which the box asks for
 /// as it opens and a page of the site's may, and how many posts each of a list has: both go from each link to its
 /// post, once. SQLite went through every tag for each post, and PostgreSQL through every post for each tag, from
