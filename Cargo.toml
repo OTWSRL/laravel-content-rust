@@ -30,10 +30,10 @@ serde_json = "1.0.157"
 sha2 = "0.11"
 # Turns a title into a slug: its language maps and its rules, so a slug here reads as one made
 # anywhere else in the application. Which slugs are taken is asked here, in one query.
-spatie-laravel-sluggable = "0.1.2"
+spatie-laravel-sluggable = "0.1.3"
 # Categories and tags: Spatie's own tables and API. Pinned to a release whose tables and calls
 # these tests were run on.
-spatie-laravel-tags = "=0.1.6"
+spatie-laravel-tags = "=0.1.7"
 # The framework's own runtime, named here for one thing: an application that is told to stop
 # waits for a change on its way, and ends it when it has waited as long as it may.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "sync"] }
@@ -53,7 +53,7 @@ laravel = { package = "laravel-rust", version = "0.7", default-features = false,
     "database-mysql",
 ] }
 serde_json = "1.0.157"
-spatie-laravel-permission = "=0.1.7"
+spatie-laravel-permission = "=0.1.9"
 
 [lints.rust]
 unsafe_code = "forbid"
