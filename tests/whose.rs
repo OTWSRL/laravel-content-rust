@@ -34,9 +34,9 @@ fn address(who: &[&Account]) -> String {
     format!("/admin/users/delete?ids={}", ids.join(","))
 }
 
-/// Presses "Confirm Deletion", with what is theirs for `to`, and returns the answer.
+/// Presses "Confirm Deletion", with what is theirs for `to` or with "Nobody: leave it as it is", and returns the answer.
 async fn confirm(app: &Application, session: &TestResponse, who: &[&Account], to: Option<&Account>) -> Value {
-    let to = to.map(|to| to.id.to_string()).unwrap_or_default();
+    let to = to.map_or_else(|| ":nobody".to_owned(), |to| to.id.to_string());
     let answer = app
         .post(address(who))
         .with_cookies_from(session)
