@@ -182,6 +182,16 @@ async fn an_entry_published_for_later_is_scheduled_until_its_time(app: Applicati
     );
     assert!(out_now.is_public() && !out_now.is_scheduled());
 
+    // What the form says of the day goes by whether it is still to come.
+    for (entry, says) in [
+        (&out_now, "Left as it is, the post is published when you publish it."),
+        (&later, "Once it is scheduled, the post is published then, by itself."),
+    ] {
+        let form = page(&app, &arts, &format!("/admin/posts/{}/edit", entry.id)).await;
+        let help = field(&form, "published_at")["help"].as_str().unwrap();
+        assert!(help.contains(says), "{}: {help}", entry.title);
+    }
+
     let list = page(&app, &arts, "/admin/posts").await;
     assert_eq!(list["rows"][0]["cells"]["date"], "Scheduled 2026/12/22 at 10:30 am");
     assert_eq!(list["rows"][1]["cells"]["date"], "Published 2026/12/22 at 10:00 am");

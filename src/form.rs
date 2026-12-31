@@ -796,7 +796,11 @@ fn form_fields(
 ) -> Vec<Field> {
     let zone = Zone::of_application();
     // An entry that is published for a later time is as good as published, and is called what it is until then.
-    let is_scheduled = current.is_some_and(|entry| entry.is_scheduled(laravel::now().timestamp()));
+    let now = laravel::now().timestamp();
+    let is_scheduled = current.is_some_and(|entry| entry.is_scheduled(now));
+    let is_ahead = current
+        .and_then(|entry| entry.published_at)
+        .is_some_and(|date| date > now);
     let statuses = editing
         .statuses(current.map(|entry| entry.status))
         .into_iter()
@@ -810,10 +814,17 @@ fn form_fields(
         .side("Publish");
     let zone = zone.zone().iana_name().unwrap_or_default();
     let date = if editing.sets_date() {
-        date.help(format!(
-            "In the time zone {zone}. Left as it is, the {entry} is published when you publish it. A later time \
-             schedules it: it is published then, by itself."
-        ))
+        date.help(if is_ahead {
+            format!(
+                "In the time zone {zone}. Once it is scheduled, the {entry} is published then, by itself. A time that \
+                 has passed publishes it at once."
+            )
+        } else {
+            format!(
+                "In the time zone {zone}. Left as it is, the {entry} is published when you publish it. A later time \
+                 schedules it: it is published then, by itself."
+            )
+        })
     } else {
         date.disabled()
             .help(format!("Chosen by whoever publishes the {entry}."))
