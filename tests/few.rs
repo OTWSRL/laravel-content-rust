@@ -3,6 +3,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use common::*;
@@ -291,6 +292,47 @@ async fn a_category_and_a_tag_together_have_what_is_in_both(app: Application) ->
     let three: BTreeSet<i64> = (20..PUBLIC).filter(|number| number % 26 == 0).collect();
     let list = published(Kind::Post).tagged("many").in_category("few").tagged("most");
     holds("three of them", &list, &site.of(&three, None)).await?;
+
+    Ok(())
+}
+
+/// Around the number that says whether there are few, in a category whose entries are under those below it, one of them under
+/// two: by itself, and together with a tag and with another category around the same number, where the one may have few and
+/// the other one more. Nothing is counted by two of the ways, and nothing by none.
+#[laravel::test(app = create)]
+async fn at_the_limit_every_entry_is_counted_once(app: Application) -> laravel::Result<()> {
+    let site = site(&app).await?;
+    // By how many links a category has with those below it. One entry has two of them.
+    let links: Vec<i64> = (FEW - 1..=FEW + 2).collect();
+    for number in &links {
+        let some = |numbers: Range<i64>| numbers.collect::<Vec<_>>();
+        let slug = format!("under-{number}");
+        let parent = site.file("content_category", &slug, &some(0..10)).await?;
+        for (below, its) in [("one", 10..41), ("other", 40..number - 1)] {
+            let slug = format!("{below}-{number}");
+            let child = site.file("content_category", &slug, &some(its)).await?;
+            db::table("content_terms")
+                .filter(db::col("tag_id").eq(child))
+                .update(values! { parent_id: parent })
+                .await?;
+        }
+        for kind in ["content_category", "content_tag"] {
+            let slug = format!("on-{number}");
+            site.file(kind, &slug, &some(5..5 + number)).await?;
+        }
+    }
+    look_over().await?;
+    for number in &links {
+        let posts = || published(Kind::Post).in_category(&format!("under-{number}"));
+        let all = site.of(&(0..number - 1).collect(), None);
+        holds(&format!("{number} links"), &posts(), &all).await?;
+        for others in &links {
+            let both = site.of(&(5..(number - 1).min(5 + others)).collect(), None);
+            let (slug, which) = (format!("on-{others}"), format!("{number} links and {others}"));
+            holds(&format!("{which}, a tag"), &posts().tagged(&slug), &both).await?;
+            holds(&format!("{which}, a category"), &posts().in_category(&slug), &both).await?;
+        }
+    }
 
     Ok(())
 }
