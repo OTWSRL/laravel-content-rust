@@ -237,7 +237,8 @@ pub async fn filed(entries: &[Entry]) -> laravel::Result<BTreeMap<i64, Filed>> {
     filed_by_key(&entries.iter().map(|entry| entry.id).collect::<Vec<_>>()).await
 }
 
-/// The same for the entries whose keys are `ids`, as a list [in brief](Published::in_brief) has them.
+/// What each of the entries whose keys are `ids` is filed under, by its key, as [`filed`] says it: for a list [in
+/// brief](Published::in_brief), which has no entry to hand in. One statement for a whole list.
 ///
 /// ```ignore
 /// let posts = published(Kind::Post).limit(10).in_brief().await?;
