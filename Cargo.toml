@@ -1,6 +1,6 @@
 [package]
 name = "otwdesign-laravel-content"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Posts and Pages for OTW Admin, the WordPress-style admin panel for Laravel Rust"
@@ -24,7 +24,7 @@ name = "otwdesign_content"
 laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
 # The admin this package adds its screens to. Here it is its repository, cloned beside this one;
 # a published crate asks for the version, which cargo puts in the path's place.
-otwdesign-laravel-admin = { version = "0.3.0", path = "../laravel-admin-rust" }
+otwdesign-laravel-admin = { version = "0.4.0", path = "../laravel-admin-rust" }
 # Reads the path of an address, whose letters may stand in it as `%C3%A9`.
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

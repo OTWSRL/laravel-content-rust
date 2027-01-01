@@ -24,7 +24,7 @@ Spatie's tables migrated. Then add the crate:
 
 ```toml
 [dependencies]
-otwdesign-laravel-content = "0.3"
+otwdesign-laravel-content = "0.4"
 ```
 
 This crate and the admin are built on `laravel-rust` 0.7, and the application has to be on 0.7 too, with that one
@@ -266,6 +266,8 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.3
 
+- **It needs the admin's 0.4.** Change the lines of all the admin's packages in your `Cargo.toml` at once: each is made for one
+  version of the admin.
 - **The list of pages is a tree,** as in WordPress: each page after the one it is under, by its order number and then by its title,
   where it had the latest first. One click on "Date" shows them so again, and a second the oldest first. A site with more than
   2,000 pages keeps the list it has ("Pages"). A test of yours that goes by the order of the list, or by a dash in the name of a
@@ -304,7 +306,7 @@ What changes for a site that ran 0.1.0 or 0.1.1. Everything else works as it did
 a site on 0.1.1, which has done the rest. What stands under "Upgrading from 0.3" and "Upgrading from 0.2" is new to both.
 
 - **A site on MariaDB before 10.6 moves its server first.** The framework asks for 10.6 now, since its `upsert` fails on an earlier one: see the admin's notes, "Upgrading from 0.1".
-- **It needs the admin's 0.3 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1").
+- **It needs the admin's 0.4 and `laravel-rust` 0.7.** The application's own lines for both say so, and Spatie's crates are moved to the framework with the step in the admin's README, "Installing". See the admin's notes on what changes with them ("Upgrading from 0.1").
 - **Run `migrate` and then `admin:install`, both, before the first page.** Until `migrate` has run the new program can't read an entry: the forms of posts and pages in the admin are errors, and so are the site's own pages of them. The old one goes on working beside the new tables, as it does while a deployment replaces one copy after another; a post it saves meanwhile is under no category, what it saves is not in the history, and who wrote those words is shown as a dash. On the three servers `migrate` waits for whoever is reading or writing `content_entries` at that moment, and whoever comes after waits behind it: on a busy site, run it while no long query or backup is at the table.
 - **Posts have categories and tags.** `migrate` makes their tables (see "Installing" for a database that has a table named `tags` already), and `admin:install`, run again, gives the Administrator and the Editor the new capability `manage_categories`: until then nobody sees the Categories and Tags screens. The log warns that the site had no default category and has one again, and that some posts have none: after this update both are as they should be. A post from before is under no category, and shows a dash in the list, until it is saved: then it is put under the default one, like any post saved without a category. Nothing goes through the old posts until somebody deletes a category that is the only one of more than fifty posts, the application takes one away through its model, or `content:file-posts` is run: each puts every post without a category under the default one, the old ones too.
 - **Posts and pages have a featured image,** where the application has a library of files in the admin, such as `otwdesign-laravel-media` ("Featured images"). `migrate` adds the column for it, `featured_media`, and every entry from before has none. No row is written for it, however many entries there are: PostgreSQL, MySQL 8, MariaDB and SQLite each note a new column that may be empty, and leave the rows as they lie (`tests/upgrade.rs` asks each whether the table is still the one it was). This step alone took under 0.1 s on each of the four on a table of 100,000 entries, as it did with 20,000. A table that was given a full-text index or `COMPRESSED` rows on MySQL or MariaDB is the exception: the server copies it then.
