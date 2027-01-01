@@ -119,6 +119,9 @@ impl Published {
     }
 
     /// Puts the entries whose keys [`within_terms`](Self::within_terms) gave in the order of this list.
+    ///
+    /// The statement that reads them asks for no order. PostgreSQL has them in that of their keys all the same, since it looks
+    /// each up after the one before it. The others go through them as they like.
     pub(crate) fn put_in_order<T>(&self, entries: &mut [T], place: impl Fn(&T) -> (Timestamp, i64)) {
         entries.sort_by(|one, other| {
             let (one, other) = (place(one), place(other));
