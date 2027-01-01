@@ -329,12 +329,13 @@ async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
 }
 
 /// Both neighbours are one statement, and in a category two, none of which asks for a body. Each goes to its place in the
-/// list: SQLite by the entry's own date and by none of the bounds every date has, MySQL and MariaDB by the index they are
-/// told, PostgreSQL by a moment it is asked for without a second order to put it in.
+/// list: SQLite by the entry's own date and by none of the bounds every date has, MySQL and MariaDB by the date and the key
+/// in the index they are told, PostgreSQL by a moment it is asked for without a second order to put it in.
 #[laravel::test(app = create)]
 async fn the_neighbours_are_looked_for_from_their_place(app: Application) -> laravel::Result<()> {
     site(&app).await?;
     let post = titled("Post 20").await?;
+    let on_mysql = matches!(driver().as_str(), "mysql" | "mariadb");
     let heard = heard();
     for (which, list, statements) in [
         ("all", posts(), 1),
@@ -417,18 +418,87 @@ async fn the_neighbours_are_looked_for_from_their_place(app: Application) -> lar
             "postgres" => {}
             _ => {
                 let told = "from content_entries force index (content_entries_type_status_published_at_index)";
-                assert_eq!(by_dates.matches(told).count(), 6, "{by_dates}");
+                // Each part of a statement costs them what a statement of its own does.
+                assert_eq!(by_dates.matches(told).count(), 2, "{by_dates}");
+                for (than, order) in [("<", "desc"), (">", "asc")] {
+                    for part in [
+                        format!(
+                            "(content_entries.published_at {than} ? or (content_entries.published_at = ? and content_entries.id {than} ?))"
+                        ),
+                        format!("order by content_entries.published_at {order}, content_entries.id {order} limit 1"),
+                    ] {
+                        assert_eq!(by_dates.matches(&part).count(), 1, "{part}: {by_dates}");
+                    }
+                }
             }
         }
         // Each entry is asked whether it is in the category. Of all that are in it SQLite
-        // and MariaDB would make a list, six times.
+        // and MariaDB would make a list, each time.
         let asked = by_dates.matches("1 = (select 1 from taggables").count();
-        let asks = which != "all" && driver() != "postgres";
-        assert_eq!(asked, if asks { 6 } else { 0 }, "{which}: {by_dates}");
+        let asks = match driver().as_str() {
+            _ if which == "all" => 0,
+            "postgres" => 0,
+            _ if on_mysql => 2,
+            _ => 6,
+        };
+        assert_eq!(asked, asks, "{which}: {by_dates}");
         let of_the_moment = "order by content_entries.published_at";
         assert_eq!(by_dates.matches(of_the_moment).count(), 2, "{by_dates}");
         // One moment, and not one of several: PostgreSQL would join them, from the far end of the list.
-        assert_eq!(by_dates.matches("published_at = (select").count(), 2, "{by_dates}");
+        let moments = by_dates.matches("published_at = (select").count();
+        assert_eq!(moments, if on_mysql { 0 } else { 2 }, "{by_dates}");
+    }
+
+    Ok(())
+}
+
+/// How many entries of an index MySQL or MariaDB has gone on to from the one before, on this connection.
+async fn passed() -> laravel::Result<u64> {
+    let counted: Vec<(String, String)> = db::default_connection()?
+        .query("show session status where variable_name in ('Handler_read_next', 'Handler_read_prev')")
+        .select_as()
+        .await?;
+    assert_eq!(counted.len(), 2, "{counted:?}");
+
+    Ok(counted.iter().map(|(_, passed)| passed.parse::<u64>().unwrap()).sum())
+}
+
+/// An import may give thousands of posts one date. Whoever goes from one to the next meets each of them, and MySQL and
+/// MariaDB go to the place among them at once.
+#[laravel::test(app = create)]
+async fn among_hundreds_of_one_second_each_has_its_neighbours(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let ada = account_as("Ada", "administrator").await?;
+    for (title, at) in [("Before", "2026-12-09T12:00:00Z"), ("After", "2026-12-11T12:00:00Z")] {
+        plant(Kind::Post, &ada, title, Status::Publish, moment(at)).await?;
+    }
+    let at = moment(CROWDED);
+    let crowd: Vec<_> = (0..600)
+        .map(|n| {
+            values! {
+                "type": "post", title: format!("One {n}"), slug: format!("one-{n}"), public_slug: format!("one-{n}"),
+                body: "", excerpt: "", status: "publish", author_id: 1, menu_order: 0, published_at: at, month: 202_612,
+                created_at: at, updated_at: at,
+            }
+        })
+        .collect();
+    for some in crowd.chunks(200) {
+        db::table(TABLE).insert(some.to_vec()).await?;
+    }
+
+    let on_mysql = matches!(driver().as_str(), "mysql" | "mariadb");
+    for (which, older, newer) in [
+        ("One 0", "Before", "One 1"),
+        ("One 300", "One 299", "One 301"),
+        ("One 599", "One 598", "After"),
+    ] {
+        let one = titled(which).await?;
+        let begun = if on_mysql { passed().await? } else { 0 };
+        let beside = posts().next_to(&one).await?;
+        let passed = if on_mysql { passed().await? - begun } else { 0 };
+        let titles = [beside.older, beside.newer].map(|brief| brief.map(|brief| brief.title));
+        assert_eq!(titles, [Some(older.to_owned()), Some(newer.to_owned())], "{which}");
+        assert!(passed <= 4, "beside {which} it went past {passed}");
     }
 
     Ok(())

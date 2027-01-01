@@ -103,12 +103,34 @@ impl Published {
         })
     }
 
-    /// The neighbours of `entry` by the dates.
-    ///
-    /// Each is looked for twice in the one statement: in the same second by the key, and beyond it. Beyond it the
-    /// nearest moment comes first, by the index alone, and then what was published at it. Asked for by date and key at
-    /// once, a server puts a whole second in order, and PostgreSQL before 13 all there is.
+    /// The neighbours of `entry` by the dates, each looked for from its place in the list.
     async fn on_both_sides(self, entry: &Entry) -> laravel::Result<Neighbours> {
+        let places = if on_mysql() {
+            self.by_date_and_key(entry)
+        } else {
+            self.here_and_beyond(entry)
+        };
+        let found: Vec<Found> = db::union_all(places.into_iter().map(|(side, entries)| {
+            in_brief(entries)
+                .add_select([db::raw!("{side}").alias("side")])
+                .limit(1)
+        }))
+        .get()
+        .await?;
+        let mut found: BTreeMap<String, Brief> = found.into_iter().map(|found| (found.side, found.brief)).collect();
+        let mut first = |here: &str, beyond: &str| found.remove(here).or_else(|| found.remove(beyond));
+
+        Ok(Neighbours {
+            older: first(OLDER_HERE, OLDER),
+            newer: first(NEWER_HERE, NEWER),
+        })
+    }
+
+    /// Where they are on SQLite and PostgreSQL. Each is looked for twice: in the same second by the key, and beyond it.
+    ///
+    /// Beyond it the nearest moment comes first, by the index alone, and then what was published at it. Asked for by date
+    /// and key at once, a server puts a whole second in order, and PostgreSQL before 13 all there is.
+    fn here_and_beyond(self, entry: &Entry) -> Vec<(&'static str, Builder)> {
         let (now, id) = (self.now, entry.id);
         let at = entry.published_at.clamp(earliest(), latest());
         let date = Entry::published_at;
@@ -128,33 +150,46 @@ impl Published {
         let earlier = if at <= now { date.lt(at) } else { due.clone() };
         let earlier = self.but(entry).filter(earlier).order_by(date.desc());
         let later = self.but(entry).filter(date.gt(at) & due.clone()).order_by(date.asc());
-        let found: Vec<Found> = db::union_all(
-            [
-                (OLDER_HERE, here().filter(Entry::id.lt(id)).order_by(Entry::id.desc())),
-                (OLDER, at_the(earlier).order_by(Entry::id.desc())),
-                (NEWER_HERE, here().filter(Entry::id.gt(id)).order_by(Entry::id.asc())),
-                (NEWER, at_the(later).order_by(Entry::id.asc())),
-            ]
-            .map(|(side, entries)| {
-                in_brief(entries)
-                    .add_select([db::raw!("{side}").alias("side")])
-                    .limit(1)
-            }),
-        )
-        .get()
-        .await?;
-        let mut found: BTreeMap<String, Brief> = found.into_iter().map(|found| (found.side, found.brief)).collect();
-        let mut first = |here: &str, beyond: &str| found.remove(here).or_else(|| found.remove(beyond));
 
-        Ok(Neighbours {
-            older: first(OLDER_HERE, OLDER),
-            newer: first(NEWER_HERE, NEWER),
-        })
+        vec![
+            (OLDER_HERE, here().filter(Entry::id.lt(id)).order_by(Entry::id.desc())),
+            (OLDER, at_the(earlier).order_by(Entry::id.desc())),
+            (NEWER_HERE, here().filter(Entry::id.gt(id)).order_by(Entry::id.asc())),
+            (NEWER, at_the(later).order_by(Entry::id.asc())),
+        ]
+    }
+
+    /// Where they are on MySQL and MariaDB: once each, by the date and the key together.
+    ///
+    /// An index of InnoDB's ends with the key, so the one of the dates has these two in the order of the list. The server
+    /// goes to the place in it at once and reads from there, backwards for the older one, however many entries share the
+    /// second. It works out how to run each part of a statement anew at each run, and that is most of what this takes:
+    /// with every side looked for twice it took two to three times as long.
+    fn by_date_and_key(self, entry: &Entry) -> Vec<(&'static str, Builder)> {
+        let (now, id) = (self.now, entry.id);
+        let at = entry.published_at.clamp(earliest(), latest());
+        let date = Entry::published_at;
+        // Spelled out: of two pairs held against each other, `(date, id) < (?, ?)`, neither server makes a place in the
+        // index, and both read on from the newest entry or the oldest.
+        let before = date.lt(at) | (date.eq(at) & Entry::id.lt(id));
+        let after = date.gt(at) | (date.eq(at) & Entry::id.gt(id));
+        let others = || self.but(entry).filter(date.le(now));
+
+        vec![
+            (
+                OLDER,
+                others().filter(before).order_by(date.desc()).order_by(Entry::id.desc()),
+            ),
+            (
+                NEWER,
+                others().filter(after).order_by(date.asc()).order_by(Entry::id.asc()),
+            ),
+        ]
     }
 
     /// What this list has besides `entry`, without a date of its own.
     fn but(&self, entry: &Entry) -> Builder {
-        let mut others = if matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
+        let mut others = if on_mysql() {
             // Left to itself, MySQL reads from the newest entry down to the place.
             db::table(db::raw!(
                 "content_entries force index (content_entries_type_status_published_at_index)"
@@ -174,6 +209,11 @@ impl Published {
 
         others
     }
+}
+
+/// Whether the entries are on MySQL or MariaDB.
+fn on_mysql() -> bool {
+    matches!(driver(), Some(Driver::MySql | Driver::MariaDb))
 }
 
 /// Where in the one statement a neighbour was found.

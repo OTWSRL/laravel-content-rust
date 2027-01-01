@@ -593,9 +593,10 @@ and `updated_at` is not null
 and `updated_at` >= ?
 and `updated_at` <= ?
 and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` = ?
 and `content_entries`.`published_at` <= ?
-and `content_entries`.`id` < ? order by `content_entries`.`id` desc limit 1)
+and (`content_entries`.`published_at` < ?
+or (`content_entries`.`published_at` = ?
+and `content_entries`.`id` < ?)) order by `content_entries`.`published_at` desc, `content_entries`.`id` desc limit 1)
 union all
 (select `id`, `title`, `public_slug`, `excerpt`, `author_id`, `parent_id`, `menu_order`, `featured_media`, `published_at`, `updated_at`, `type` as `kind`, ? as `side` from content_entries force index (content_entries_type_status_published_at_index) where `content_entries`.`type` = ?
 and cast(type as binary) = ?
@@ -637,174 +638,10 @@ and `updated_at` is not null
 and `updated_at` >= ?
 and `updated_at` <= ?
 and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` = (select `content_entries`.`published_at` from content_entries force index (content_entries_type_status_published_at_index) where `content_entries`.`type` = ?
-and cast(type as binary) = ?
-and `status` = ?
-and cast(status as binary) = ?
-and ((`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?))
-and (`content_entries`.`trashed_status` is null
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?))
-and (not (`status` = ?
-and cast(status as binary) = ?)
-or `content_entries`.`public_slug` is not null)
-and ((coalesce(dayofmonth(published_at) between 1
-and dayofmonth(last_day(published_at)), 0) = 1))
-and `published_at` is not null
-and `published_at` >= ?
-and `published_at` <= ?
-and ((coalesce(dayofmonth(created_at) between 1
-and dayofmonth(last_day(created_at)), 0) = 1))
-and `created_at` is not null
-and `created_at` >= ?
-and `created_at` <= ?
-and ((coalesce(dayofmonth(updated_at) between 1
-and dayofmonth(last_day(updated_at)), 0) = 1))
-and `updated_at` is not null
-and `updated_at` >= ?
-and `updated_at` <= ?
-and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` < ? order by `content_entries`.`published_at` desc limit 1) order by `content_entries`.`id` desc limit 1)
-union all
-(select `id`, `title`, `public_slug`, `excerpt`, `author_id`, `parent_id`, `menu_order`, `featured_media`, `published_at`, `updated_at`, `type` as `kind`, ? as `side` from content_entries force index (content_entries_type_status_published_at_index) where `content_entries`.`type` = ?
-and cast(type as binary) = ?
-and `status` = ?
-and cast(status as binary) = ?
-and ((`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?))
-and (`content_entries`.`trashed_status` is null
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?))
-and (not (`status` = ?
-and cast(status as binary) = ?)
-or `content_entries`.`public_slug` is not null)
-and ((coalesce(dayofmonth(published_at) between 1
-and dayofmonth(last_day(published_at)), 0) = 1))
-and `published_at` is not null
-and `published_at` >= ?
-and `published_at` <= ?
-and ((coalesce(dayofmonth(created_at) between 1
-and dayofmonth(last_day(created_at)), 0) = 1))
-and `created_at` is not null
-and `created_at` >= ?
-and `created_at` <= ?
-and ((coalesce(dayofmonth(updated_at) between 1
-and dayofmonth(last_day(updated_at)), 0) = 1))
-and `updated_at` is not null
-and `updated_at` >= ?
-and `updated_at` <= ?
-and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` = ?
 and `content_entries`.`published_at` <= ?
-and `content_entries`.`id` > ? order by `content_entries`.`id` asc limit 1)
-union all
-(select `id`, `title`, `public_slug`, `excerpt`, `author_id`, `parent_id`, `menu_order`, `featured_media`, `published_at`, `updated_at`, `type` as `kind`, ? as `side` from content_entries force index (content_entries_type_status_published_at_index) where `content_entries`.`type` = ?
-and cast(type as binary) = ?
-and `status` = ?
-and cast(status as binary) = ?
-and ((`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?))
-and (`content_entries`.`trashed_status` is null
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?))
-and (not (`status` = ?
-and cast(status as binary) = ?)
-or `content_entries`.`public_slug` is not null)
-and ((coalesce(dayofmonth(published_at) between 1
-and dayofmonth(last_day(published_at)), 0) = 1))
-and `published_at` is not null
-and `published_at` >= ?
-and `published_at` <= ?
-and ((coalesce(dayofmonth(created_at) between 1
-and dayofmonth(last_day(created_at)), 0) = 1))
-and `created_at` is not null
-and `created_at` >= ?
-and `created_at` <= ?
-and ((coalesce(dayofmonth(updated_at) between 1
-and dayofmonth(last_day(updated_at)), 0) = 1))
-and `updated_at` is not null
-and `updated_at` >= ?
-and `updated_at` <= ?
-and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` = (select `content_entries`.`published_at` from content_entries force index (content_entries_type_status_published_at_index) where `content_entries`.`type` = ?
-and cast(type as binary) = ?
-and `status` = ?
-and cast(status as binary) = ?
-and ((`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?)
-or (`status` = ?
-and cast(status as binary) = ?))
-and (`content_entries`.`trashed_status` is null
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?)
-or (`trashed_status` = ?
-and cast(trashed_status as binary) = ?))
-and (not (`status` = ?
-and cast(status as binary) = ?)
-or `content_entries`.`public_slug` is not null)
-and ((coalesce(dayofmonth(published_at) between 1
-and dayofmonth(last_day(published_at)), 0) = 1))
-and `published_at` is not null
-and `published_at` >= ?
-and `published_at` <= ?
-and ((coalesce(dayofmonth(created_at) between 1
-and dayofmonth(last_day(created_at)), 0) = 1))
-and `created_at` is not null
-and `created_at` >= ?
-and `created_at` <= ?
-and ((coalesce(dayofmonth(updated_at) between 1
-and dayofmonth(last_day(updated_at)), 0) = 1))
-and `updated_at` is not null
-and `updated_at` >= ?
-and `updated_at` <= ?
-and `content_entries`.`id` <> ?
-and `content_entries`.`published_at` > ?
-and `content_entries`.`published_at` <= ? order by `content_entries`.`published_at` asc limit 1) order by `content_entries`.`id` asc limit 1)
+and (`content_entries`.`published_at` > ?
+or (`content_entries`.`published_at` = ?
+and `content_entries`.`id` > ?)) order by `content_entries`.`published_at` asc, `content_entries`.`id` asc limit 1)
 
 -- the list of posts, for an administrator
 select `id`, `title`, `status`, `trashed_status`, `author_id`, `published_at`, `updated_at`, `public_slug`, `parent_id`, `menu_order`, (((`status` = ?
