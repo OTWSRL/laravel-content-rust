@@ -1847,7 +1847,8 @@ def a_category_of_many_posts_deleted_while_others_save(number):
     """A category is deleted that is the only one of more posts than one change files. The rest are filed once
     the deletion is answered, fifty at a time; meanwhile some of them are put under another category, and a
     dozen posts are added that need the default one. Nobody waits long, no request fails, and in the end every
-    post is under one category that is there: whoever chose one has theirs."""
+    post is under one category that is there. Whoever chose one has theirs, or is told that the form is out of
+    date, where the deletion came first. Saved once more, the post has it."""
     scenario = "a category of many posts deleted while others save"
     eves = login("editor@example.test")
     call(eves, "POST", "/admin/posts", fields(f"{RUN} for the default {number}"))
@@ -1859,7 +1860,10 @@ def a_category_of_many_posts_deleted_while_others_save(number):
         f"from {TABLE} where title like '{title} %'")
     posts = sorted(posts_named(f"{title} %"))
     expect(scenario, "the posts under it", len(posts), CROWD)
-    theirs = posts[60::25]
+    theirs = {post: login("editor@example.test") for post in posts[60::25]}
+    # Looked up before anything is sent: a save that asked first would come when the deletion has long ended.
+    names = {post: one(f"select title from {TABLE} where id = {post}") for post in theirs}
+    saved = lambda post: call(theirs[post], "PUT", f"/admin/posts/{post}/edit", fields(names[post], categories=str(chosen)))
     took = {}
 
     def one_of_them(which):
@@ -1867,8 +1871,8 @@ def a_category_of_many_posts_deleted_while_others_save(number):
         if which == 0:
             answer = call(eves, "POST", f"{CATEGORIES}/bulk", {"action": "delete", "ids[]": str(doomed)})
         elif which <= len(theirs):
-            name = one(f"select title from {TABLE} where id = {theirs[which - 1]}")
-            answer = call(eves, "PUT", f"/admin/posts/{theirs[which - 1]}/edit", fields(name, categories=str(chosen)))
+            time.sleep(random.random() * 0.05)
+            answer = saved(list(theirs)[which - 1])
         else:
             time.sleep(random.random())
             answer = call(eves, "POST", "/admin/posts", fields(f"{RUN} beside a crowd {number} {which}"))
@@ -1883,8 +1887,14 @@ def a_category_of_many_posts_deleted_while_others_save(number):
         time.sleep(0.2)
     expect(scenario, "posts without a category in the end", one(WITHOUT_A_CATEGORY), "0")
     default = default_categories()[0]
+    notice = lambda post: (inertia(theirs[post], f"/admin/posts/{post}/edit")["admin"]["notice"] or {}).get("kind")
+    told = {post for post in theirs if notice(post) == "error"}
     for post in posts:
-        expect(scenario, "what a post is under", filed(post)[0], {chosen if post in theirs else default})
+        expect(scenario, f"what a post is under ({'its person was told' if post in told else 'nobody was told'})",
+               filed(post)[0], {chosen if post in theirs and post not in told else default})
+    for post in told:
+        expect(scenario, "the answer to the second save", saved(post)[0], 302)
+        expect(scenario, "what the post is under then", (notice(post), filed(post)[0]), ("success", {chosen}))
     a_tree(scenario)
     return max(took.values())
 
