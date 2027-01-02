@@ -1,0 +1,13 @@
+{% extends "theme::layout.html" %}
+{# A page of the host's own, in the frame of the site's theme. #}
+{% block content %}
+<h1>{{ here.title }}</h1>
+here: {{ here.kind }} | {{ here.url }} | {{ here.classes }}
+site: {{ site.title }} | {{ site.url }}
+theme: {{ theme }}
+topics: {% for topic in topics %}{{ topic }}{% if not loop.last %} | {% endif %}{% endfor %}
+
+latest: {% for entry in latest(3) %}{{ entry.title }}{% if not loop.last %} | {% endif %}{% endfor %}
+
+<form method="post">{{ csrf_field() }}<button>Send</button></form>
+{% endblock %}

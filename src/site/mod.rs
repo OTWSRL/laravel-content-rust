@@ -19,6 +19,7 @@ mod head;
 mod html;
 mod kept;
 mod mark;
+mod own;
 mod page;
 mod picture;
 mod places;
@@ -38,6 +39,7 @@ mod words;
 mod xml;
 
 pub use mark::redraw_pages;
+pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
 pub use theme::Theme;

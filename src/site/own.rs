@@ -1,0 +1,68 @@
+//! Pages of the application's own in the frame of the site's theme.
+
+use std::sync::Arc;
+
+use laravel::prelude::{Request, Response};
+use laravel::view::{Html, View};
+
+use crate::on_each;
+
+use super::draw::in_rounds;
+use super::drawing::{Drawing, Viewer};
+use super::engine::Engine;
+use super::find;
+use super::functions::with_everything;
+use super::mark;
+use super::page::{Page, What};
+use super::places::for_this_visit;
+use super::serve::facts_of;
+use super::shelf::Shelf;
+
+/// Draws `view`, a page of the application's own, in the frame of the site's theme: a form, a basket, whatever the theme
+/// doesn't know. `title` is its heading, `{{ here.title }}`, and what the browser's tab begins with.
+///
+/// ```no_run
+/// use laravel::prelude::*;
+/// use laravel::view::view;
+/// use otwdesign_content::in_theme;
+///
+/// /// `GET /contact`
+/// async fn contact(request: Request) -> laravel::Result<Response> {
+///     in_theme(request, "Contact", view("contact", data! { topics => ["Orders", "Something else"] })).await
+/// }
+/// ```
+///
+/// The template lies in the application's `resources/views`, and takes the theme's frame by its name there:
+/// `{% extends "theme::layout.html" %}`. It has everything that a template of the theme has: `site`, `here`, `menus`, `theme`,
+/// `head()`, `latest()` and the others. Where the view has something of its own under one of these names, it is the view's.
+///
+/// The page is drawn for this request and kept for nobody, so a form can be in it, and what is of one visitor. What the
+/// handler says with [`laravel::head::merge`] before is in its head.
+///
+/// # Errors
+///
+/// What is wrong in the template, with its file and line, what the database said, or that the site has no theme.
+pub async fn in_theme(request: Request, title: impl Into<String>, view: View) -> laravel::Result<Response> {
+    let engine: Arc<Engine> = laravel::resolve::<Engine>()
+        .await
+        .map_err(|error| laravel::Error::msg(format!("`in_theme` needs a site with a theme: {error:#}")))?
+        .into();
+    let locale = laravel::lang::locale();
+    let facts = if engine.files.can_change() {
+        find::facts(&engine, 0).await?
+    } else {
+        let shelf = on_each::here::<Shelf>().await?;
+        let mark = mark::now().await?;
+
+        facts_of(&engine, Some(&shelf), &locale, mark).await?
+    };
+    let page = Page {
+        title: Some(title.into()),
+        ..Page::of(What::Own, request.path().to_owned())
+    };
+    let drawing = Drawing::new(facts, page, Viewer::Everybody);
+    let html = in_rounds(&with_everything(view, &drawing), &drawing).await?;
+    let html = for_this_visit(&engine.places, &html, drawing.shown(), Some(&Arc::new(request))).await;
+
+    Ok(Response::new(Html::raw(html)))
+}

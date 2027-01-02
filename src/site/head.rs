@@ -74,22 +74,45 @@ impl Said {
 
     fn head(&self, drawing: &Drawing) -> Head {
         let (page, facts) = (&drawing.page, &drawing.facts);
-        let whole = |address: &str| drawing.facts.engine.addresses.absolute(address);
+        let whole = |address: &str| facts.engine.addresses.absolute(address);
+        let mut head = Head::new()
+            .exact_title(&self.title)
+            .og_site_name(drawing.site_title())
+            .feed(Feed::rss(whole(FEED)).title(drawing.site_title()));
+        // The handler of a page of the application's own has said before this what else is to be said of it, and it stands.
+        if !matches!(page.what, What::Own) {
+            head = self.of_the_page(drawing, head);
+        }
+        if let Some(file) = &self.icon {
+            let (url, size) = no_wider_than(file, ICON);
+            let mut icon = Icon::new(whole(url));
+            if let Some((width, height)) = size {
+                icon = icon.sizes(format!("{width}x{height}"));
+            }
+            head = head.icon(icon).apple_touch_icon(whole(url));
+        }
+        if facts.settings.discouraged || matches!(page.what, What::Nothing) {
+            head = head.hidden_from_robots();
+        }
+
+        head
+    }
+
+    /// `head` with what is said of a page that the theme draws by itself.
+    fn of_the_page(&self, drawing: &Drawing, head: Head) -> Head {
+        let (page, facts) = (&drawing.page, &drawing.facts);
+        let whole = |address: &str| facts.engine.addresses.absolute(address);
         let heading = if matches!(page.what, What::Front) {
             drawing.site_title().to_owned()
         } else {
             drawing.title()
         };
-        let mut head = Head::new()
-            .exact_title(&self.title)
-            .og_site_name(drawing.site_title())
-            .og_title(heading)
-            .feed(Feed::rss(whole(FEED)).title(drawing.site_title()));
+        let mut head = head.og_title(heading);
         if !self.description.is_empty() {
             head = head.description(&self.description);
         }
-        // A page of the application's own has an address that its route knows, and nowhere is no address.
-        if !matches!(page.what, What::Nothing | What::Own) {
+        // Nowhere is no address.
+        if !matches!(page.what, What::Nothing) {
             head = head.canonical_url(whole(&page.url)).meta("og:url", whole(&page.url));
         }
         head = match page.entry.as_ref().filter(|entry| entry.brief.kind == Kind::Post) {
@@ -113,14 +136,6 @@ impl Said {
             }
             head = head.og_image(picture).twitter_card(TwitterCard::SummaryLargeImage);
         }
-        if let Some(file) = &self.icon {
-            let (url, size) = no_wider_than(file, ICON);
-            let mut icon = Icon::new(whole(url));
-            if let Some((width, height)) = size {
-                icon = icon.sizes(format!("{width}x{height}"));
-            }
-            head = head.icon(icon).apple_touch_icon(whole(url));
-        }
         if let Some(list) = &page.list {
             let at = list_of(&page.url);
             if list.number > 1 {
@@ -129,9 +144,6 @@ impl Said {
             if list.number < list.last {
                 head = head.next_page(whole(&page_of(at, list.number + 1)));
             }
-        }
-        if facts.settings.discouraged || matches!(page.what, What::Nothing) {
-            head = head.hidden_from_robots();
         }
 
         head

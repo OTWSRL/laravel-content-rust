@@ -198,7 +198,7 @@ async fn drawn(
     other: Option<String>,
     mark: i64,
 ) -> laravel::Result<Come> {
-    let facts = facts_of(engine, shelf, address, mark).await?;
+    let facts = facts_of(engine, shelf, &address.locale, mark).await?;
     let page = match found(&facts, address).await? {
         Found::Page(page) => *page,
         Found::File(kind, text) => {
@@ -234,10 +234,10 @@ async fn drawn(
 }
 
 /// What is known of the site under `mark`.
-async fn facts_of(
+pub(crate) async fn facts_of(
     engine: &Arc<Engine>,
     shelf: Option<&Shelf>,
-    address: &Address,
+    locale: &str,
     mark: i64,
 ) -> laravel::Result<Arc<Facts>> {
     // A copy of the database may be behind, and the page would be older than the changes it goes by.
@@ -245,7 +245,7 @@ async fn facts_of(
     let Some(shelf) = shelf else {
         return find::facts(engine, mark).await;
     };
-    if let Some(facts) = shelf.facts(&address.locale, mark, laravel::now().timestamp()) {
+    if let Some(facts) = shelf.facts(locale, mark, laravel::now().timestamp()) {
         return Ok(facts);
     }
     let facts = find::facts(engine, mark).await?;
@@ -300,7 +300,7 @@ async fn for_this_visitor<U: AdminUser>(
         };
         let mut page = Arc::clone(kept);
         if !forms.is_empty() {
-            let facts = facts_of(engine, None, address, kept.mark).await?;
+            let facts = facts_of(engine, None, &address.locale, kept.mark).await?;
             // What was found a moment ago may be gone. They are shown what was there then.
             if let Found::Page(found) = found(&facts, address).await? {
                 page = Arc::new(as_drawn(&facts, *found, Viewer::Editor(forms), other.as_deref()).await?);

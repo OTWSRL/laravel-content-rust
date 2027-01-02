@@ -97,7 +97,7 @@ impl ShownPage {
     }
 
     /// The address of the page, as `/blog/hello`. It is empty where there is none to link to: on the page that says that nothing
-    /// was found, on one of the application's own, and on the preview of a draft.
+    /// was found, and on the preview of a draft.
     #[must_use]
     pub fn url(&self) -> &str {
         &self.0.page.url
@@ -302,7 +302,7 @@ impl Content<'_> {
     ///
     /// async fn share(page: ShownPage) -> laravel::Result<Option<Html>> {
     ///     match page.entry().filter(|entry| entry.kind == Kind::Post) {
-    ///         Some(post) => Ok(Some(view("share::links", data! { title: post.title, url: page.url() }).render()?)),
+    ///         Some(post) => Ok(Some(view("share::links", data! { title => post.title, url => page.url() }).render()?)),
     ///         None => Ok(None),
     ///     }
     /// }
