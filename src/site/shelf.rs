@@ -143,10 +143,15 @@ impl Shelf {
         self.answers().get(address).filter(|kept| kept.is_right(mark, now))
     }
 
-    /// Keeps `kept` for `address`, unless what is there is of a later moment.
-    pub(crate) fn put(&self, address: String, kept: Arc<Kept>) {
+    /// Keeps `kept` for `address`, unless what is there is of a later moment and still right at `now`.
+    pub(crate) fn put(&self, address: String, kept: Arc<Kept>, now: Timestamp) {
         let mut answers = self.answers();
-        if answers.get(&address).is_none_or(|there| there.mark <= kept.mark) {
+        // What isn't right any more gives way to what was drawn under a lower number too: the database was put back then, and has
+        // seen fewer changes than it had.
+        if answers
+            .get(&address)
+            .is_none_or(|there| there.mark <= kept.mark || !there.is_right(kept.mark, now))
+        {
             answers.put(address, kept);
         }
     }
@@ -161,14 +166,15 @@ impl Shelf {
             .cloned()
     }
 
-    pub(crate) fn learn(&self, learned: Arc<Facts>) {
+    /// Keeps what was `learned` of the site, as [`put`](Self::put) keeps an answer.
+    pub(crate) fn learn(&self, learned: Arc<Facts>, now: Timestamp) {
         let mut facts = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
         if facts.len() >= LANGUAGES && !facts.contains_key(&learned.locale) {
             facts.clear();
         }
         if facts
             .get(&learned.locale)
-            .is_none_or(|there| there.mark <= learned.mark)
+            .is_none_or(|there| there.mark <= learned.mark || now >= there.until)
         {
             facts.insert(learned.locale.clone(), learned);
         }
@@ -232,9 +238,9 @@ mod tests {
     fn the_shelf_takes_so_much_and_no_more_and_keeps_what_is_asked_for() {
         let shelf = Shelf::default();
         let now = Timestamp::UNIX_EPOCH;
-        shelf.put("/asked".to_owned(), page(100_000, 1));
+        shelf.put("/asked".to_owned(), page(100_000, 1), now);
         for number in 0..1_000 {
-            shelf.put(format!("/{number}"), page(100_000, 1));
+            shelf.put(format!("/{number}"), page(100_000, 1), now);
             assert!(shelf.get("/asked", 1, now).is_some(), "{number}");
             assert!(weight(&shelf.answers()) <= MOST);
         }
@@ -250,9 +256,10 @@ mod tests {
     #[test]
     fn a_page_as_large_as_a_hundred_others_is_sent_and_not_kept() {
         let shelf = Shelf::default();
-        shelf.put("/large".to_owned(), page(1_000, 1));
-        shelf.put("/large".to_owned(), page(MOST / 8, 2));
-        assert!(shelf.get("/large", 0, Timestamp::UNIX_EPOCH).is_none());
+        let now = Timestamp::UNIX_EPOCH;
+        shelf.put("/large".to_owned(), page(1_000, 1), now);
+        shelf.put("/large".to_owned(), page(MOST / 8, 2), now);
+        assert!(shelf.get("/large", 0, now).is_none());
         assert_eq!(shelf.answers().weight, 0);
     }
 
@@ -260,13 +267,17 @@ mod tests {
     fn what_was_drawn_before_a_change_never_takes_the_place_of_what_was_drawn_after_it() {
         let shelf = Shelf::default();
         let now = Timestamp::UNIX_EPOCH;
-        shelf.put("/".to_owned(), page(2, 5));
-        shelf.put("/".to_owned(), page(1, 4));
+        shelf.put("/".to_owned(), page(2, 5), now);
+        shelf.put("/".to_owned(), page(1, 4), now);
         assert_eq!(shelf.get("/", 5, now).unwrap().mark, 5);
         assert!(shelf.get("/", 6, now).is_none());
-        shelf.put("/".to_owned(), page(3, 6));
+        shelf.put("/".to_owned(), page(3, 6), now);
         assert_eq!(shelf.get("/", 6, now).unwrap().mark, 6);
         assert_eq!(weight(&shelf.answers()), page(3, 6).weight());
+        // Once its time is over it gives way: the database has seen fewer changes than it had, since it was put back.
+        shelf.put("/".to_owned(), page(4, 1), LATER);
+        assert_eq!(shelf.get("/", 1, now).unwrap().mark, 1);
+        assert_eq!(weight(&shelf.answers()), page(4, 1).weight());
     }
 
     #[test]

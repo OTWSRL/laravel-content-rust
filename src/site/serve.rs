@@ -226,7 +226,11 @@ async fn drawn(
             kept.discouraged = facts.settings.discouraged;
             let kept = Arc::new(kept);
             if let Some(shelf) = shelf {
-                shelf.put(address.named(&address.written), Arc::clone(&kept));
+                shelf.put(
+                    address.named(&address.written),
+                    Arc::clone(&kept),
+                    laravel::now().timestamp(),
+                );
             }
 
             return Ok(Come::Kept(kept));
@@ -247,7 +251,7 @@ async fn drawn(
     // the site. The next one may ask by another.
     let is_of_this_request = other.is_some_and(|origin| kept.text().contains(&origin));
     if let Some(shelf) = shelf.filter(|_| !is_of_this_request) {
-        shelf.put(name, Arc::clone(&kept));
+        shelf.put(name, Arc::clone(&kept), laravel::now().timestamp());
     }
 
     Ok(Come::Kept(kept))
@@ -269,7 +273,7 @@ pub(crate) async fn facts_of(
         return Ok(facts);
     }
     let facts = find::facts(engine, mark).await?;
-    shelf.learn(Arc::clone(&facts));
+    shelf.learn(Arc::clone(&facts), laravel::now().timestamp());
 
     Ok(facts)
 }

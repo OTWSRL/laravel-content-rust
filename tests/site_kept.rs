@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
@@ -12,7 +12,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::view::Html;
-use otwdesign_content::{Entry, Kind, Part, Place, RegistersContent, Status, redraw_pages};
+use otwdesign_content::{Entry, Kind, Part, Place, RegistersContent, ShownPage, Status, redraw_pages};
 
 mod common;
 
@@ -353,6 +353,31 @@ async fn a_planned_post_is_there_at_its_minute(app: Application) -> laravel::Res
 }
 
 #[laravel::test(app = create)]
+async fn a_planned_post_that_is_given_another_minute_is_there_at_that_one(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let at = |minute: u8| moment(&format!("2026-12-20T09:0{minute}:00Z"));
+    app.travel_to(at(0));
+    let mut post = plant(Kind::Post, &people.author, "Moved", Status::Publish, at(5)).await?;
+    for title in ["Two", "At one moment"] {
+        plant(Kind::Post, &people.author, title, Status::Publish, at(6)).await?;
+    }
+    let listed = async || said(&html(&app, "/").await, "listed").len();
+    assert_eq!(listed().await, 0);
+    update!(post { published_at: at(3) }).await?;
+    assert_eq!(listed().await, 0);
+    app.travel_to(at(3));
+    assert_eq!(listed().await, 1);
+    update!(post { published_at: at(8) }).await?;
+    assert_eq!(listed().await, 0);
+    app.travel_to(at(6));
+    assert_eq!(listed().await, 2);
+    app.travel_to(at(8));
+    assert_eq!(listed().await, 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
 async fn no_page_is_older_than_ten_minutes(app: Application) -> laravel::Result<()> {
     let people = people().await?;
     app.travel_to(moment("2026-12-20T09:00:00Z"));
@@ -367,6 +392,58 @@ async fn no_page_is_older_than_ten_minutes(app: Application) -> laravel::Result<
     assert!(html(&app, "/").await.contains("| Arthur |"));
 
     Ok(())
+}
+
+/// A database that is put back to an earlier day has seen fewer changes than the pages that are kept were drawn under. They go by
+/// their time then, and those that follow are kept as ever.
+#[laravel::test(app = create)]
+async fn a_database_that_was_put_back_has_its_pages_kept_again(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    app.travel_to(moment("2026-12-20T09:00:00Z"));
+    plant(Kind::Post, &people.author, "One", Status::Publish, moment(THEN)).await?;
+    redraw_pages().await?;
+    let listed = async |app: &Application| said(&html(app, "/").await, "listed").len();
+    assert_eq!(listed(&app).await, 1);
+    db::table("content_changes").delete().await?;
+
+    plant(Kind::Post, &people.author, "Two", Status::Publish, moment(THEN)).await?;
+    assert_eq!(changes().await?, 1);
+    app.travel(10.minutes());
+    assert_eq!(listed(&app).await, 2);
+    let statements = Statements::listen();
+    assert_eq!(listed(&app).await, 2);
+    assert_eq!(statements.take().len(), 1, "it is kept");
+    plant(Kind::Post, &people.author, "Three", Status::Publish, moment(THEN)).await?;
+    assert_eq!(listed(&app).await, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_is_undone_leaves_every_page_as_it_is() -> laravel::Result<()> {
+    let drawings = Drawings::default();
+    let app = drawings.of(drawn_by(probe()), Duration::ZERO).create();
+    app.scope(async || {
+        let people = people().await?;
+        let mut post = plant(Kind::Post, &people.author, "One", Status::Publish, moment(THEN)).await?;
+        let before = html(&app, "/").await;
+        drawings.since();
+        let seen = changes().await?;
+
+        let undone: laravel::Result<()> = db::transaction(async |_| {
+            update!(post { title: "Another" }).await?;
+
+            Err(laravel::Error::msg("something behind it failed"))
+        })
+        .await;
+        assert!(undone.is_err());
+        assert_eq!(changes().await?, seen);
+        assert_eq!(html(&app, "/").await, before);
+        assert_eq!(drawings.since(), 0);
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
 }
 
 #[laravel::test]
@@ -479,6 +556,44 @@ async fn a_page_without_a_part_that_failed_is_kept_for_a_minute() -> laravel::Re
     .await
 }
 
+/// A package asks another server for its part, and that one never answers.
+#[laravel::test]
+async fn a_part_that_never_comes_keeps_its_page_for_three_seconds_and_no_other() -> laravel::Result<()> {
+    let app = drawn_by(probe())
+        .with_services(|app| {
+            app.content().place(Place::Foot, async |page: ShownPage| {
+                if page.url() == "/blog/hello" {
+                    std::future::pending::<()>().await;
+                }
+
+                Ok(Html::raw("<p>the part</p>"))
+            });
+        })
+        .create();
+    app.scope(async || {
+        let people = people().await?;
+        plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+        let begun = Instant::now();
+        let (slow, quick) = tokio::join!(html(&app, "/blog/hello"), async {
+            let page = html(&app, "/").await;
+
+            (page, begun.elapsed())
+        });
+        let took = begun.elapsed();
+        assert!(
+            line(&slow, "here").contains("Hello") && !slow.contains("the part"),
+            "{slow}"
+        );
+        assert!(took >= Duration::from_secs(3), "{took:?}");
+        let (page, took) = quick;
+        assert!(page.contains("<p>the part</p>"), "{page}");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
 #[laravel::test]
 async fn a_part_that_ends_at_a_known_moment_is_gone_then() -> laravel::Result<()> {
     let app = drawn_by(probe())
@@ -549,6 +664,59 @@ async fn what_one_copy_of_the_site_changes_the_other_shows_at_its_next_visit() -
         assert!(undone.is_err());
         assert_eq!(changes().await?, before);
         assert_eq!((seen(&two).await?, seen(one).await?), (3, 3));
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn what_one_copy_changes_while_the_other_draws_it_is_drawn_again_there() -> laravel::Result<()> {
+    let theme = || otwdesign_content::service_provider().theme(probe());
+    with_any_host("content_site_meeting", theme(), as_visitors_see_it, async |one| {
+        let author = create!(Account {
+            name: "Art",
+            email: "art@example.test",
+            password: "x",
+            staff: false
+        })
+        .await?;
+        let drawings = Drawings::default();
+        let slow = |app: ApplicationBuilder| drawings.of(as_visitors_see_it(app), Duration::from_millis(300));
+        let two = another_host(one, theme(), slow);
+        let seen = async || two.scope(async || said(&html(&two, "/").await, "listed").len()).await;
+        let (_, changed) = tokio::join!(seen(), async {
+            while drawings.0.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            plant(Kind::Post, &author, "Meanwhile", Status::Publish, moment(THEN)).await?;
+            assert_eq!(drawings.0.load(Ordering::SeqCst), 1, "they met");
+            assert_eq!(seen().await, 1, "who comes after the change sees it");
+
+            Ok::<_, laravel::Error>(())
+        });
+        changed?;
+        assert_eq!(seen().await, 1, "what was begun before the change isn't what is kept");
+        assert_eq!(drawings.since(), 2);
+
+        Ok(())
+    })
+    .await
+}
+
+/// A page may have been taken back since it was drawn, and only the database knows.
+#[laravel::test]
+async fn while_the_database_has_no_answer_there_is_no_page_and_then_it_is_back() -> laravel::Result<()> {
+    let theme = otwdesign_content::service_provider().theme(probe());
+    with_any_host("content_site_silent", theme, as_visitors_see_it, async |app| {
+        let run = async |sql: &'static str| db::default_connection()?.query(sql).unprepared().await.map(drop);
+        let before = html(app, "/").await;
+        run("alter table content_changes rename to content_changes_away").await?;
+        for path in ["/", "/", "/feed", "/nowhere"] {
+            app.get(path).await.assert_server_error();
+        }
+        run("alter table content_changes_away rename to content_changes").await?;
+        assert_eq!(html(app, "/").await, before);
 
         Ok(())
     })
