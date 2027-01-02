@@ -646,7 +646,9 @@ async fn a_table_of_the_applications_own_is_left_alone(_app: Application) -> lar
 #[laravel::test]
 async fn a_run_that_was_cut_short_is_made_good_wherever_it_ended() -> laravel::Result<()> {
     if !is_mysql() {
-        // The others keep nothing of such a run.
+        eprintln!(
+            "SQLite and PostgreSQL keep nothing of a run that was cut short: this test runs on MySQL and MariaDB."
+        );
         return Ok(());
     }
     let _alone = SERVER.lock().await;
