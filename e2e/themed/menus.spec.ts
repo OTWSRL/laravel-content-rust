@@ -51,15 +51,18 @@ async function link(page: Page, text: string, address = '') {
 async function drag(page: Page, name: string, target: string, right = 0) {
     await item(page, name).scrollIntoViewIfNeeded();
     // Both at one moment: a page that is still on its way would be read twice otherwise.
-    const [from, to] = await page.evaluate(
-        (names) =>
-            names.map((one) => {
-                const titles = [...document.querySelectorAll('#menu-to-edit .menu-item-title')];
+    const { from, to } = await page.evaluate(
+        ({ name, target }) => {
+            const titles = [...document.querySelectorAll('#menu-to-edit .menu-item-title')];
+            const handleOf = (one: string) => {
                 const { left, top } = titles.find((title) => title.textContent === one)!.closest('.menu-item-handle')!.getBoundingClientRect();
 
                 return { x: left + 100, y: top + 15 };
-            }),
-        [name, target],
+            };
+
+            return { from: handleOf(name), to: handleOf(target) };
+        },
+        { name, target },
     );
     const past = to.y > from.y ? 20 : -20;
     await page.mouse.move(from.x, from.y);
