@@ -70,7 +70,7 @@ fn as_written<'a>(asked: &'a str, path: Option<&str>) -> &'a str {
 }
 
 /// Where `request` asked for the site, where that isn't what the application says of itself.
-fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
+pub(crate) fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
     Some(request.origin()).filter(|origin| *origin != engine.addresses.absolute(""))
 }
 
@@ -146,12 +146,13 @@ impl<U: AdminUser> Middleware for Answers<U> {
             Some(on_each::here::<Shelf>().await?)
         };
         let come = match &shelf {
-            Some(shelf) => once_for_all(&engine, shelf, &address, &request).await?,
+            Some(shelf) => for_everybody(&engine, shelf, &address, &request).await?,
             None => drawn(&engine, None, &address, other_origin(&request, &engine), 0).await?,
         };
         let kept = match come {
             Come::Kept(kept) => kept,
             Come::There(there) => return Ok(elsewhere(&there, request.uri().query())),
+            Come::Nothing => laravel::abort!(404),
             Come::Failed(why) => return Err(laravel::Error::msg(why.to_string())),
         };
         let asks_who = !kept.editable.is_empty() && has_cookie(request.headers(), &engine.session);
@@ -214,7 +215,7 @@ fn file_of_the_theme(engine: &Engine, request: &Request) -> Option<Response> {
 }
 
 /// What is at `address` as everybody sees it: what was kept of it, or else drawn once for all who ask for it now.
-async fn once_for_all(
+async fn for_everybody(
     engine: &Arc<Engine>,
     shelf: &Arc<Shelf>,
     address: &Address,
@@ -226,14 +227,32 @@ async fn once_for_all(
     }
     let name = address.named(&page_of(&address.written, address.number.unwrap_or(0)));
     let other = other_origin(request, engine);
-    let arrives = match shelf.turn(&name, mark) {
+    let drawing = {
+        let (engine, shelf, address, other) = (Arc::clone(engine), Arc::clone(shelf), address.clone(), other.clone());
+
+        async move { drawn(&engine, Some(&shelf), &address, other, mark).await }
+    };
+
+    match once_for_all(shelf, &name, mark, drawing).await {
+        Some(come) => Ok(come),
+        // It was broken off, and whoever is here already is still given their page.
+        None => drawn(engine, None, address, other, mark).await,
+    }
+}
+
+/// What comes of `drawing`, begun once for all who ask for `name` now and know of no later change than `mark`. `None` where it was
+/// broken off.
+pub(crate) async fn once_for_all(
+    shelf: &Arc<Shelf>,
+    name: &str,
+    mark: i64,
+    drawing: impl Future<Output = laravel::Result<Come>> + Send + 'static,
+) -> Option<Come> {
+    let arrives = match shelf.turn(name, mark) {
         Turn::Waits(arrives) => arrives,
         Turn::Draws(landing) => {
             let arrives = landing.arrives();
-            let (engine, shelf, address, other) =
-                (Arc::clone(engine), Arc::clone(shelf), address.clone(), other.clone());
             let drawing = async move {
-                let drawing = drawn(&engine, Some(&shelf), &address, other, mark);
                 let come = match task::timeout(TAKES.seconds(), drawing).await {
                     Ok(come) => come,
                     Err(too_long) => Err(too_long),
@@ -252,11 +271,8 @@ async fn once_for_all(
             arrives
         }
     };
-    match arrival(arrives).await {
-        Some(come) => Ok(come),
-        // It was broken off, and whoever is here already is still given their page.
-        None => drawn(engine, None, address, other, mark).await,
-    }
+
+    arrival(arrives).await
 }
 
 /// Draws what is at `address` for everybody, and keeps it on `shelf`, where there is one. `other` is the origin by which the
@@ -272,9 +288,7 @@ async fn drawn(
     let page = match found(&facts, address).await? {
         Found::Page(page) => *page,
         Found::File(kind, text) => {
-            let mut kept = Kept::new(StatusCode::OK, kind, text, mark, facts.until);
-            kept.discouraged = facts.settings.discouraged;
-            let kept = Arc::new(kept);
+            let kept = Arc::new(Kept::beside_the_pages(kind, text, mark, &facts));
             if let Some(shelf) = shelf {
                 shelf.put(
                     address.named(&address.written),

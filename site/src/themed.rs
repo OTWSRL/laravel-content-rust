@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::view::view;
 use laravel::{Application, model};
 use otwdesign_admin::RegistersAdmin;
-use otwdesign_content::{Search, in_theme, theme};
+use otwdesign_content::{Kind, Search, in_theme, kept_like_a_page, theme, tree_of};
 
 use crate::app::migrations;
 use crate::docs::DocsServiceProvider;
@@ -49,12 +49,30 @@ pub fn configure() -> ApplicationBuilder {
                 route.post("/contact", sent);
                 route.get("/pictures/{name}", pictures::drawing);
             });
+            // In no group: whoever asks for it needs no session.
+            routing.routes(|route| {
+                route.get("/pages.json", pages);
+            });
         })
 }
 
 /// `GET /contact`: a form of the host's own in the frame of the theme.
 async fn contact(request: Request) -> laravel::Result<Response> {
     in_theme(request, "Contact", view("site::contact", data! { problem => "" })).await
+}
+
+/// `GET /pages.json`: the site's pages by their titles and addresses, for an app on a phone.
+async fn pages(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "application/json", || async {
+        let pages = tree_of(Kind::Page).await?;
+        let listed: Vec<_> = pages
+            .iter()
+            .map(|page| serde_json::json!({ "title": page.title, "url": laravel::url::to(&format!("/{}", page.path)) }))
+            .collect();
+
+        Ok(Some(serde_json::to_string(&listed)?))
+    })
+    .await
 }
 
 #[laravel::input]

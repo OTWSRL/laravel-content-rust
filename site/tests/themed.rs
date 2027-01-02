@@ -76,6 +76,13 @@ async fn what_is_written_is_on_the_site_without_a_route_for_it(app: Application)
     assert!(team.contains("<p>Who gets up first.</p>"), "{team}");
     assert!(!team.contains("min to read"), "a page isn't read like a post: {team}");
 
+    // The host's own answer for an app, kept like a page.
+    let listed = app.get("/pages.json").await;
+    listed.assert_ok().assert_json_path("0.title", "About us");
+    let url = listed.json()[1]["url"].clone();
+    assert!(url.as_str().is_some_and(|url| url.ends_with("/about-us/team")), "{url}");
+    assert!(listed.header("etag").is_some());
+
     // What one package puts before the text of a post, and behind it.
     let post = read(&app, "/blog/first-post").await;
     assert!(post.contains(">3 min to read</p>"), "{post}");

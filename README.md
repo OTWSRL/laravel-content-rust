@@ -1537,6 +1537,37 @@ async fn contact(request: Request) -> laravel::Result<Response> {
 The template is the application's, begins with `{% extends "theme::layout.html" %}`, and is given what the theme's own are. It is
 drawn for this request and kept for nobody, so a form can be in it (`a_form_in_it_belongs_to_whoever_asked`).
 
+### An answer of your own that is kept like a page
+
+Some answers aren't pages and are as much the same for everybody: a list of the site's pages for an app, its texts as Markdown.
+`kept_like_a_page` keeps one as the site's pages are kept: it is made once, and sent until something that a visitor sees is changed.
+
+```rust
+use otwdesign_content::{Kind, kept_like_a_page, tree_of};
+
+/// `GET /pages.json`
+async fn pages(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "application/json", || async {
+        let pages = tree_of(Kind::Page).await?;
+        let addresses: Vec<String> = pages.into_iter().map(|page| format!("/{}", page.path)).collect();
+
+        Ok(Some(serde_json::to_string(&addresses)?))
+    })
+    .await
+}
+```
+
+- **Nothing of who asks may be in it,** since the next visitor is sent the same. It is one answer for each path, each content type
+  and each language. What stands behind a `?` makes no other one.
+- **The handler needs no line** for the `ETag` and the `304`, for Brotli and gzip, for `HEAD`, for all who ask at the same moment,
+  or for search engines that are discouraged. A visit costs the one short question that a page does
+  (`an_answer_is_made_once_and_then_it_is_one_small_question`).
+- **It shares the 24 MB with the pages.** One of more than 2 MB is sent and not kept: it would take the place of a hundred of them
+  (`what_would_take_the_place_of_a_hundred_pages_is_sent_and_not_kept`).
+- **`None` is a `404`,** and isn't kept.
+
+`site/src/themed.rs` has one.
+
 ### What other packages put on the pages
 
 Every theme prints four places: in the head, at the end of the page, before the text of an entry and behind it. A package puts
