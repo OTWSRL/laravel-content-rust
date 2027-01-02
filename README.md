@@ -2,17 +2,18 @@
 
 The content of a site, for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
 [Laravel Rust](https://laravel.com/rust), as a package. It adds a Posts screen and a Pages screen to the admin, with
-WordPress's statuses, its five roles' rights and its wording, files posts under categories and tags, and hands the
-application what is published through a few functions.
+WordPress's statuses, its five roles' rights and its wording, files posts under categories and tags, and brings what is
+published to the site.
 
 Posts and pages are the two types of content it comes with. An application, or another package, adds types of its own in a few
 lines: documents, products, events ("[Content types](#content-types)").
 
 What it leaves out is listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.7), so expect changes.
 
-This package has screens in the admin and nothing else: it registers no page of the site's own. The application's
-own pages read content through `published`, `find_published` and the functions beside them, and show it however
-they like.
+What is published gets to visitors in one of two ways. [A theme draws the site](#a-theme-draws-the-site): one line in the
+application, and posts, pages, lists, a feed and a sitemap are there. Or the application has pages of its own, which
+[read content](#reading-what-is-published) through `published`, `find_published` and the functions beside them, and show it
+however they like. Without a theme the package has screens in the admin and nothing else, and no page of the site's.
 
 Who may do what is [Spatie's](https://github.com/spatie/laravel-permission-rust) to say, as everywhere in the admin:
 each capability here is a Spatie permission, and every check asks the admin, which asks Spatie. Slugs are made by
@@ -48,7 +49,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves, content_settings and content_old_addresses, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves, content_settings, content_old_addresses, content_templates and content_changes, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -60,7 +61,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are seven migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are eight migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -139,6 +140,11 @@ a foreign key, so on the three servers it waits for a save that is on its way. O
 on. On MySQL and MariaDB whoever comes to the entries after it waits behind it, for as long as that save takes
 (`whoever_reads_and_saves_while_the_table_is_made_is_let_through`).
 
+The eighth is for [a theme](#a-theme-draws-the-site), and a site without one never asks what it makes. It adds eight columns to
+the one row of `content_settings`, and makes two tables: `content_templates`, for the template that was chosen for a page, and
+`content_changes`, of sixty-four rows, by which every copy of a site knows that something was changed. It stops in the way of the
+third where the database has a table by one of the two names, and waits for a save as the seventh does.
+
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
@@ -154,8 +160,10 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | `CONTENT_TIMEZONE` | the site's | The time zone a publish date is typed and shown in, such as `Europe/Rome`. Unset, it is the admin's, `ADMIN_TIMEZONE`. |
 | `CONTENT_LOCALE` | `en` | The language the names of categories and tags are stored under, such as `it` or `pt-BR`. |
 | `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
-| `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
-| `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`; or `/{path}`, with the pages above it: see "Pages under others". |
+| `CONTENT_POST_ADDRESS` | with a theme `/blog/{slug}` | Where the site shows a post: see "Where the site shows an entry, and previews". Without it, and without a theme, nothing links there. |
+| `CONTENT_PAGE_ADDRESS` | with a theme `/{path}` | The same for a page: `/{slug}`, or `/{path}` with the pages above it, see "Pages under others". |
+| `CONTENT_CATEGORY_ADDRESS` | with a theme `/category/{slug}` | Where a theme lists the posts of a category. A site without a theme has no use for it. |
+| `CONTENT_TAG_ADDRESS` | with a theme `/tag/{slug}` | The same for the posts with a tag. |
 
 A type that was added says in the code where the site shows it ("Content types").
 
@@ -277,8 +285,8 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.4
 
-- **Run `migrate` before the new program answers.** It makes one table, `content_old_addresses` ("Installing"). Until then an address
-  that leads nowhere is an error page in place of a `404`, and so is a save that ends the address of a published entry, which
+- **Run `migrate` before the new program answers.** It makes three tables and adds columns to `content_settings` ("Installing").
+  Until `content_old_addresses` is there an address that leads nowhere is an error page in place of a `404`, and so is a save that ends the address of a published entry, which
   changes nothing. Everything else answers (`before_the_migration_only_what_needs_the_table_fails`). The old program goes on
   working beside the table, as it does while a deployment replaces one copy after another; an address that a save of its ends isn't
   kept.
@@ -292,6 +300,10 @@ unfinished. Look at its end and leave it.
   arm for the others: `_ => …`. And a struct of yours that derives `Validate` with a field of the type `Kind` takes a `String`
   there and asks `Kind::named(&name)`, which is `None` for what no type is called.
 - **An application can hear of every change,** by one event ("Hearing of every change"). Nothing has to be set for it.
+- **A site can have a theme** ("A theme draws the site"). Until the application names one nothing is different: no address is
+  answered, no setting is there, and no page and no save runs a statement more. To go over to one, take out the routes that it is
+  to answer, and run `admin:install`.
+- **Code that builds a `ContentConfig` field by field** has two more to fill in, `category_address` and `tag_address`.
 - **The package is called Content** in its texts. The menus are still Posts and Pages, and no name in your code is another.
 
 ## Upgrading from 0.3
@@ -381,6 +393,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
 | `edit_docs`, `edit_others_docs`, `publish_docs`, `edit_published_docs`, `delete_docs`, `delete_others_docs`, `delete_published_docs` | the same seven things for a type that was added with the key `docs`, and so for each | yes | yes | | | |
 | `manage_reading_settings` | see Settings → Reading, and save it | yes | | | | |
+| `edit_theme_options` | see Appearance → Theme, and save it. It is there where the site has [a theme](#a-theme-draws-the-site) | yes | | | | |
 
 So, as in WordPress:
 
@@ -876,7 +889,7 @@ their pages share.
 | `.icon("book")`, `.order(26)` | Its icon, of the admin's set, and its place in the menu. Posts have 5 and pages 20. | The icon of posts, and 25. |
 | `.nested()` | Entries stand under each other: "[Entries under each other](#entries-under-each-other)". | Each stands alone. |
 | `.at("/docs/{path}")` | Where the site shows one, and so where the admin links to. `{slug}` in place of `{path}` where the type isn't nested. | It has no page on the site, and nothing links there. |
-| `.previews(page)` | The function that the site draws one with, for a [preview](#where-the-site-shows-an-entry-and-previews). | There is no preview. |
+| `.previews(page)` | The function that the site draws one with, for a [preview](#where-the-site-shows-an-entry-and-previews). [A theme](#a-theme-draws-the-site) draws both itself. | Without a theme there is no preview. |
 | `.checks(check)` | Says whether an entry may be saved: "[Checked before it is saved](#checked-before-it-is-saved)". | Nobody asks. |
 | `.read_only()` | A program writes the entries: "[Written by a program](#written-by-a-program)". | People write them. |
 
@@ -1310,10 +1323,228 @@ README, is how a command of your own does it.)
 
 `tests/texts.rs` holds it.
 
+## A theme draws the site
+
+Name a theme, and what is published is on the site. No route, no template and no query of the application's is needed for it:
+
+```rust
+providers.add(otwdesign_content::service_provider::<User>().theme(otwdesign_content::theme!("themes/aurora")));
+```
+
+```sh
+cargo run -- make:theme aurora    # writes a small theme that works, and says what the application still needs
+cargo run -- migrate
+cargo run -- admin:install        # gives the Administrator `edit_theme_options`
+cargo run -- theme:check          # draws every kind of page, and says what is wrong with its file and its line
+```
+
+A theme is a folder of HTML templates and styles with a `theme.json`. Whoever makes one needs HTML and CSS and no Rust. The folder
+is built into the program, so a server needs the program and nothing else. While `APP_DEBUG` is on its files are read from the
+folder, and a change shows at the next reload.
+
+A theme for others is a crate that hands it out, and its site says `.theme(aurora::theme())`:
+
+```rust
+pub fn theme() -> otwdesign_content::Theme {
+    otwdesign_content::theme!("theme")
+}
+```
+
+A site that names no theme has none of this: no address, no screen, no query, and not a byte of a page
+(`a_host_without_a_theme_has_no_page_of_ours`). It draws its pages itself, as the chapters behind this one say.
+
+### What is where
+
+| Address | What is there | To have it elsewhere |
+| --- | --- | --- |
+| `/` | The latest posts, or a page that was chosen for it | |
+| `/blog/hello` | A post | `CONTENT_POST_ADDRESS="/news/{slug}"` |
+| `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS` |
+| `/category/news`, `/tag/rust` | The posts of a category and of those below it; the posts with a tag | `CONTENT_CATEGORY_ADDRESS`, `CONTENT_TAG_ADDRESS` |
+| `/docs/install`, `/docs` | An entry of a [type that was added](#content-types), and the list of them | `.at("/docs/{path}")` |
+| `/feed` | The ten latest posts, as RSS | |
+| `/sitemap.xml`, `/robots.txt` | Every address that a search engine may find, ten thousand in a file | |
+| `/vendor/theme/…` | The files in the theme's folder `assets` | |
+
+- **The application comes first.** The theme answers where no route and no file in `public/` does, so a shop, a form or a page
+  that no theme knows is a route as ever (`what_the_host_and_its_files_answer_stays_theirs`). A new application has a route for
+  `/`, a `public/robots.txt`, and maybe a fallback: take out those that the theme is to answer. `make:theme` and `theme:check`
+  name them.
+- **Each page has one address.** `/Blog/Hello/` leads to `/blog/hello`, and a page that is asked for by its last name alone to its
+  whole path (`a_page_has_one_address_and_every_other_spelling_leads_there`). [An address that an entry had
+  before](#an-address-that-an-entry-had-before) leads to the one it has now.
+- **What isn't public is at no address,** in no list, in no feed and in no sitemap, and nobody is told that it is there
+  (`what_is_not_public_is_at_no_address`, `nobody_is_told_of_an_entry_that_is_not_on_the_site`).
+- **Types that share an address have one list there,** that of the type that was added first
+  (`types_at_one_address_are_one_part_of_the_site`).
+- **The admin leads to these pages and shows a draft in them:** View and Preview are there without another line. An entry that the
+  application draws itself has its preview handed over as [below](#where-the-site-shows-an-entry-and-previews), and that comes
+  before the theme's (`a_preview_is_drawn_by_what_draws_the_page`).
+- **On another host** (`CONTENT_POST_ADDRESS="https://www.example.com/blog/{slug}"`, and the same for pages) the site is an
+  application of its own beside this one, on the same database. This one shows nothing of it then. Both name the theme: here are
+  its settings, and here is where the other hears that something was changed
+  (`an_application_that_has_only_the_admin_shows_nothing_of_the_site`).
+
+### What is chosen in the admin
+
+| Where | What | Who |
+| --- | --- | --- |
+| Appearance → Theme | The site's title, tagline, logo and icon, and the settings that the theme has | `edit_theme_options` |
+| Settings → Reading | What the front page is, which page has the latest posts then, and how many posts a list has | `manage_reading_settings` |
+| The box "Template" on the form of a page | One of the templates that the theme offers for it, where it offers any | whoever may edit the page |
+
+A page that was chosen for the front and isn't public any more leaves the latest posts there, and the screen keeps the choice
+(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). What was chosen for a theme is kept by its name, also through
+an update and beside another theme (`what_was_chosen_outlives_a_change_of_the_theme`).
+
+### How a theme is made
+
+`make:theme` writes one to begin with. Its folder:
+
+```
+themes/aurora/
+  theme.json        its name, its menus, its settings, the templates to choose for a page
+  layout.html       the frame around every page
+  index.html        any page that has no template of its own
+  single.html       a post
+  page.html         a page
+  404.html          an address where nothing is
+  parts/            what several templates share
+  assets/           styles, scripts, fonts, pictures
+  lang/de.json      its words in another language
+```
+
+Nothing of it but `index.html` has to be there. For each page the site takes the first template that the theme has, in WordPress's
+order (`a_page_takes_the_first_template_that_is_there_as_wordpress_does`):
+
+| The page | Its templates |
+| --- | --- |
+| The front page | `front-page`, then `home`, `index`; where a page was chosen, `front-page`, then as for a page |
+| The latest posts, where the front page is another | `home`, `index` |
+| A post | `single-post-{slug}`, `single-post`, `single`, `singular`, `index` |
+| A page | the one that was chosen on its form, `page-{slug}`, `page`, `singular`, `index` |
+| An entry of the type `docs` | `single-docs-{slug}`, `single-docs`, `single`, `singular`, `index` |
+| The list of that type | `archive-docs`, `archive`, `index` |
+| A category, a tag | `category-{slug}`, `category`, `archive`, `index`; `tag-{slug}`, `tag`, and so on |
+| An address where nothing is | `404`, `index` |
+
+The templates are written as all templates of the framework are, and each of them is given:
+
+| Name | What it has |
+| --- | --- |
+| `site` | `title`, `tagline`, `logo`, `url`, `posts_url`, `feed_url`, `language`, `direction`, `year` |
+| `here` | `kind`, `title`, `url`, `classes`, `breadcrumbs`, `tree` |
+| `entry`, and each of `entries` | `title`, `url`, `body`, `excerpt`, `image`, `date`, `updated`, `author`, `categories`, `tags`, `previous`, `next`, `children`, `headings`, `edit_url` and a few more |
+| `pagination` | `current`, `last`, `total`, `previous`, `next`, `pages` |
+| `term` | `name`, `url`, `description`, `slug`, `kind`, `children` |
+| `menus`, `theme` | each menu by its place in `theme.json`, and each setting by its name |
+| the theme's functions | `head()`, `foot()`, `before_entry()`, `after_entry()`; `asset("theme.css")`, `image(entry.image)`, `latest(3)`, `categories()`, `tags(20)`, `absolute(entry.url)`; `__("Older posts")`, `trans_choice(..)` |
+
+- **A name that isn't there is an error that says what there is,** also where it stands in an `if`. While somebody works it is on
+  the page, and on a server it is in the log and the visitor sees the page for errors (`a_mistake_in_a_part_is_told_where_it_is`,
+  `a_visitor_is_told_nothing_of_it_and_the_log_everything`). One in `theme.json` stops the application as it starts, and says the
+  line and what to write.
+- **What a template doesn't ask for isn't read from the database.** A list that prints no author asks for none.
+- **The head is complete** with `head()`: title and description, the address that search engines keep, what a shared link shows,
+  the feed, the icon, and a CSS variable for each colour of `theme.json`
+  (`the_head_says_what_search_engines_and_shared_links_need`).
+- **`theme:check` draws every kind of page** with what a real site has sooner or later, such as a post without a title, a word as
+  long as a line, twenty-one entries in a list and a language from the right, and asks no database for it
+  (`a_site_checks_its_theme_and_asks_no_database`). It ends with 1 when something is wrong. A crate does the same in a test:
+  `theme().check().unwrap()`. Both commands are in debug builds alone: whoever makes a theme has the sources.
+
+**One template of somebody else's theme** is replaced by a file of the same name in `resources/views/vendor/theme`. The rest stays
+the theme's.
+
+### A page is drawn once
+
+What was drawn is kept in memory and sent again, to everybody, until something that a visitor sees is changed. Each visit asks the
+database one short question: how many changes there have been (`a_page_that_is_kept_is_one_small_question`). A change adds one to
+that number in its own transaction, so every copy of the site knows of it at the next visit, and a change that was made and not
+yet kept is missed by none (`what_one_copy_of_the_site_changes_the_other_shows_at_its_next_visit`,
+`a_change_that_is_kept_late_is_missed_by_no_page`).
+
+- **A browser keeps the page too, and asks each time** whether it is still the same. Where it is, the answer is a `304` without a
+  text. So does a proxy: the pages go out with `Cache-Control: public, no-cache` and an `ETag`. They are compressed once, with
+  Brotli or gzip, for whoever takes them so.
+- **Whatever is changed in the admin shows at once,** and what a program changes through the models too. An entry that is planned
+  is there at its minute (`a_planned_post_is_there_at_its_minute`). What nobody tells of, such as an author's new name or a row
+  that was changed by hand, shows after ten minutes at the most (`no_page_is_older_than_ten_minutes`).
+- **A program that writes past the models** calls `otwdesign_content::redraw_pages().await?` at the end of its transaction.
+- **The pages take 24 MB at the most** in each running copy, which is about a thousand of them. Those that nobody asked for in a
+  while make room for others. A page that many ask for at the same moment is drawn once for all of them
+  (`a_page_is_drawn_once_for_all_who_wait_for_it`).
+- **A visitor gets no cookie and has no session.** Who is looking is asked only where the browser has the session's cookie and the
+  page has an Edit link or a part for each visit, and that leaves the session as it was (`looking_at_a_page_signs_nobody_in`,
+  `a_visitor_with_a_session_costs_what_it_takes_to_know_them`).
+
+**Never kept:** a preview; the page of somebody who is given an Edit link, which is `private, no-store`; a page on which a package
+has a part for each visit; a page with the nonce of a Content Security Policy in it; and an address where nothing is, since there
+are as many of those as somebody can think of.
+
+**The Edit link** is `entry.edit_url`, and only whoever is signed in and may edit that entry is given one
+(`whoever_may_edit_what_they_look_at_is_given_its_link`, `whoever_loses_the_right_loses_the_link_at_the_next_visit`).
+
+### A page of your own in the theme's frame
+
+```rust
+use otwdesign_content::in_theme;
+
+/// `GET /contact`
+async fn contact(request: Request) -> laravel::Result<Response> {
+    in_theme(request, "Contact", view("contact", data! { topics => ["Orders", "Something else"] })).await
+}
+```
+
+The template is the application's, begins with `{% extends "theme::layout.html" %}`, and is given what the theme's own are. It is
+drawn for this request and kept for nobody, so a form can be in it (`a_form_in_it_belongs_to_whoever_asked`).
+
+### What other packages put on the pages
+
+Every theme prints four places: in the head, at the end of the page, before the text of an entry and behind it. A package puts
+something there, and knows nothing of the theme:
+
+```rust
+use otwdesign_content::{Place, RegistersContent, ShownPage};
+
+// A provider's `register`.
+app.content().place(Place::AfterEntry, share);
+
+async fn share(page: ShownPage) -> laravel::Result<Option<Html>> {
+    let Some(post) = page.entry().filter(|entry| entry.kind == Kind::Post) else {
+        return Ok(None);
+    };
+
+    Ok(Some(view("share::links", data! { title => post.title, url => page.url() }).render()?))
+}
+```
+
+- **It is drawn with the page and kept with it.** When what it shows is changed the package calls `redraw_pages()`, and where it
+  is right until a moment that is known beforehand, `Part::from(html).until(moment)` says so.
+- **`place_for_each_visit`** is for what each visitor sees otherwise. Its page is made ready at every visit and no proxy keeps it.
+  Where a script can fetch the same thing, the page stays as quick as any other.
+- **What fails, or takes more than three seconds, is left out** and told to the log. The page is there all the same, and is drawn
+  again a minute later (`a_page_without_a_part_that_failed_is_kept_for_a_minute`).
+
+`site/src/seo.rs` and `site/src/reader.rs` are two such packages, and `site/src/themed.rs` is a whole site with a theme, a form of
+its own and types of another package.
+
+### Scripts in a text
+
+Somebody with `unfiltered_html`, an Administrator or an Editor as installed, can write scripts and embed things from other sites
+in an entry, as in WordPress. On the pages of a theme they run. So whoever takes over an Editor's account can have a script run
+for every visitor. One line takes them out as a page is drawn, whoever wrote them: videos from other sites and forms go with them,
+and what is stored stays as it is (`the_scripts_of_a_text_run_unless_the_site_says_no`):
+
+```rust
+otwdesign_content::service_provider::<User>().theme(otwdesign_content::theme!("themes/aurora")).without_scripts()
+```
+
 ## Where the site shows an entry, and previews
 
-The site's pages are the application's own, so this package doesn't know where they are until it is told, once for
-posts and once for pages (a [type that was added](#content-types) says it with `.at(..)`, and its preview with `.previews(..)`):
+On a site with [a theme](#a-theme-draws-the-site) all of this is there. Where the site's pages are the application's own, this
+package doesn't know where they are until it is told, once for posts and once for pages (a [type that was added](#content-types)
+says it with `.at(..)`, and its preview with `.previews(..)`):
 
 ```sh
 CONTENT_POST_ADDRESS="/blog/{slug}"
@@ -1405,6 +1636,8 @@ framework's `web` group answers, in front of the group's other middleware.
   stricter of the two.
 - **The admin's own pages** don't have it. They are behind the sign-in, and the sign-in page says nothing to search
   engines, ticked or not.
+- **With [a theme](#a-theme-draws-the-site)** its pages have the header and the meta tag from the next visit on, in every copy of
+  the site, and there is no sitemap until the tick is off again.
 
 A site leaves out its sitemap or its feed, or writes the meta tag, by asking:
 
@@ -1854,7 +2087,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | A search in the Author box | as the form it is asked of, and two more | who holds the capability, and those of them who are found |
 | A post's edit screen | 7 | the entry, its author's name, its categories and tags, the categories to choose from; how many versions it has and the person's own autosave, in one |
 | A page's add screen | 3 | one page of parents to choose from |
-| A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history. Where the address has `{path}`, one more for a public page that stands under another |
+| A page's edit screen | 6 | the entry, its author's name, its parent and one page of parents to choose from, and the same one of its history. Where the address has `{path}`, one more for a public page that stands under another; and one more where [the theme](#a-theme-draws-the-site) has templates to choose for a page |
 | A preview of a post, of a page | 7, 5 | the entry as its edit screen reads it, and once more as the page is given it. With somebody's own unsaved words 8, 6, and one more once those have been replaced or saved. The page's own come on top |
 | The compare screen of a post, of a page | 9, 8 | what the edit screen reads, with three for the history in place of its one: at most a hundred versions without their words, the autosave, the names |
 | The words of a version there | 7 | what the edit screen reads, and the words in place of its one for the history. Those the entry has: 6 |
@@ -1864,7 +2097,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | The names the Tags box suggests | 3 | one statement, for twenty names, or for the forty-five most used |
 | The Dashboard | 2 | none |
 | Its two boxes, in one request behind it | 5; 3 for a reader | how much is published of each kind; the last five posts; for whoever writes, the next five. Whether search engines are discouraged is in memory |
-| Settings → Reading | 3 | the settings |
+| Settings → Reading | 3; 5 with a theme | the settings; and with a theme the pages to choose from, and one more where one of those stands under another |
+| Appearance → Theme | 3 | the settings. For a logo or an icon that was chosen the library is asked besides |
 
 | Change | Queries |
 | --- | --- |
@@ -1881,6 +2115,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
 | Changing the address of an entry that visitors can read: another slug, or a status that takes it off the site | one more, for the address it had |
+| Choosing another template for a page | two more: the one it has, and the new one. A new page takes one more, where the theme has any |
 | Moving a page under another | 12 with other words, 11 without: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
 | Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
 | Restoring pages, posts | 8, 9 |
@@ -2016,7 +2251,24 @@ Three costs do grow, each inside one query:
   come to have more than can be deleted in that time (some thousands of versions of the largest text); it is then told
   "This took too long", and `delete from content_revisions where entry_id = …`, once or in parts, makes way for it.
 
-Nothing is cached or kept between requests.
+Without a theme nothing is cached or kept between requests. With one, [what was drawn is](#a-page-is-drawn-once):
+
+| A page of a site with a theme | Queries | What they are |
+| --- | --- | --- |
+| Any page that is kept, and the `304` for a browser that has it | 1 | how many changes there have been |
+| The same, for somebody who is signed in, where the page has an Edit link | 2 to 5 | that one, their session where it is in the database, who they are and what they may do |
+| One that is drawn: the front page, a post, a page | 9, 8, 7 | what its template asks for, here that of the tests, which asks for everything there is. Four of them are of the whole site, and are asked once after each change, whatever page comes first |
+| A category, a tag | 10; 12 on SQLite | the same |
+| The feed, the sitemap, `robots.txt` | 6, 9, 3 | |
+| An address where nothing is | 3 to 5 | whether something is there, and whether something was there once |
+| A file of the theme | 0 | |
+
+None of these numbers grows with what there is (`the_first_visit_asks_as_many_questions_however_much_there_is`), and
+`tests/site_kept.rs` holds each to its number. A theme that prints less asks less.
+
+A change of something that visitors see runs one statement more on a site with a theme, and a change of a draft none
+(`a_save_runs_one_statement_more_for_the_site`). A bulk action runs one for all its entries
+(`many_entries_at_once_are_one_change`).
 
 With a `before` callback on Spatie's registrar, or wildcard permissions, the admin asks Spatie about each
 capability by itself (see "What a request costs" in its README), once in a request. A list and a form then ask
@@ -2050,6 +2302,11 @@ then is not made, and has changed nothing. (A second signal ends the process at 
 was still arriving at the signal is answered while its client is there. Should that client leave after all, a page's
 save that has to be run again, because somebody moved the page meanwhile, is dropped whole: the framework takes on no
 work of its own once it stops.
+
+On a site with a theme, what goes wrong while a page is drawn is an error in the log, with the reason and where it is: a mistake in
+a template, a part of another package's that failed or took too long (which place, and which function), a signed-in visitor of whom
+it can't be read what they may edit, and an answer that couldn't be compressed. The visitor of the first is shown the page for
+errors, and the others are sent their page without the part, without the Edit link, and as it is. A visit leaves no line.
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
 two leaves the change without its line: in a test the process was killed eight times under load, and 14 of 7,244
@@ -2102,6 +2359,9 @@ added under a parent holds nothing.
 - **An entry that is given to somebody holds their account first,** and then the entry, so that nobody is given anything while
   they are deleted. Where something else has the account the save lets go and begins again, for three seconds, and then says so
   (`an_account_that_stays_held_is_said`). A save that leaves the author alone holds no account.
+- **On a site with a theme a change of something public adds one to a number,** by which every copy of the site knows that its
+  pages are old. It takes one of sixty-four rows that nobody holds at that moment, so no change waits there for another
+  (`a_change_that_is_kept_late_is_missed_by_no_page`). Only the sixty-fifth at once does.
 - **Two changes that make the same tag** meet at the index on its slug: one makes it, and the other is run again and
   finds it (`one_new_tag_typed_on_many_posts_at_once`: twelve posts at once with the same three new tags).
 - **Nobody holds a row by ticking it.** A bulk action and a save first read with nothing held, by what the person
@@ -2284,7 +2544,9 @@ categories; choosing which category is the default; merging tags; names in more 
 entries at once; a version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in
 the browser for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
 package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; a
-preview of categories, tags or an image that aren't saved yet; sticky posts; page templates.
+preview of categories, tags or an image that aren't saved yet; sticky posts. Of a site with a theme: menus that somebody makes in
+the admin (until then the first menu of a theme has the pages that stand under no other), a search for visitors, comments, widgets,
+shortcodes, the bar at the top for whoever is signed in, and another theme by a click.
 
 ## Developing
 
@@ -2380,7 +2642,8 @@ Then open http://127.0.0.1:8771/admin and sign in as `admin@example.test`, `edit
 empties the database it runs on. So it runs on its own SQLite file, or, with `E2E_DATABASE` set to `postgres`,
 `mysql` or `mariadb`, on the database named `content_e2e` on that server of `tests/databases.yml`, and on nothing
 else: it takes no address and no port, and stops when `E2E_DATABASE_URL` is set. It starts the binary that cargo
-reports it built.
+reports it built. `./e2e/serve.sh themed` starts the same site with a theme in front, with posts, pages and a handbook to read, at
+http://127.0.0.1:8775 and on a database of its own, `themed_e2e`.
 
 The browser tests start the same site on SQLite, on the same port, and need Node 22 or later:
 

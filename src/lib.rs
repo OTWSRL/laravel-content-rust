@@ -10,8 +10,10 @@
 //! ```
 //!
 //! The admin then has a Posts screen and a Pages screen, and one for each [`ContentType`] that the application or a package adds
-//! through [`app.content()`](RegistersContent). This package registers no page of the site's own: the application reads what is
-//! published through [`published`], [`find_published`] and [`find_by_path`], and shows it however it likes.
+//! through [`app.content()`](RegistersContent). What is published gets to visitors in one of two ways. A
+//! [theme](ContentServiceProvider::theme) draws the site: its posts and pages, lists, a feed and a sitemap. Or the application
+//! reads what is published through [`published`], [`find_published`] and [`find_by_path`], and shows it however it likes. Without
+//! a theme this package registers no page of the site's own.
 
 mod actor;
 mod author;
