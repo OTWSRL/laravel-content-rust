@@ -2436,6 +2436,115 @@ def a_chapter_deleted_while_others_go_under_it(number):
     expect(scenario, "chapters added under nothing", sql(f"select count(*) from {TABLE} where title = '{title}'"), ["0"])
 
 
+# How many chapters stand under each of two that are deleted at once.
+HANDED_UP = 12
+
+
+def a_chapter_and_the_one_above_it_deleted_at_once(number):
+    """A chapter and the one that it stands under are deleted for good in the same moment, by two requests. What stood under either
+    goes up to the one above both, whichever is deleted first: nobody is left under a chapter that isn't there. The names under the two
+    are the same, and each has its own where they meet."""
+    scenario = "a chapter and the one above it deleted at once"
+    eves = login("editor@example.test")
+    before = deadlocks()
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} both {number} {take}"
+        top = chapter(eves, f"{name} top")
+        upper = chapter(eves, f"{name} upper", top)
+        lower = chapter(eves, f"{name} lower", upper)
+        children = []
+        for above in (upper, lower):
+            new = [entry for entry in planted(f"{name} child", HANDED_UP, PEOPLE["editor@example.test"], CHAPTERS)
+                   if entry not in children]
+            sql(f"update {TABLE} set status = 'publish', parent_id = {above}, public_slug = concat('{above}/', slug) "
+                f"where id in ({', '.join(map(str, new))})")
+            children += new
+        act = lambda action, *ids: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [*map(str, ids)]})
+        act("trash", upper, lower)
+        answers = at_once(2, lambda which: act("delete", (upper, lower)[which]))
+        expect(scenario, "the answers", [status for status, _ in answers], [302, 302])
+        expect(scenario, "the two that were deleted", [row(upper), row(lower)], [None, None])
+        book = handbook()
+        expect(scenario, "where those are that stood under them", {book[child][2] for child in children}, {top})
+        expect(scenario, "the names they have there", len({book[child][0] for child in children}), 2 * HANDED_UP)
+        expect_chapters_in_their_places(scenario, name)
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+
+
+def a_chapter_deleted_while_a_program_changes_what_is_above_it(number):
+    """A chapter is deleted for good while a program is at the one above it, or at the chapter itself. The deletion waits for the program
+    and goes by what it finds then: what stood under the chapter goes to the top where the one above is gone, and to where the chapter
+    was put in the meantime."""
+    eves = login("editor@example.test")
+    for moved in (False, True):
+        scenario = f"a chapter deleted while a program {'moves it' if moved else 'deletes the one above it'}"
+        name = f"{RUN} above {number} {moved}"
+        upper, aside = (chapter(eves, f"{name} {which}") for which in ("upper", "aside"))
+        doomed = chapter(eves, f"{name} doomed", upper)
+        child = chapter(eves, f"{name} child", doomed)
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(doomed)]})
+        act("trash")
+        (status, _), waited = answered_after(
+            Holder().take(doomed if moved else upper), lambda: act("delete"),
+            f"update {TABLE} set parent_id = {aside} where id = {doomed}" if moved else f"delete from {TABLE} where id = {upper}")
+        expect(scenario, "the deletion waited for the program", waited, True)
+        expect(scenario, "its answer", status, 302)
+        expect(scenario, "the chapter that was deleted", row(doomed), None)
+        expect(scenario, "where the one is that stood under it", handbook()[child][2], aside if moved else 0)
+        expect_chapters_in_their_places(scenario, name)
+
+
+def a_name_taken_as_it_is_handed_up(number):
+    """A chapter is deleted for good, so the one under it goes up, in the same moment in which one up there is given its name and another
+    is added with it. The deletion is made, each time. Whoever of the other two lost the name in that instant is told so, or has it with
+    a number.
+
+    And where a program takes the name while the deletion is on its way to it, the deletion waits for the program, begins again, and the
+    one that goes up has the next number."""
+    scenario = "a name taken as it is handed up"
+    eves = login("editor@example.test")
+    title = f"{RUN} heir {number} late"
+    top = chapter(eves, f"{title} top")
+    doomed = chapter(eves, f"{title} doomed", top)
+    child = chapter(eves, f"{title} same", doomed)
+    call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": "trash", "ids[]": [str(doomed)]})
+    holder, same = Holder(), slug_of(f"{title} same")
+    now = "now() at time zone 'utc'" if POSTGRES else "utc_timestamp(6)"
+    holder.run(f"insert into {TABLE} (type, title, slug, public_slug, parent_id, body, excerpt, status, author_id, menu_order, "
+               f"published_at, month, created_at, updated_at) values ('{CHAPTERS}', '{title} taker', '{same}', '{top}/{same}', {top}, "
+               f"'', '', 'publish', {PEOPLE['editor@example.test']}, 0, {now}, 202701, {now}, {now})")
+    assert not holder.failed, "the program's chapter was not written"
+    (status, _), waited = answered_after(
+        holder, lambda: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": "delete", "ids[]": [str(doomed)]}))
+    expect(scenario, "the deletion waited for who took the name", waited, True)
+    expect(scenario, "its answer", status, 302)
+    expect(scenario, "the chapter that was deleted", row(doomed), None)
+    expect(scenario, "what the one is called that stood under it", handbook()[child][:3], (f"{same}-2", f"{top}/{same}-2", top))
+    expect_chapters_in_their_places(scenario, title)
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} heir {number} {take}"
+        same = f"{name} same"
+        top = chapter(eves, f"{name} top")
+        doomed, sibling = (chapter(eves, f"{name} {which}", top) for which in ("doomed", "sibling"))
+        child = chapter(eves, same, doomed)
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(doomed)]})
+        act("trash")
+        answers = at_once(3, lambda which: (
+            lambda: act("delete"),
+            lambda: call(eves, "PUT", f"/admin/{CHAPTERS}/{sibling}/edit",
+                         fields(f"{name} sibling", "publish", parent=str(top), slug=slug_of(same))),
+            lambda: call(eves, "POST", f"/admin/{CHAPTERS}", fields(same, "publish", parent=str(top))),
+        )[which]())
+        expect(scenario, "the answers", [status for status, _ in answers], [302] * 3)
+        expect(scenario, "the chapter that was deleted", row(doomed), None)
+        book = handbook()
+        expect(scenario, "where the one is that stood under it", book[child][2], top)
+        names = [slug for slug, _, parent, _, _ in book.values() if parent == top]
+        expect(scenario, "the names up there", len(set(names)), len(names))
+        expect(scenario, "one of them has the name as it is", slug_of(same) in names, True)
+        expect_chapters_in_their_places(scenario, name)
+
+
 # Eight people who each add four chapters under one that somebody moves ten times meanwhile.
 WRITERS, WRITTEN_EACH, MOVED_ABOUT = 8, 4, 10
 
@@ -2601,6 +2710,9 @@ SCENARIOS = [
     people_at_every_level_of_one_branch,
     a_chapter_published_while_the_one_above_it_changes,
     a_chapter_deleted_while_others_go_under_it,
+    a_chapter_and_the_one_above_it_deleted_at_once,
+    a_chapter_deleted_while_a_program_changes_what_is_above_it,
+    a_name_taken_as_it_is_handed_up,
     chapters_added_under_one_that_moves,
     types_at_one_address_at_once,
     an_old_address_changes_hands,

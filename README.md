@@ -2079,8 +2079,11 @@ added under a parent holds nothing.
 
 - **In a nested type that was added, an entry that is added under another holds that one,** together with whoever else does the same,
   so that none is left under one that is deleted in that moment (`a_chapter_deleted_while_others_go_under_it`). It is judged with
-  nothing held first, as a move is. And a deletion holds, with the entries it deletes and in the same statement, those that stood
-  under them, since each gets a name that is free one level up. Two moves at once make no loop here either
+  nothing held first, as a move is. And a deletion holds, with the entries it deletes and in the same statement, the ones above them
+  that take what stood there (`a_chapter_and_the_one_above_it_deleted_at_once`). Where one of them stands somewhere else by then, it
+  looks again (`a_chapter_deleted_while_a_program_changes_what_is_above_it`). Then it holds those that go up, in the order of their
+  keys, since each gets a name that is free one level up. Where somebody else takes that name in the same moment, the deletion begins
+  again and finds the next one (`a_name_taken_as_it_is_handed_up`). Two moves at once make no loop here either
   (`chapters_moved_under_each_other`), and an entry that is published while the one above it moves is found where that one is then
   (`a_chapter_published_while_the_one_above_it_changes`). Left as with pages: one that is added in the very moment of a move higher
   up can stand eleven deep. It isn't on the site then, and its form says so.
@@ -2309,7 +2312,7 @@ stops and says how. The servers are containers from
 (MariaDB 10.6) and 33774 (MySQL 8.0.19) of this machine. The image of MySQL 8.0.19 is for `amd64` alone; on another
 processor Docker has to translate it. No variable names another project or port.
 
-Twenty of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Twenty-three of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
@@ -2319,8 +2322,9 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `moves_beside_an_editors_bulk_actions`, `pages_moved_under_each_other`,
 `saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`,
 `what_somebody_types_keeps_nobody_waiting`, `a_post_is_saved_while_a_category_is_deleted_slowly`,
-`a_chapter_deleted_while_others_go_under_it`, `a_chapter_published_while_the_one_above_it_changes`,
-`chapters_moved_under_each_other` and `types_at_one_address_at_once`.
+`a_chapter_deleted_while_others_go_under_it`, `a_chapter_and_the_one_above_it_deleted_at_once`,
+`a_chapter_deleted_while_a_program_changes_what_is_above_it`, `a_name_taken_as_it_is_handed_up`,
+`a_chapter_published_while_the_one_above_it_changes`, `chapters_moved_under_each_other` and `types_at_one_address_at_once`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. It leaves out one test, which waits for real minutes
