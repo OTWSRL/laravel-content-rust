@@ -1407,7 +1407,8 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | The box "Template" on the form of a page | One of the templates that the theme offers for it, where it offers any | whoever may edit the page |
 
 A page that was chosen for the front and isn't public any more leaves the latest posts there, and the screen keeps the choice
-(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). What was chosen for a theme is kept by its name, also through
+(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). A program that sets a site up chooses it with
+`choose_front_page(Some(home.id), Some(news.id))` (`a_program_chooses_the_front_page`). What was chosen for a theme is kept by its name, also through
 an update and beside another theme (`what_was_chosen_outlives_a_change_of_the_theme`).
 
 ### How a theme is made

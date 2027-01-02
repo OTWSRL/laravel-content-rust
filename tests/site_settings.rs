@@ -5,7 +5,7 @@ use laravel::db::{self, values};
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, Kind, Status};
+use otwdesign_content::{Entry, Kind, Status, choose_front_page};
 use serde_json::{Value, json};
 
 mod common;
@@ -189,6 +189,35 @@ async fn a_page_can_be_the_front_page_and_another_one_has_the_posts(app: Applica
         screen["values"]["front_page"], "",
         "which page it was is forgotten, as in WordPress"
     );
+
+    Ok(())
+}
+
+/// A program that sets a site up does the same, and what somebody has chosen beside it stays.
+#[laravel::test(app = create)]
+async fn a_program_chooses_the_front_page(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let welcome = plant(Kind::Page, &people.editor, "Welcome", Status::Publish, moment(THEN)).await?;
+    let news = plant(Kind::Page, &people.editor, "News", Status::Publish, moment(THEN)).await?;
+    let latest = ("front-page", "home | Latest posts | /");
+    assert_eq!(is(&html(&app, "/").await), latest, "a page that is kept");
+
+    choose_front_page(Some(welcome.id), Some(news.id)).await?;
+    assert_eq!(line(&html(&app, "/").await, "here"), "home | Welcome | /");
+    assert_eq!(line(&html(&app, "/news").await, "here"), "posts | News | /news");
+
+    let session = enter(&app, "Ada").await;
+    let three = [
+        ("front", "page"),
+        ("front_page", &*news.id.to_string()),
+        ("posts_page", ""),
+        ("posts_per_page", "3"),
+    ];
+    set(&app, &session, READING, &three).await.assert_redirect_to(READING);
+    choose_front_page(None, None).await?;
+    assert_eq!(is(&html(&app, "/").await), latest);
+    let screen = options(&app, &session, READING).await;
+    assert_eq!(screen["values"]["posts_per_page"], "3");
 
     Ok(())
 }

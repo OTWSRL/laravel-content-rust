@@ -52,6 +52,7 @@ pub use mark::redraw_pages;
 pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
+pub use stored::choose_front_page;
 pub use theme::Theme;
 
 /// What was said of the public side while the application starts.
