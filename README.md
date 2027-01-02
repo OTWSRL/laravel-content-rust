@@ -2147,7 +2147,7 @@ added under a parent holds nothing.
   keys. On MySQL and MariaDB the keys are read first, and given to it as one value that it looks each page up from
   (see above). What it can't do is hold the children before the page above them is held. So a deletion and another
   change over those children can each hold a row the other asks for next, and the database then ends one of the two,
-  which is run again (the next point). **This is the one place left where rows are held in two orders, and a deletion
+  which is run again (the next point). **This is the one place left where the rows of entries are held in two orders, and a deletion
   can lose by it.** Measured on a release build, 23 December 2026: a page in the Trash with two hundred child pages,
   whose keys are smaller than its own, deleted for good in the same moment as four people move 24 of those children
   (half under another child, whose line holds the page being deleted) and two save 12 more, ten times on each server.
@@ -2170,9 +2170,13 @@ added under a parent holds nothing.
 - **A change the database ends is run again**, up to five times, from the start, reading again everything that
   decides it, by the admin's `Access::tried_within`. All tries have the change's eight seconds together, so whoever saves waits
   for no longer than that. That is a second line: bulk actions and moves over the same entries, in the order of their keys,
-  never need it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes
-  publish under one slug in the same moment and one of them is taken back. The other is a deletion of pages
-  while their child pages are being changed, as said above.
+  never need it. Three things do. One is what a unique index does on MySQL and MariaDB when several changes
+  publish under one slug in the same moment and one of them is taken back. Another is a deletion of pages
+  while their child pages are being changed, as said above. The third is an address that an entry had before, on MySQL and
+  MariaDB again: that entry is deleted for good in the moment in which the one that has the address now gets another. The
+  deletion finds the old address by its entry and the save by its path, which are two indexes of one row there, and each can
+  hold what the other asks for next. Of 600 such moments the server ended one of the two 9 times on MySQL and 5 times on
+  MariaDB, and both changes were made each time (`an_old_address_changes_hands` of `tests/concurrency.py`).
   A change the database goes on ending has changed nothing, and is no error of the site's: the form comes back with
   what was typed, the list stays as it stands with what is ticked, and the person is told "Other changes to the same
   entries were in the way, and this one was not made. Nothing was changed: send it again." Until 0.1.1 that was an error
