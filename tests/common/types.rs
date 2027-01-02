@@ -1,5 +1,8 @@
 //! Types of content as an application or another package adds them.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use otwdesign_content::ContentType;
 
@@ -40,6 +43,17 @@ pub async fn under(kind: Kind, author: &Account, title: &str, parent: Option<i64
         month: 0,
     })
     .await
+}
+
+/// How many statements ran since the last asking.
+pub fn counted() -> impl Fn() -> usize {
+    let ran: Arc<AtomicUsize> = Arc::default();
+    let seen = Arc::clone(&ran);
+    laravel::db::listen(move |_| {
+        seen.fetch_add(1, Ordering::Relaxed);
+    });
+
+    move || ran.swap(0, Ordering::Relaxed)
 }
 
 /// Writes to the row `id` past the model, as something else may.

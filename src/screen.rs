@@ -14,6 +14,7 @@ use otwdesign_admin::{
 };
 
 use crate::actor::{self, Actor};
+use crate::check::Check;
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, driver, has_status, known, known_as, not_in_the_column, of_kind, shown_to,
     stands,
@@ -59,6 +60,7 @@ pub struct Entries<U> {
     /// The type whose entries these are.
     pub(crate) of: Type,
     pub(crate) site: Site,
+    check: Option<Check>,
     user: PhantomData<fn() -> U>,
 }
 
@@ -90,6 +92,7 @@ impl<U> Entries<U> {
                 page: None,
                 behind: None,
             },
+            check: None,
             user: PhantomData,
         }
     }
@@ -97,6 +100,11 @@ impl<U> Entries<U> {
     /// The same screen, for entries that are seen on the site as `site` says.
     pub(crate) fn seen(self, site: Site) -> Self {
         Self { site, ..self }
+    }
+
+    /// The same screen, where `check` says whether an entry may be saved.
+    pub(crate) fn checked_by(self, check: Option<Check>) -> Self {
+        Self { check, ..self }
     }
 }
 
@@ -620,6 +628,9 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// on entries that are in the Trash, whichever view they were ticked in. Moving there is
     /// offered for one entry too, as in WordPress: under its row and on its form.
     fn bulk_actions(&self) -> Vec<BulkAction> {
+        if self.of.read_only {
+            return Vec::new();
+        }
         let (_, plural) = self.noun();
 
         vec![
@@ -632,7 +643,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     fn creatable(&self) -> bool {
-        true
+        !self.of.read_only
     }
 
     fn editable(&self) -> bool {
@@ -739,7 +750,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
-        form::create::<U>(&self.of, request, values).await
+        form::create::<U>(&self.of, self.check.as_ref(), request, values).await
     }
 
     async fn update(
@@ -748,11 +759,12 @@ impl<U: AdminUser> Resource for Entries<U> {
         id: &str,
         values: &Values,
     ) -> laravel::Result<Option<Result<(), Invalid>>> {
-        form::update::<U>(&self.of, request, id, values).await
+        form::update::<U>(&self.of, self.check.as_ref(), request, id, values).await
     }
 
+    /// What a program writes has none: nobody types it here, and none of its words are put back.
     fn history(&self) -> Option<&dyn AnyHistory> {
-        Some(self)
+        (!self.of.read_only).then_some(self as &dyn AnyHistory)
     }
 
     fn on_site(&self) -> Option<&dyn AnyOnSite> {

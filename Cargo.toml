@@ -3,11 +3,11 @@ name = "otwdesign-laravel-content"
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Posts and Pages for OTW Admin, the WordPress-style admin panel for Laravel Rust"
+description = "Posts, pages and content types of your own for OTW Admin, the WordPress-style admin panel for Laravel Rust"
 readme = "README.md"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/OTWSRL/laravel-content-rust"
-keywords = ["laravel", "admin", "cms", "posts", "pages"]
+keywords = ["laravel", "admin", "cms", "content", "posts"]
 categories = ["web-programming"]
 include = ["/src/", "/database/migrations/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
 

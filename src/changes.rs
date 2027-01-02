@@ -91,8 +91,8 @@ pub enum About {
 pub enum Change {
     /// It is new.
     Added,
-    /// It was there and is something else now: its text, its address, its date, who wrote it, what it stands under. An entry
-    /// that is published, or taken back to a draft, is one of these.
+    /// It was there and is something else now: its text, its address, its date, who wrote it, what it stands under, what another
+    /// package keeps of it. An entry that is published, or taken back to a draft, is one of these.
     Saved,
     /// It went to the Trash.
     Trashed,

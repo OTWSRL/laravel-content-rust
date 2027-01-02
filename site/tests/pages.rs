@@ -1,6 +1,9 @@
 //! The example site's own pages: what they print of an entry that something else wrote.
 
+mod common;
+
 use app::models::Account;
+use common::create;
 use laravel::db::{self, values};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -9,28 +12,6 @@ use otwdesign_content::{Entry, Kind, Status, TABLE, published};
 use serde_json::json;
 use spatie_permission::HasRoles;
 use spatie_tags::{HasTags, Tags};
-
-/// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
-/// names, as the package's own tests take it.
-fn create() -> Application {
-    let (connection, url) = match std::env::var("CONTENT_TEST_DATABASE_URL") {
-        Ok(url) if !url.is_empty() => {
-            let connection = match url.split("://").next().unwrap_or_default() {
-                "postgresql" => "postgres",
-                scheme => scheme,
-            };
-            (connection.to_owned(), url)
-        }
-        _ => ("sqlite".to_owned(), "sqlite::memory:".to_owned()),
-    };
-
-    app::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("DB_CONNECTION", &connection)
-        .with_env("DATABASE_URL", &url)
-        .refresh_database()
-        .create()
-}
 
 async fn row(title: &str, slug: &str, body: &str) -> laravel::Result<()> {
     row_at(title, slug, slug, body).await
@@ -311,39 +292,38 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
         .post("/admin/login")
         .form([("email", "eve@example.test"), ("password", "only-for-this-test-1")])
         .await;
-    let add = async |screen: &str, id: i64, more: &[(&str, &str)]| {
-        let mut sent = vec![
-            ("values[title]", "Summer & sun"),
-            ("values[body]", "<p>At <em>noon</em>.</p>"),
-            ("values[excerpt]", "In short <b>"),
-            ("values[featured_media]", "2"),
-            ("values[status]", "draft"),
-        ];
-        sent.extend_from_slice(more);
+    let add = async |screen: &str, more: (&'static str, &'static str)| {
         app.post(format!("/admin/{screen}"))
-            .form(sent)
+            .form([
+                ("values[title]", "Summer & sun"),
+                ("values[body]", "<p>At <em>noon</em>.</p>"),
+                ("values[excerpt]", "In short <b>"),
+                ("values[featured_media]", "2"),
+                ("values[status]", "draft"),
+                more,
+            ])
             .with_cookies_from(&session)
             .await
-            .assert_redirect_to(format!("/admin/{screen}/{id}/edit"));
     };
-    add("posts", 1, &[("values[tags]", "Beach, R&B")]).await;
-    add("pages", 2, &[("values[menu_order]", "0")]).await;
 
-    for (kind, screen, address, filed) in [
+    for (kind, screen, address, filed, more) in [
         (
             Kind::Post,
             "posts",
             "/blog/summer-sun",
             "<p>In <a href=\"/category/uncategorized\">Uncategorized</a></p><p>Tagged <a href=\"/tag/beach\">Beach</a>, <a \
              href=\"/tag/rb\">R&amp;B</a></p>",
+            ("values[tags]", "Beach, R&B"),
         ),
-        (Kind::Page, "pages", "/summer-sun", ""),
+        (Kind::Page, "pages", "/summer-sun", "", ("values[menu_order]", "0")),
     ] {
+        let added = add(screen, more).await;
         let entry = Entry::query()
             .filter(Entry::kind.eq(kind))
             .first()
             .await?
             .expect("added");
+        added.assert_redirect_to(format!("/admin/{screen}/{}/edit", entry.id));
         let drawn = |title: &str, excerpt: &str, body: &str| {
             let head = if kind == Kind::Post {
                 format!("<title>{title}</title>")

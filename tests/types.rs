@@ -4,7 +4,8 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::types::{doc, docs, having};
+use common::server::{another, with_any_site};
+use common::types::{doc, docs, having, nested_docs, set, under};
 use common::*;
 use laravel::container::Registrar;
 use laravel::db::{self, col, values};
@@ -13,7 +14,8 @@ use laravel::prelude::Request;
 use laravel::testing::prelude::*;
 use otwdesign_admin::{Extension, Field, Invalid, Person, RegistersAdmin, Values};
 use otwdesign_content::{
-    Brief, ContentType, Entry, Kind, RegistersContent, Status, TABLE, find_published, published, service_provider,
+    Brief, ContentType, Entry, Kind, RegistersContent, Status, TABLE, find_by_path, find_published, links_to, path_of,
+    published, service_provider, tree_of,
 };
 use serde_json::{Value, json};
 
@@ -217,6 +219,128 @@ async fn a_row_of_a_type_that_nobody_knows_is_in_no_list(_app: Application) -> l
     assert_eq!(stands["kind"], "post");
 
     Ok(())
+}
+
+/// The statement that the README gives for a type that isn't nested any more.
+const FLAT_FROM_NOW_ON: &str = "update content_entries set parent_id = null, \
+     public_slug = case when public_slug is null then null else slug end where type = 'docs'";
+
+/// A type is what the application says of it today. While nobody says it, its entries wait in the table. Nested from then on, it
+/// has them as they are, and flat again it takes one statement.
+#[laravel::test]
+async fn a_type_that_is_said_again_has_its_entries_again() -> laravel::Result<()> {
+    let said = |app: &Application, content_type: ContentType| {
+        another(app, move |app| {
+            app.with_services(move |app| {
+                app.content().content_type(content_type.clone());
+            })
+        })
+    };
+    let at = async |path: &'static str| -> laravel::Result<Option<String>> {
+        let found = find_by_path(&[doc()], path).await?;
+
+        Ok(found.filter(|found| !found.moved).map(|found| found.entry.title))
+    };
+    with_any_site(
+        "content_said_again",
+        |app| app,
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let flat = said(app, docs());
+            let guides = flat
+                .scope(async || {
+                    flat.command("admin:install").await.assert_exit_code(0);
+
+                    under(doc(), &eve, "Guides", None).await
+                })
+                .await?;
+            // Nobody says it: its screen is one that isn't there, and a page that asks for its kind has its entries.
+            let eves = enter(app, "Eve").await;
+            let mut answers = Vec::new();
+            for path in ["docs", "nothing"] {
+                let answered = app.get(format!("/admin/{path}")).with_cookies_from(&eves).await;
+                answers.push((answered.status(), answered.text().replace(path, "")));
+            }
+            assert_eq!(answers[0], answers[1]);
+            assert!(!answers[0].1.contains("Guides"), "{}", answers[0].1);
+            assert_eq!(at("guides").await?.as_deref(), Some("Guides"));
+
+            let nested = said(app, nested_docs());
+            nested
+                .scope(async || {
+                    let eves = enter(&nested, "Eve").await;
+                    let parent = guides.id.to_string();
+                    let typed = [("title", "Install"), ("parent", &*parent), ("status", "publish")];
+                    add(&nested, &eves, "docs", &typed).await.assert_added("docs");
+                    let typed = [("title", "A draft"), ("parent", &*parent), ("status", "draft")];
+                    add(&nested, &eves, "docs", &typed).await.assert_added("docs");
+                    let list = page(&nested, &eves, "/admin/docs").await;
+                    assert_eq!((titles(&list)[0].as_str(), levels(&list)), ("Guides", vec![0, 1, 1]));
+                    assert_eq!(at("guides/install").await?.as_deref(), Some("Install"));
+
+                    Ok::<_, laravel::Error>(())
+                })
+                .await?;
+
+            flat.scope(async || {
+                assert_eq!(at("install").await?, None);
+                db::default_connection()?.query(FLAT_FROM_NOW_ON).update().await?;
+                for (title, slug) in [
+                    ("Guides", Some("guides")),
+                    ("Install", Some("install")),
+                    ("A draft", None),
+                ] {
+                    let entry = titled(title).await?;
+                    assert_eq!((entry.parent_id, entry.public_slug.as_deref()), (None, slug), "{title}");
+                }
+                assert_eq!(at("install").await?.as_deref(), Some("Install"));
+
+                Ok(())
+            })
+            .await
+        },
+    )
+    .await
+}
+
+/// MySQL and MariaDB find `Docs` and `docs ` for `docs`. A row that is written so is of no type: nobody is shown it, and nobody
+/// finds it.
+#[laravel::test(app = create_with_nested_docs)]
+async fn a_row_whose_type_is_spelled_otherwise_is_of_no_type(app: Application) -> laravel::Result<()> {
+    let eve = account_as("Eve", "editor").await?;
+    let eves = enter(&app, "Eve").await;
+    let guides = under(doc(), &eve, "Guides", None).await?;
+    let other = under(doc(), &eve, "Other", None).await?.id;
+    let below = under(doc(), &eve, "Below", Some(other)).await?;
+    for spelled in ["Docs", "DOCS", "docs ", "d\u{f6}cs"] {
+        set(other, values! { "type": spelled }).await?;
+        for path in ["other", "other/below"] {
+            assert!(find_by_path(&[doc()], path).await?.is_none(), "{spelled}: {path}");
+        }
+        assert_eq!(shown(doc()).await?, ["Guides"], "{spelled}");
+        let tree: Vec<i64> = tree_of(doc()).await?.iter().map(|one| one.id).collect();
+        assert_eq!(tree, [guides.id], "{spelled}");
+        let links: Vec<i64> = links_to(&[guides.id, other, below.id]).await?.into_keys().collect();
+        assert_eq!(links, [guides.id], "{spelled}");
+        assert_eq!(path_of(&below).await?, None, "{spelled}");
+        let list = page(&app, &eves, "/admin/docs").await;
+        assert_eq!(titles(&list), ["Below", "Guides"], "{spelled}");
+        app.get(format!("/admin/docs/{other}/edit"))
+            .with_cookies_from(&eves)
+            .await
+            .assert_not_found();
+        bulk(&app, &eves, "docs", "trash", &[other]).await.assert_redirect();
+        let stands: Option<String> = db::table(TABLE).filter(col("id").eq(other)).value("status").await?;
+        assert_eq!(stands.as_deref(), Some("publish"), "{spelled}");
+    }
+    set(other, values! { "type": "docs" }).await?;
+    assert_eq!(path_of(&below).await?.as_deref(), Some("other/below"));
+
+    Ok(())
+}
+
+fn create_with_nested_docs() -> Application {
+    having([nested_docs()]).create()
 }
 
 fn create_with_docs() -> Application {

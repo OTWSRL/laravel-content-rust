@@ -60,7 +60,7 @@ impl Actor {
         Self::with(access)
     }
 
-    /// The person `access` is of.
+    /// The person whose `access` it is.
     pub(crate) fn with(access: Access) -> laravel::Result<Self> {
         Ok(Self {
             id: id_of(&access)?,

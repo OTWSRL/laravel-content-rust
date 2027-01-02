@@ -526,7 +526,7 @@ pub async fn find_by_path(kinds: &[Kind], path: &str) -> laravel::Result<Option<
 /// The public entry at `parts`, of the first of `kinds` that has one there.
 async fn one_at(kinds: &[Kind], parts: &[Cow<'_, str>]) -> laravel::Result<Option<Found>> {
     let now = laravel::now().timestamp();
-    let Some(slug) = parts.last().filter(|slug| is_a_part(slug)) else {
+    let Some(slug) = parts.last() else {
         return Ok(None);
     };
     let mut asked = Vec::new();
@@ -552,7 +552,11 @@ async fn one_at(kinds: &[Kind], parts: &[Cow<'_, str>]) -> laravel::Result<Optio
             // The database compared it its own way: see `find_published`.
             its.into_iter()
                 .find(|entry| its_own_part(*kind, entry.public_slug.as_deref().unwrap_or_default()) == slug)
-                .map(|entry| Found::of(entry, parts.join("/"), parts))
+                .map(|entry| Found {
+                    entry,
+                    path: parts.join("/"),
+                    moved: false,
+                })
         };
         match found {
             Some(found) if found.moved => moved = moved.or(Some(found)),
@@ -584,6 +588,11 @@ fn those_at(kind: Kind, parts: &[Cow<'_, str>], now: Timestamp) -> laravel::Resu
     let Some((slug, above)) = parts.split_last() else {
         return Ok(None);
     };
+    // A post stands alone, and an import may have given it a slug with a `/` in it, which its address has as `%2F`. In a slug of
+    // the others that would be a place.
+    if !is_a_part(slug) && (kind != Kind::Post || slug.is_empty()) {
+        return Ok(None);
+    }
     let is_it = match (kind, above) {
         (_, []) => Entry::public_slug.eq(&**slug),
         (Kind::Page, _) => return with_those_above(slug, now).map(Some),

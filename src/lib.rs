@@ -1,4 +1,4 @@
-//! Posts and Pages for the WordPress-style admin panel for Laravel Rust.
+//! The content of a site, for the WordPress-style admin panel for Laravel Rust: posts, pages, and types of one's own.
 //!
 //! Add the provider beside the admin's own in `src/app.rs`, naming the application's user type:
 //!
@@ -9,9 +9,9 @@
 //! })
 //! ```
 //!
-//! The admin then has a Posts screen and a Pages screen. This package registers no page of the
-//! site's own: the application reads what is published through [`published`] and
-//! [`find_published`], and shows it however it likes.
+//! The admin then has a Posts screen and a Pages screen, and one for each [`ContentType`] that the application or a package adds
+//! through [`app.content()`](RegistersContent). This package registers no page of the site's own: the application reads what is
+//! published through [`published`], [`find_published`] and [`find_by_path`], and shows it however it likes.
 
 mod actor;
 mod author;
@@ -20,9 +20,11 @@ mod brief;
 mod bulk;
 pub mod capability;
 mod changes;
+mod check;
 mod config;
 mod cut;
 mod dashboard;
+mod edit_link;
 mod entry;
 mod few;
 mod filing;
@@ -62,15 +64,18 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::{Providers, ServiceProvider};
 use laravel::http::{IntoMiddleware, MiddlewareGroup};
 use laravel::prelude::IntoResponse;
-use otwdesign_admin::{Admin, AdminUser, RegistersAdmin, SiteAddress, begin_again};
+use otwdesign_admin::{Admin, AdminUser, Invalid, RegistersAdmin, SiteAddress, begin_again};
 
+use check::Check;
 use on_site::{Page, Site};
 use registry::{Registry, Type};
 use site::{CheckTheme, MakeTheme, Public, Site as PublicSide};
 
 pub use brief::Brief;
 pub use changes::{About, Change, ContentChanged};
+pub use check::Unsaved;
 pub use config::ContentConfig;
+pub use edit_link::edit_link;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
 pub use kind::OwnKind;
@@ -96,6 +101,7 @@ pub struct ContentServiceProvider<U> {
     public: Option<Arc<dyn Public>>,
     /// Whether the scripts of a text run on the pages of the theme.
     scripts: bool,
+    checks: BTreeMap<Kind, Check>,
     user: PhantomData<fn() -> U>,
 }
 
@@ -115,6 +121,7 @@ pub const fn service_provider<U: AdminUser>() -> ContentServiceProvider<U> {
         behind: None,
         public: None,
         scripts: true,
+        checks: BTreeMap::new(),
         user: PhantomData,
     }
 }
@@ -209,6 +216,24 @@ impl<U: AdminUser> ContentServiceProvider<U> {
         self
     }
 
+    /// Hands over the function that says whether an entry of `kind` may be saved, for posts and for pages:
+    ///
+    /// ```ignore
+    /// providers.add(otwdesign_content::service_provider::<User>().checks(Kind::Post, links::lead_somewhere));
+    /// ```
+    ///
+    /// [`ContentType::checks`] says all there is to know of it. For a type that was added it comes before what was handed over there,
+    /// so an application has the last word on a type of another package's.
+    #[must_use]
+    pub fn checks<F, Answer>(mut self, kind: Kind, check: F) -> Self
+    where
+        F: Fn(Unsaved) -> Answer + Send + Sync + 'static,
+        Answer: Future<Output = laravel::Result<Result<(), Invalid>>> + Send + 'static,
+    {
+        self.checks.insert(kind, Check::of(check));
+        self
+    }
+
     /// What the site says of its entries of `kind`. An address that is none is refused by [`boot`](Self::boot).
     fn site(&self, kind: Kind, settings: &ContentConfig) -> Site {
         let (usual, page) = self.public.as_ref().map(|public| public.of(kind)).unzip();
@@ -224,6 +249,7 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     /// Has a type that was added get its capabilities, its screen and its place in the menu, whenever it is added.
     fn give_screens(&self, app: &mut Registrar) {
         let (pages, behind, public) = (self.pages.clone(), self.behind.clone(), self.public.clone());
+        let checks = self.checks.clone();
 
         app.content().give_screens(Arc::new(move |app, added: &Type| {
             let site = Site {
@@ -242,10 +268,14 @@ impl<U: AdminUser> ContentServiceProvider<U> {
             app.content().registry().is_seen_at(added.kind, site.address.clone());
             let admin = app.admin();
             capability::register_those_of(added, admin);
+            let check = checks.get(&added.kind).or(added.check.as_ref()).cloned();
             admin
-                .resource(Entries::<U>::of(added.clone()).seen(site))
+                .resource(Entries::<U>::of(added.clone()).seen(site).checked_by(check))
                 .icon(&*added.icon)
                 .order(added.order);
+            if added.read_only {
+                return;
+            }
             // As under Posts. The admin puts "All Docs" above it by itself.
             let list = added.kind.screen();
             admin
@@ -302,7 +332,9 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         let activity = dashboard::Activity {
             seen_at: posts.address.clone(),
         };
-        let (posts, pages) = (Entries::<U>::posts().seen(posts), Entries::<U>::pages().seen(pages));
+        let [check_posts, check_pages] = [Kind::Post, Kind::Page].map(|kind| self.checks.get(&kind).cloned());
+        let posts = Entries::<U>::posts().seen(posts).checked_by(check_posts);
+        let pages = Entries::<U>::pages().seen(pages).checked_by(check_pages);
         let admin = app.admin();
         capability::register(admin);
         admin.resource(posts).icon("post").order(5);
@@ -380,8 +412,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         let revisions = &app.config().section::<ContentConfig>().revisions;
         if prune::Limit::named(revisions).is_none() {
             return Err(laravel::Error::msg(format!(
-                "CONTENT_REVISIONS is `{revisions}`, which doesn't say how many earlier versions of a post or a page \
-                 are kept. Write a number such as `10`, `none` or `all`, or leave it unset for 25."
+                "CONTENT_REVISIONS is `{revisions}`, which doesn't say how many earlier versions of an entry are \
+                 kept. Write a number such as `10`, `none` or `all`, or leave it unset for 25."
             )));
         }
 
@@ -407,11 +439,20 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         if let Some(problem) = in_the_way(&registry, &*app.resolve::<Admin>().await?) {
             return Err(laravel::Error::msg(problem));
         }
-        for kind in self.pages.keys().filter(|kind| registry.of(**kind).is_none()) {
-            tracing::warn!(
-                "Content: a page of the site was handed over for previews of `{}`, and no type of content has that key",
-                kind.name(),
-            );
+        let handed_over = [
+            (
+                "a page of the site was handed over for previews",
+                self.pages.keys().collect::<Vec<_>>(),
+            ),
+            ("a check before a save was handed over", self.checks.keys().collect()),
+        ];
+        for (what, kinds) in handed_over {
+            for kind in kinds.into_iter().filter(|kind| registry.of(**kind).is_none()) {
+                tracing::warn!(
+                    "Content: {what} of `{}`, and no type of content has that key",
+                    kind.name()
+                );
+            }
         }
         if let Some(public) = &self.public {
             public.boot(app).await?;

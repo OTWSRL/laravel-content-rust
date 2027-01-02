@@ -756,20 +756,28 @@ def two_windows_and_a_save_at_once(number):
     expect(scenario, "the transactions the server ended", deadlocks() - ended, 0)
 
 
+# For each group of requests that was sent at once: whether all of them were on their way before the first was answered.
+TOGETHER = []
+
+
 def at_once(count, send):
     """Sends `send(number)` `count` times at the same moment, and returns the answers."""
-    answers = []
+    answers, sent, answered = [], [], []
     gate = threading.Barrier(count)
 
     def one_of_them(number):
         gate.wait()
-        answers.append(send(number))
+        sent.append(time.monotonic())
+        answer = send(number)
+        answered.append(time.monotonic())
+        answers.append(answer)
 
     threads = [threading.Thread(target=one_of_them, args=(number,)) for number in range(count)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    TOGETHER.append(bool(answered) and max(sent) < min(answered))
     return answers
 
 
@@ -812,7 +820,7 @@ def above(page):
 MOVES_AT_ONCE = 6
 
 
-def pages_moved_under_each_other(number):
+def pages_moved_under_each_other(number, screen="pages"):
     """Pages moved under each other at the same moment: two that each ask to go under the other, three
     in a ring, and a line that two moves at once would make deeper than ten levels.
 
@@ -824,17 +832,17 @@ def pages_moved_under_each_other(number):
     count of them is what it was. With nothing held, 13 to 20 of 20
     such tries end in a loop: here each shape is sent several times a round, and a single
     loop is a round that ended wrong. Returns how many of the moves were made."""
-    scenario = "pages moved under each other at the same moment"
+    scenario = f"{screen} moved under each other at the same moment"
     eves = login("editor@example.test")
     made = 0
     before = deadlocks()
     for take in range(MOVES_AT_ONCE):
         for size in (2, 3):
             titles = [f"{RUN} ring {number} {take} {size} {place}" for place in range(size)]
-            pages = [add(eves, title, "publish", "pages") for title in titles]
+            pages = [add(eves, title, "publish", screen) for title in titles]
             # Each asks to go under the next, and the last under the first.
             answers = at_once(size, lambda which: call(
-                eves, "PUT", f"/admin/pages/{pages[which]}/edit",
+                eves, "PUT", f"/admin/{screen}/{pages[which]}/edit",
                 fields(titles[which], "publish", parent=str(pages[(which + 1) % size]))))
             expect(scenario, f"the answers to {size} moves", sorted(status for status, _ in answers), [302] * size)
             lines = [above(page) for page in pages]
@@ -844,7 +852,7 @@ def pages_moved_under_each_other(number):
                    any(page in line for page, line in zip(pages, lines)), False)
             # All but one of a ring can be made; at least one is.
             expect(scenario, f"how many of the {size} moves were made ({moved})", 1 <= moved < size, True)
-            for path in ("/admin/pages", "/admin/pages/new", f"/admin/pages/{pages[0]}/edit"):
+            for path in (f"/admin/{screen}", f"/admin/{screen}/new", f"/admin/{screen}/{pages[0]}/edit"):
                 expect(scenario, f"{path} after the moves", opens(eves, path), 200)
     # Two lines of five levels each: the top of each is moved under the bottom of the other. One move
     # alone makes a line of ten, which is the most there may be; both would make a loop.
@@ -854,10 +862,10 @@ def pages_moved_under_each_other(number):
             line = []
             for level in range(5):
                 parent = str(line[-1]) if line else ""
-                line.append(add(eves, f"{RUN} deep {number} {take} {which} {level}", "draft", "pages", parent=parent))
+                line.append(add(eves, f"{RUN} deep {number} {take} {which} {level}", "draft", screen, parent=parent))
             lines.append(line)
         answers = at_once(2, lambda which: call(
-            eves, "PUT", f"/admin/pages/{lines[which][0]}/edit",
+            eves, "PUT", f"/admin/{screen}/{lines[which][0]}/edit",
             fields(f"{RUN} deep {number} {take} {which} 0", "draft", parent=str(lines[1 - which][4]))))
         expect(scenario, "the answers to the two deep moves", sorted(status for status, _ in answers), [302, 302])
         for line in lines:
@@ -2225,6 +2233,431 @@ def a_client_that_hangs_up_inside_the_commit(number):
     return made
 
 
+# The types of content that the example site's own package adds, all three at /docs: chapters, which stand under each other,
+# questions, which stand alone, and functions, of which a program writes.
+CHAPTERS, QUESTIONS, FUNCTIONS = "docs", "faqs", "functions"
+
+
+def slug_of(title):
+    return title.lower().replace(" ", "-")
+
+
+def chapter(eves, title, parent=None, status="publish", **more):
+    return add(eves, title, status, CHAPTERS, parent=str(parent or ""), **more)
+
+
+def handbook():
+    """This run's chapters as the table has them now, by their keys: the slug, what the public finds one by, what it stands under,
+    its status and its title."""
+    lines = sql(f"select concat(id, '|', slug, '|', coalesce(public_slug, ''), '|', coalesce(parent_id, 0), '|', status, '|', title) "
+                f"from {TABLE} where type = '{CHAPTERS}' and title like '{RUN} %'")
+    read = (line.split("|", 5) for line in lines)
+    return {int(entry): (slug, public, int(parent), status, title) for entry, slug, public, parent, status, title in read}
+
+
+def path_of(entry, book=None):
+    """The chapter's path, from the top down. What is above it has to be there."""
+    book = book or handbook()
+    parts = []
+    while entry and len(parts) < 20:
+        slug, _, entry, _, _ = book[entry]
+        parts.insert(0, slug)
+    return "/".join(parts)
+
+
+def seen(path):
+    """What a visitor is answered at `path` of the documentation, and where they are sent."""
+    return call(client(), "GET", f"/docs/{path}")
+
+
+def followed(path):
+    """The answer at the end of the way, and the path that it is at."""
+    at = f"/docs/{path}"
+    for _ in range(4):
+        status, location = call(client(), "GET", at)
+        if status != 302:
+            return status, at.removeprefix("/docs/")
+        at = location.removeprefix(BASE)
+    return "sent round and round", at
+
+
+def expect_chapters_in_their_places(scenario, name):
+    """Whatever happened: a chapter stands under one that is there, what the public finds it by says under which, and a visitor reads
+    it at its path."""
+    book = handbook()
+    for entry, (slug, public, parent, status, title) in book.items():
+        if not title.startswith(name):
+            continue
+        expect(scenario, f"{title} stands under one that is there", parent == 0 or parent in book, True)
+        if status != "publish" or not (parent == 0 or parent in book):
+            continue
+        expect(scenario, f"what the public finds {title} by", public, f"{parent}/{slug}" if parent else slug)
+        expect(scenario, f"a visitor at the path of {title}", seen(path_of(entry, book))[0], 200)
+
+
+def chapters_of_one_name_at_once(number):
+    """Six chapters of one title published under each of two others, all twelve at the same moment. Under each of the two
+    the names are held apart, and nowhere else: every one that is added has its own there. One that lost its name in the same
+    instant is told so and adds nothing; none fails."""
+    scenario = "chapters of one title at once"
+    eves = login("editor@example.test")
+    parents = [chapter(eves, f"{RUN} shelf {number} {which}") for which in range(2)]
+    title = f"{RUN} twin {number}"
+    answers = at_once(12, lambda which: call(eves, "POST", f"/admin/{CHAPTERS}",
+                                             fields(title, "publish", parent=str(parents[which % 2]))))
+    added = sum(1 for status, location in answers if is_added(status, location, CHAPTERS))
+    told = sum(1 for status, location in answers if status == 302 and location.endswith(f"/admin/{CHAPTERS}/new"))
+    expect(scenario, "every answer is an add or a message", added + told, 12)
+    twins = [(slug, parent) for slug, _, parent, _, its in handbook().values() if its == title]
+    expect(scenario, "the rows are the adds that were answered", len(twins), added)
+    expect(scenario, "each has a name of its own under its parent", len(set(twins)), len(twins))
+    for parent in parents:
+        expect(scenario, "one under each has the name as it is", (slug_of(title), parent) in twins, True)
+    expect_chapters_in_their_places(scenario, title)
+
+
+def chapters_moved_under_each_other(number):
+    """What holds for pages that are moved under each other at the same moment holds for chapters, whose names are bound to where
+    they stand."""
+    made = pages_moved_under_each_other(number, CHAPTERS)
+    expect_chapters_in_their_places("chapters moved under each other at the same moment", f"{RUN} ring {number}")
+    return made
+
+
+def a_chapter_moved_to_where_its_name_is_taken(number):
+    """Two chapters of one name, each under another one, move under a third in the same moment in which one of that name is added
+    there. Each that is there afterwards has a name of its own."""
+    scenario = "a chapter moved to where its name is being taken"
+    eves = login("editor@example.test")
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} move {number} {take}"
+        same = f"{name} same"
+        here, there, aside = (chapter(eves, f"{name} {which}") for which in ("here", "there", "aside"))
+        moved = [chapter(eves, f"{same} {which}", shelf, slug=slug_of(same)) for which, shelf in enumerate((here, aside))]
+        answers = at_once(3, lambda which: (
+            call(eves, "POST", f"/admin/{CHAPTERS}", fields(same, "publish", parent=str(there))) if which == 2 else
+            call(eves, "PUT", f"/admin/{CHAPTERS}/{moved[which]}/edit",
+                 fields(f"{same} {which}", "publish", parent=str(there), slug=slug_of(same)))))
+        expect(scenario, "the answers", [status for status, _ in answers], [302] * 3)
+        names = [slug for slug, _, parent, _, title in handbook().values() if parent == there]
+        expect(scenario, "the names that are there", len(set(names)), len(names))
+        expect(scenario, "one of them has the name as it is", slug_of(same) in names, True)
+        expect_chapters_in_their_places(scenario, name)
+
+
+def people_at_every_level_of_one_branch(number):
+    """Three people in the same moment: one renames the chapter at the top, one moves the one in the middle under another, and one
+    renames the one at the bottom. Nobody undoes what somebody else did, the server ends no transaction, and the address that the
+    bottom one had leads to where it is now, with another name at each of its parts."""
+    scenario = "people at every level of one branch"
+    eves = login("editor@example.test")
+    before = deadlocks()
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} branch {number} {take}"
+        top = chapter(eves, f"{name} top")
+        middle = chapter(eves, f"{name} middle", top)
+        bottom = chapter(eves, f"{name} bottom", middle)
+        other = chapter(eves, f"{name} other")
+        was, slug = path_of(bottom), slug_of(name)
+        expect(scenario, "a visitor before", seen(was)[0], 200)
+        answers = at_once(3, lambda which: call(eves, "PUT", f"/admin/{CHAPTERS}/{(top, middle, bottom)[which]}/edit", (
+            fields(f"{name} top", "publish", slug=f"{slug}-new-top", parent=""),
+            fields(f"{name} middle", "publish", slug=f"{slug}-middle", parent=str(other)),
+            fields(f"{name} bottom", "publish", slug=f"{slug}-new-bottom", parent=str(middle)),
+        )[which]))
+        expect(scenario, "the answers", [status for status, _ in answers], [302] * 3)
+        is_at = f"{slug}-other/{slug}-middle/{slug}-new-bottom"
+        expect(scenario, "where the bottom one is", path_of(bottom), is_at)
+        expect(scenario, "a visitor at the address it had", followed(was), (200, is_at))
+        expect(scenario, "a visitor at the address the top one had", followed(f"{slug}-top"), (200, f"{slug}-new-top"))
+        expect_chapters_in_their_places(scenario, name)
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+
+
+def a_chapter_published_while_the_one_above_it_changes(number):
+    """A chapter's publishing waits while the one above it is taken back to a draft, goes to the Trash, or is planned for later. The
+    chapter is published, and no visitor finds it: nothing says that there is one. Its form names the one above and says what is the
+    matter. Once that one is public again the chapter is read at its path, and nobody had to save it again."""
+    scenario = "a chapter published while the one above it changes"
+    eves = login("editor@example.test")
+    later = "now() at time zone 'utc' + interval '9 days'" if POSTGRES else "utc_timestamp(6) + interval 9 day"
+    for what, change in (("is a draft", "status = 'draft', public_slug = null"),
+                         ("is in the Trash", "status = 'trash', trashed_status = 'publish', public_slug = null"),
+                         ("is scheduled for later", f"published_at = {later}")):
+        name = f"{RUN} above {number} {what[3:]}"
+        title = f"{name} child"
+        top = chapter(eves, name)
+        child = chapter(eves, title, top, "draft")
+        publish = lambda: call(eves, "PUT", f"/admin/{CHAPTERS}/{child}/edit", fields(title, "publish", parent=str(top)))
+        answer, waited = answered_after(Holder().take(child), publish, f"update {TABLE} set {change} where id = {top}")
+        expect(scenario, "the publishing waited", waited, True)
+        expect(scenario, "its answer, and the chapter", (answer[0], row(child)), (302, (title, "publish", top)))
+        path = f"{slug_of(name)}/{slug_of(title)}"
+        expect(scenario, f"a visitor while the one above {what}", seen(path), (404, ""))
+        form = json.dumps(inertia(eves, f"/admin/{CHAPTERS}/{child}/edit")["fields"], ensure_ascii=False)
+        expect(scenario, f"whether its form says that the one above {what}", f"“{name}” {what}" in form, True)
+        sql(f"update {TABLE} set status = 'publish', trashed_status = null, public_slug = slug, published_at = created_at "
+            f"where id = {top}")
+        expect(scenario, "a visitor once it is public again", seen(path)[0], 200)
+
+
+def a_chapter_deleted_while_others_go_under_it(number):
+    """A chapter is deleted for good in the same moment in which one is added under it, one moves there, and one that stands there is
+    published. Whoever comes second is told that it is gone, or is handed up with the others: nobody is left under a chapter that
+    isn't there.
+
+    One that a program deletes past the admin, while an add waits for it, has none added under it either."""
+    scenario = "a chapter deleted while others go under it"
+    eves = login("editor@example.test")
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} doomed {number} {take}"
+        top = chapter(eves, f"{name} top")
+        doomed = chapter(eves, f"{name} itself", top)
+        child, mover = chapter(eves, f"{name} child", doomed, "draft"), chapter(eves, f"{name} mover", top)
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(doomed)]})
+        save = lambda entry, title: call(eves, "PUT", f"/admin/{CHAPTERS}/{entry}/edit",
+                                         fields(f"{name} {title}", "publish", parent=str(doomed)))
+        answers = at_once(4, lambda which: (
+            lambda: [act("trash"), act("delete")][-1],
+            lambda: call(eves, "POST", f"/admin/{CHAPTERS}", fields(f"{name} new", "publish", parent=str(doomed))),
+            lambda: save(mover, "mover"),
+            lambda: save(child, "child"),
+        )[which]())
+        expect(scenario, "the answers", [status for status, _ in answers], [302] * 4)
+        expect(scenario, "the chapter that was deleted", row(doomed), None)
+        expect_chapters_in_their_places(scenario, name)
+    title = f"{RUN} doomed {number} late"
+    gone = chapter(eves, f"{title} parent")
+    answer, waited = answered_after(
+        Holder().take(gone), lambda: call(eves, "POST", f"/admin/{CHAPTERS}", fields(title, "publish", parent=str(gone))),
+        f"delete from {TABLE} where id = {gone}")
+    expect(scenario, "the add waited for its parent", waited, True)
+    expect(scenario, "where it was sent", (answer[0], answer[1].rsplit("/admin/", 1)[-1]), (302, f"{CHAPTERS}/new"))
+    expect(scenario, "chapters added under nothing", sql(f"select count(*) from {TABLE} where title = '{title}'"), ["0"])
+
+
+# How many chapters stand under each of two that are deleted at once.
+HANDED_UP = 12
+
+
+def a_chapter_and_the_one_above_it_deleted_at_once(number):
+    """A chapter and the one that it stands under are deleted for good in the same moment, by two requests. What stood under either
+    goes up to the one above both, whichever is deleted first: nobody is left under a chapter that isn't there. The names under the two
+    are the same, and each has its own where they meet."""
+    scenario = "a chapter and the one above it deleted at once"
+    eves = login("editor@example.test")
+    before = deadlocks()
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} both {number} {take}"
+        top = chapter(eves, f"{name} top")
+        upper = chapter(eves, f"{name} upper", top)
+        lower = chapter(eves, f"{name} lower", upper)
+        children = []
+        for above in (upper, lower):
+            new = [entry for entry in planted(f"{name} child", HANDED_UP, PEOPLE["editor@example.test"], CHAPTERS)
+                   if entry not in children]
+            sql(f"update {TABLE} set status = 'publish', parent_id = {above}, public_slug = concat('{above}/', slug) "
+                f"where id in ({', '.join(map(str, new))})")
+            children += new
+        act = lambda action, *ids: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [*map(str, ids)]})
+        act("trash", upper, lower)
+        answers = at_once(2, lambda which: act("delete", (upper, lower)[which]))
+        expect(scenario, "the answers", [status for status, _ in answers], [302, 302])
+        expect(scenario, "the two that were deleted", [row(upper), row(lower)], [None, None])
+        book = handbook()
+        expect(scenario, "where those are that stood under them", {book[child][2] for child in children}, {top})
+        expect(scenario, "the names they have there", len({book[child][0] for child in children}), 2 * HANDED_UP)
+        expect_chapters_in_their_places(scenario, name)
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+
+
+def a_chapter_deleted_while_a_program_changes_what_is_above_it(number):
+    """A chapter is deleted for good while a program is at the one above it, or at the chapter itself. The deletion waits for the program
+    and goes by what it finds then: what stood under the chapter goes to the top where the one above is gone, and to where the chapter
+    was put in the meantime."""
+    eves = login("editor@example.test")
+    for moved in (False, True):
+        scenario = f"a chapter deleted while a program {'moves it' if moved else 'deletes the one above it'}"
+        name = f"{RUN} above {number} {moved}"
+        upper, aside = (chapter(eves, f"{name} {which}") for which in ("upper", "aside"))
+        doomed = chapter(eves, f"{name} doomed", upper)
+        child = chapter(eves, f"{name} child", doomed)
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(doomed)]})
+        act("trash")
+        (status, _), waited = answered_after(
+            Holder().take(doomed if moved else upper), lambda: act("delete"),
+            f"update {TABLE} set parent_id = {aside} where id = {doomed}" if moved else f"delete from {TABLE} where id = {upper}")
+        expect(scenario, "the deletion waited for the program", waited, True)
+        expect(scenario, "its answer", status, 302)
+        expect(scenario, "the chapter that was deleted", row(doomed), None)
+        expect(scenario, "where the one is that stood under it", handbook()[child][2], aside if moved else 0)
+        expect_chapters_in_their_places(scenario, name)
+
+
+def a_name_taken_as_it_is_handed_up(number):
+    """A chapter is deleted for good, so the one under it goes up, in the same moment in which one up there is given its name and another
+    is added with it. The deletion is made, each time. Whoever of the other two lost the name in that instant is told so, or has it with
+    a number.
+
+    And where a program takes the name while the deletion is on its way to it, the deletion waits for the program, begins again, and the
+    one that goes up has the next number."""
+    scenario = "a name taken as it is handed up"
+    eves = login("editor@example.test")
+    title = f"{RUN} heir {number} late"
+    top = chapter(eves, f"{title} top")
+    doomed = chapter(eves, f"{title} doomed", top)
+    child = chapter(eves, f"{title} same", doomed)
+    call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": "trash", "ids[]": [str(doomed)]})
+    holder, same = Holder(), slug_of(f"{title} same")
+    now = "now() at time zone 'utc'" if POSTGRES else "utc_timestamp(6)"
+    holder.run(f"insert into {TABLE} (type, title, slug, public_slug, parent_id, body, excerpt, status, author_id, menu_order, "
+               f"published_at, month, created_at, updated_at) values ('{CHAPTERS}', '{title} taker', '{same}', '{top}/{same}', {top}, "
+               f"'', '', 'publish', {PEOPLE['editor@example.test']}, 0, {now}, 202701, {now}, {now})")
+    assert not holder.failed, "the program's chapter was not written"
+    (status, _), waited = answered_after(
+        holder, lambda: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": "delete", "ids[]": [str(doomed)]}))
+    expect(scenario, "the deletion waited for who took the name", waited, True)
+    expect(scenario, "its answer", status, 302)
+    expect(scenario, "the chapter that was deleted", row(doomed), None)
+    expect(scenario, "what the one is called that stood under it", handbook()[child][:3], (f"{same}-2", f"{top}/{same}-2", top))
+    expect_chapters_in_their_places(scenario, title)
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} heir {number} {take}"
+        same = f"{name} same"
+        top = chapter(eves, f"{name} top")
+        doomed, sibling = (chapter(eves, f"{name} {which}", top) for which in ("doomed", "sibling"))
+        child = chapter(eves, same, doomed)
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(doomed)]})
+        act("trash")
+        answers = at_once(3, lambda which: (
+            lambda: act("delete"),
+            lambda: call(eves, "PUT", f"/admin/{CHAPTERS}/{sibling}/edit",
+                         fields(f"{name} sibling", "publish", parent=str(top), slug=slug_of(same))),
+            lambda: call(eves, "POST", f"/admin/{CHAPTERS}", fields(same, "publish", parent=str(top))),
+        )[which]())
+        expect(scenario, "the answers", [status for status, _ in answers], [302] * 3)
+        expect(scenario, "the chapter that was deleted", row(doomed), None)
+        book = handbook()
+        expect(scenario, "where the one is that stood under it", book[child][2], top)
+        names = [slug for slug, _, parent, _, _ in book.values() if parent == top]
+        expect(scenario, "the names up there", len(set(names)), len(names))
+        expect(scenario, "one of them has the name as it is", slug_of(same) in names, True)
+        expect_chapters_in_their_places(scenario, name)
+
+
+# Eight people who each add four chapters under one that somebody moves ten times meanwhile.
+WRITERS, WRITTEN_EACH, MOVED_ABOUT = 8, 4, 10
+
+
+def chapters_added_under_one_that_moves(number):
+    """Every chapter is added, and the one above is where its last move put it. An add and a move of its parent wait for each
+    other, one after the other: the server ends no transaction. Returns the slowest answer, in seconds."""
+    scenario = "chapters added under one that moves"
+    people = [login("editor@example.test") for _ in range(WRITERS + 1)]
+    name = f"{RUN} busy {number}"
+    shelves = [chapter(people[0], f"{name} {which}") for which in ("left", "right")]
+    parent = chapter(people[0], f"{name} parent", shelves[0])
+    before = deadlocks()
+    answers = []
+
+    def one_person(which):
+        for take in range(MOVED_ABOUT if which == WRITERS else WRITTEN_EACH):
+            started = time.monotonic()
+            if which == WRITERS:
+                answer = call(people[which], "PUT", f"/admin/{CHAPTERS}/{parent}/edit",
+                              fields(f"{name} parent", "publish", parent=str(shelves[(take + 1) % 2])))
+            else:
+                answer = call(people[which], "POST", f"/admin/{CHAPTERS}",
+                              fields(f"{name} leaf {which} {take}", "publish", parent=str(parent)))
+            answers.append((answer, time.monotonic() - started))
+
+    at_once(WRITERS + 1, one_person)
+    expect(scenario, "the answers that were an error", [answer for answer, _ in answers if answer[0] != 302], [])
+    leaves = [its for _, _, its, _, title in handbook().values() if title.startswith(f"{name} leaf ")]
+    expect(scenario, "the chapters that were added, each under the one that moves", leaves, [parent] * WRITERS * WRITTEN_EACH)
+    expect(scenario, "where that one is", row(parent)[2], shelves[MOVED_ABOUT % 2])
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+    expect_chapters_in_their_places(scenario, name)
+    return max(took for _, took in answers)
+
+
+def types_at_one_address_at_once(number):
+    """A chapter and a question of one title, published at the same moment. Both are at /docs/{slug}, and nothing in the database
+    holds two types apart. Where both got the name, the first of the two in the site's order has the address, each time it is asked
+    for. Sent one after the other, the second has a name of its own. Returns how often both got it."""
+    scenario = "types at one address at once"
+    eves = login("editor@example.test")
+    met = 0
+    public = lambda title, kind: one(f"select public_slug from {TABLE} where title = '{title}' and type = '{kind}'")
+    for take in range(MOVES_AT_ONCE):
+        title = f"{RUN} shared {number} {take}"
+        answers = at_once(2, lambda which: call(eves, "POST", f"/admin/{(CHAPTERS, QUESTIONS)[which]}",
+                                                fields(title, "publish", body=f"<p>{(CHAPTERS, QUESTIONS)[which]}</p>")))
+        expect(scenario, "the answers", [status for status, _ in answers], [302, 302])
+        slugs = [public(title, kind) for kind in (CHAPTERS, QUESTIONS)]
+        met += slugs[0] == slugs[1]
+        for kind, slug in zip((CHAPTERS, QUESTIONS), slugs):
+            page = urllib.request.urlopen(f"{BASE}/docs/{slug}").read().decode()
+            expect(scenario, f"what is at /docs/{slug}", f"<p>{CHAPTERS if slug == slugs[0] else kind}</p>" in page, True)
+    title = f"{RUN} shared {number} in turn"
+    for kind in (CHAPTERS, QUESTIONS):
+        call(eves, "POST", f"/admin/{kind}", fields(title, "publish"))
+    expect(scenario, "the names of two that came in turn", [public(title, kind) for kind in (CHAPTERS, QUESTIONS)],
+           [slug_of(title), f"{slug_of(title)}-2"])
+    return met
+
+
+def an_old_address_changes_hands(number):
+    """A chapter that had an address is deleted for good in the same moment in which the one that has it now is renamed. The address
+    leads to that one from then on. Then a third is given the name, and has the address."""
+    scenario = "an old address that changes hands"
+    eves = login("editor@example.test")
+    before = deadlocks()
+    for take in range(MOVES_AT_ONCE):
+        name = f"{RUN} hands {number} {take}"
+        address = slug_of(f"{name} address")
+        first, second = chapter(eves, f"{name} first", slug=address), chapter(eves, f"{name} second")
+        rename = lambda entry, which, slug: call(eves, "PUT", f"/admin/{CHAPTERS}/{entry}/edit",
+                                                 fields(f"{name} {which}", "publish", slug=slug, parent=""))
+        act = lambda action: call(eves, "POST", f"/admin/{CHAPTERS}/bulk", {"action": action, "ids[]": [str(first)]})
+        rename(first, "first", f"{address}-1")
+        expect(scenario, "where the address leads", followed(address), (200, f"{address}-1"))
+        rename(second, "second", address)
+        expect(scenario, "who has the address now", followed(address), (200, address))
+        act("trash")
+        answers = at_once(2, lambda which: rename(second, "second", f"{address}-2") if which else act("delete"))
+        expect(scenario, "the answers", [status for status, _ in answers], [302, 302])
+        expect(scenario, "where the address leads, then", followed(address), (200, f"{address}-2"))
+        expect(scenario, "the address of the one that is gone", seen(f"{address}-1"), (404, ""))
+        third = chapter(eves, f"{name} third", slug=address)
+        expect(scenario, "the address of the third", (followed(address), path_of(third)), ((200, address), address))
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+
+
+def a_box_of_what_a_program_writes(number):
+    """An editor writes what search engines show of an entry that a program writes, while the program deletes it: nothing is kept of
+    an entry that isn't there. Saved by two at once, both are answered, and the words of one of them are there. The entry itself is
+    as the program wrote it."""
+    scenario = "a box of what a program writes"
+    eves = login("editor@example.test")
+    title = f"{RUN} program {number}"
+    entry, gone = (planted(f"{title} {which}", 1, 0, FUNCTIONS)[0] for which in ("stays", "goes"))
+    stands = f"select concat(title, '|', body, '|', updated_at) from {TABLE} where id = {entry}"
+    was = one(stands)
+    save = lambda which, words: call(eves, "PUT", f"/admin/{FUNCTIONS}/{which}/edit",
+                                     {"values[box-seo]": json.dumps({"title": words, "description": ""})})
+    kept = lambda which: sql(f"select title from seo_listings where post_id = {which}")
+    answers = at_once(2, lambda which: save(entry, f"{RUN} words {which}"))
+    expect(scenario, "the answers to two at once", [status for status, _ in answers], [302, 302])
+    expect(scenario, "whose words are there", kept(entry) in ([f"{RUN} words 0"], [f"{RUN} words 1"]), True)
+    answer, waited = answered_after(Holder().take(gone), lambda: save(gone, f"{RUN} late"),
+                                    f"delete from {TABLE} where id = {gone}")
+    expect(scenario, "the save waited for the entry", waited, True)
+    expect(scenario, "its answer, and what is kept", (answer[0], kept(gone)), (404, []))
+    expect(scenario, "the entry itself", one(stands), was)
+    sql(f"delete from seo_listings where title like '{RUN} %'")
+
+
 SCENARIOS = [
     deletions_of_other_entries_at_once,
     bulk_actions_over_the_same_entries_at_once,
@@ -2271,6 +2704,19 @@ SCENARIOS = [
     a_category_deleted_while_a_save_waits_for_it,
     a_term_or_a_post_filed_anew_while_its_save_waits,
     a_post_is_filed_beside_what_it_does_not_name,
+    chapters_of_one_name_at_once,
+    chapters_moved_under_each_other,
+    a_chapter_moved_to_where_its_name_is_taken,
+    people_at_every_level_of_one_branch,
+    a_chapter_published_while_the_one_above_it_changes,
+    a_chapter_deleted_while_others_go_under_it,
+    a_chapter_and_the_one_above_it_deleted_at_once,
+    a_chapter_deleted_while_a_program_changes_what_is_above_it,
+    a_name_taken_as_it_is_handed_up,
+    chapters_added_under_one_that_moves,
+    types_at_one_address_at_once,
+    an_old_address_changes_hands,
+    a_box_of_what_a_program_writes,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,
 ]
@@ -2296,6 +2742,9 @@ cut_in_commit = sum(told["a_client_that_hangs_up_inside_the_commit"])
 ended_for_kin = sum(told["a_page_deleted_while_its_child_pages_are_changed"])
 kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
 ended_in_all = deadlocks() - ended_before
+one_address = sum(told["types_at_one_address_at_once"])
+address_rounds = len(told["types_at_one_address_at_once"])
+slowest_chapter = max(told["chapters_added_under_one_that_moves"], default=0.0)
 
 if SITE is not None and (ONLY is None or a_copy_told_to_stop_ends_what_is_on_its_way.__name__ in ONLY):
     a_copy_told_to_stop_ends_what_is_on_its_way()
@@ -2308,13 +2757,20 @@ sql(f"delete from taggables where taggable_type = 'content_entry' and taggable_i
 sql(f"delete from {TABLE} where title like '{RUN} %'")
 sql(f"delete from tags where id in (select tag_id from content_terms where slug like '{RUN}-%')")
 
+# Requests that come one after the other show nothing of two at once, however right each answer is.
+if sum(TOGETHER) * 2 < len(TOGETHER):
+    wrong.append(f"only {sum(TOGETHER)} of {len(TOGETHER)} groups of requests were on their way at the same moment")
+
 bulk_rounds = len(told["bulk_actions_over_the_same_entries_at_once"])
 print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rounds * PILE_PEOPLE * PILE_ACTIONS} bulk actions sent eight at a time over the same "
       f"entries, the slowest answered in {slowest_bulk:.2f}s; {move_rounds * MOVES_AT_ONCE * 2} sets of pages "
       f"moved under each other at once, {moved_at_once} of the moves made and no page left above itself; {cut_and_made} of {len(told['a_client_that_hangs_up']) * 12} cut changes were made, and "
       f"{cut_in_commit} of those cut inside a commit; {kin_rounds} pages with {KIN} child pages deleted while "
       f"their children were changed, the server ending {ended_for_kin} transactions that were then run again; "
-      f"{ended_in_all} transactions ended by the server in the whole run"
+      f"{one_address} of {address_rounds * MOVES_AT_ONCE} chapters and questions of one title got one address in the same "
+      f"instant; the slowest of the chapters added under one that moves was there in {slowest_chapter:.2f}s; "
+      f"{ended_in_all} transactions ended by the server in the whole run; "
+      f"{sum(TOGETHER)} of {len(TOGETHER)} groups of requests were all on their way before the first was answered"
       + ("" if LOG else "; no log named, so no line was looked for"))
 if wrong:
     print(f"{len(wrong)} wrong:")

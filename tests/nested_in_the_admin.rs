@@ -3,9 +3,7 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex, PoisonError};
-
-use common::types::{doc, docs, having, nested_docs, set, under};
+use common::types::{counted, doc, docs, having, nested_docs, set, under};
 use common::*;
 use laravel::db::{self, values};
 use laravel::model::create;
@@ -226,15 +224,6 @@ async fn a_name_is_as_long_as_it_can_be_with_the_key_before_it(app: Application)
     );
 
     Ok(())
-}
-
-/// How many statements ran since the last asking.
-fn counted() -> impl Fn() -> usize {
-    let ran: Arc<Mutex<usize>> = Arc::default();
-    let seen = Arc::clone(&ran);
-    db::listen(move |_| *seen.lock().unwrap_or_else(PoisonError::into_inner) += 1);
-
-    move || std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 #[laravel::test(app = handbook)]

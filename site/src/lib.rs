@@ -1,8 +1,9 @@
 //! A small application that hosts the admin and the content package: users, a session guard,
-//! and two pages of its own that show what is published. [`themed`] is the same host with a theme in front.
+//! and pages of its own that show what is published. [`themed`] is the same host with a theme in front.
 
 mod app;
 mod console;
+pub mod docs;
 pub mod models;
 pub mod pages;
 mod pictures;

@@ -3,6 +3,7 @@ use laravel::model::create;
 use otwdesign_admin::capability::{ADMINISTRATOR, AUTHOR, CONTRIBUTOR, EDITOR, SUBSCRIBER};
 use spatie_permission::HasRoles;
 
+use crate::docs;
 use crate::models::Account;
 
 /// Create the test accounts, one for each role, with the password in E2E_PASSWORD.
@@ -39,6 +40,14 @@ async fn seed(console: &mut Console) -> laravel::Result<()> {
         account.assign_role(role).await?;
         console.line(format!("Created {email}"));
     }
+    docs::write_reference().await
+}
+
+/// Write the reference anew, from what the program says of its functions.
+#[command("docs:reference")]
+async fn reference(console: &mut Console) -> laravel::Result<()> {
+    docs::write_reference().await?;
+    console.line("The reference is written.");
 
     Ok(())
 }

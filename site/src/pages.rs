@@ -12,8 +12,8 @@ use laravel::prelude::*;
 use laravel::view::Html;
 use otwdesign_admin::{Library, SiteAddress};
 use otwdesign_content::{
-    Brief, Entry, FoundPage, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_page, find_published,
-    find_term, page_tree, post_counts, published,
+    Brief, Entry, Found, FoundPage, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_by_path,
+    find_page, find_term, post_counts, published, tree_of,
 };
 
 use crate::{app, seo};
@@ -45,7 +45,7 @@ pub(crate) fn segment(value: &str) -> String {
 
 /// Links to `posts`, in a list. It shows no body, so the pages with a list read none.
 ///
-/// An entry's address is its public slug, which is what `find_published` finds it by. It is the
+/// A post's address is its public slug, which is what `find_by_path` finds it by. It is the
 /// entry's slug when the admin wrote it, and whatever was stored when something else did: so it
 /// goes into the address as one segment of a path, whatever it holds.
 fn list(posts: &[Brief]) -> String {
@@ -98,25 +98,25 @@ pub async fn home() -> laravel::Result<Html> {
 
     Ok(Html::raw(format!(
         "{}<h1>Blog</h1>{}<h2>Categories</h2><ul>{categories}</ul>",
-        menu().await?,
+        menu(Kind::Page, app::PAGE).await?,
         list(&posts)
     )))
 }
 
-/// Where a page is, by its path: the address the admin links to.
-fn address(path: &str) -> laravel::Result<String> {
-    let address = SiteAddress::new(app::PAGE).map_err(laravel::Error::msg)?;
+/// Where an entry is, by its path, when its type is at `at`: the address the admin links to.
+pub(crate) fn address(at: &str, path: &str) -> laravel::Result<String> {
+    let address = SiteAddress::new(at).map_err(laravel::Error::msg)?;
 
     address
         .of(path)
         .ok_or_else(|| laravel::Error::msg("a path has no empty part"))
 }
 
-/// Links to every page, each under the one it stands under.
-async fn menu() -> laravel::Result<String> {
+/// Links to every entry of `kind`, each under the one it stands under. They are at `at`.
+pub(crate) async fn menu(kind: Kind, at: &str) -> laravel::Result<String> {
     let mut menu = String::new();
     let mut open = 0;
-    for page in page_tree().await? {
+    for page in tree_of(kind).await? {
         // One step down opens a list in the item that is still open. Otherwise it is closed, with the lists in it.
         if menu.is_empty() || page.level > open {
             menu.push_str("<ul>");
@@ -127,7 +127,7 @@ async fn menu() -> laravel::Result<String> {
         open = page.level;
         menu.push_str(&format!(
             "<li><a href=\"{}\">{}</a>",
-            address(&page.path)?,
+            address(at, &page.path)?,
             text(&page.title)
         ));
     }
@@ -138,12 +138,18 @@ async fn menu() -> laravel::Result<String> {
     Ok(format!("<nav>{menu}</li>{}</ul></nav>", "</ul></li>".repeat(open)))
 }
 
-/// `GET /blog/{slug}`: one post. A draft, an entry in the Trash and one scheduled for later are not found.
-pub async fn post(Params(slug): Params<String>) -> laravel::Result<Html> {
-    match find_published(Kind::Post, &slug).await? {
-        Some(post) => show_post(post).await,
-        None => laravel::abort!(404),
+/// `GET /blog/{slug}`: one post. A draft, an entry in the Trash and one scheduled for later are not found. Whoever comes by an
+/// address that a post had before is sent on.
+pub async fn post(request: Request) -> laravel::Result<Response> {
+    let slug = request.path().strip_prefix("/blog/").unwrap_or_default();
+    let Some(Found { entry, path, moved, .. }) = find_by_path(&[Kind::Post], slug).await? else {
+        laravel::abort!(404);
+    };
+    if moved {
+        return Ok(Redirect::to(address(app::POST, &path)?).into_response());
     }
+
+    Ok(show_post(entry).await?.into_response())
 }
 
 /// Links to the post before one and to the one after it, whichever there is.
@@ -180,11 +186,11 @@ pub async fn show_post(post: Entry) -> laravel::Result<Html> {
     )))
 }
 
-/// What a search engine is told of `post`: what somebody wrote for it, or the post's own title.
-async fn head(post: &Entry) -> laravel::Result<String> {
-    let listing = seo::listing(post.id).await?;
+/// What a search engine is told of `entry`: what somebody wrote for it, or the entry's own title.
+pub(crate) async fn head(entry: &Entry) -> laravel::Result<String> {
+    let listing = seo::listing(entry.id).await?;
     let (title, description) = listing.as_ref().map_or(("", ""), |it| (&it.title, &it.description));
-    let title = if title.is_empty() { &post.title } else { title };
+    let title = if title.is_empty() { &entry.title } else { title };
     let description = if description.is_empty() {
         String::new()
     } else {
@@ -200,7 +206,7 @@ pub async fn page(request: Request) -> laravel::Result<Response> {
         laravel::abort!(404);
     };
     if moved {
-        return Ok(Redirect::to(address(&path)?).into_response());
+        return Ok(Redirect::to(address(app::PAGE, &path)?).into_response());
     }
 
     Ok(show_page(page).await?.into_response())

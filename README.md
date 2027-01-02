@@ -1,12 +1,14 @@
 # OTW Content for Laravel Rust
 
-Posts and Pages for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
+The content of a site, for [OTW Admin](https://crates.io/crates/otwdesign-laravel-admin), the WordPress-style admin panel for
 [Laravel Rust](https://laravel.com/rust), as a package. It adds a Posts screen and a Pages screen to the admin, with
 WordPress's statuses, its five roles' rights and its wording, files posts under categories and tags, and hands the
 application what is published through a few functions.
 
-It is version one: writing, reviewing, publishing, scheduling and trashing posts and pages. What it leaves out is
-listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.7), so expect changes.
+Posts and pages are the two types of content it comes with. An application, or another package, adds types of its own in a few
+lines: documents, products, events ("[Content types](#content-types)").
+
+What it leaves out is listed [at the end](#not-in-this-version). Laravel Rust is itself in beta (0.7), so expect changes.
 
 This package has screens in the admin and nothing else: it registers no page of the site's own. The application's
 own pages read content through `published`, `find_published` and the functions beside them, and show it however
@@ -46,7 +48,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves and content_settings, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves, content_settings and content_old_addresses, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -58,7 +60,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are six migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are seven migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -130,6 +132,13 @@ to be cut short: the next run goes on there by itself, also on MySQL and MariaDB
 table on those two, and the next one says what to do (`a_run_that_was_cut_short_is_made_good_wherever_it_ended` ends one
 after each of its statements).
 
+The sixth and the seventh make one table each and change no other: `content_settings`, for Settings → Reading, and
+`content_old_addresses`, for [the addresses that entries had before](#an-address-that-an-entry-had-before). Where the database has a
+table by that name they change nothing and stop, and say what to do, as the third does. The second of the two names its entries in
+a foreign key, so on the three servers it waits for a save that is on its way. On PostgreSQL and SQLite whoever reads meanwhile reads
+on. On MySQL and MariaDB whoever comes to the entries after it waits behind it, for as long as that save takes
+(`whoever_reads_and_saves_while_the_table_is_made_is_let_through`).
+
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
@@ -148,14 +157,16 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | `CONTENT_POST_ADDRESS` | | Where the site shows a post, such as `/blog/{slug}`: see "Where the site shows an entry, and previews". Without it nothing links there. |
 | `CONTENT_PAGE_ADDRESS` | | The same for a page, such as `/{slug}`; or `/{path}`, with the pages above it: see "Pages under others". |
 
+A type that was added says in the code where the site shows it ("Content types").
+
 Laravel has no time zone setting of its own, so the site's is the admin's: `ADMIN_TIMEZONE` alone is enough for every package.
 Entries are stored with a moment in time, so changing either later
 changes how each date reads and moves none; the month an entry is filed under in the list is set when the entry is
 saved, and an address that lists a month finds the entries it found before. A name that the time zone database doesn't have stops the application when it starts. The check is that
 database's own, so the odd names it holds, such as `Factory`, pass.
 
-Spatie's tags package keeps a name for each language, and is asked for one on every call. This version of Posts and
-Pages knows one language for the whole site, and that is `CONTENT_LOCALE`: letters, digits, `-` and `_`, thirty-five
+Spatie's tags package keeps a name for each language, and is asked for one on every call. This version of the package
+knows one language for the whole site, and that is `CONTENT_LOCALE`: letters, digits, `-` and `_`, thirty-five
 at most, or the application doesn't start. Choose it once, before the first category. Changed later, a name stored
 under the old one is still shown, and is searched and sorted by no more until it is saved again. The two settings
 of Spatie's package, `TAGS_TABLE` and `TAGS_MORPH_NAME`, are followed.
@@ -264,6 +275,25 @@ change to the body that leaves its end open is refused, whoever makes it. A body
 be whole: a browser reads some of what stands inside those another way, and the command names it when either way ends
 unfinished. Look at its end and leave it.
 
+## Upgrading from 0.4
+
+- **Run `migrate` before the new program answers.** It makes one table, `content_old_addresses` ("Installing"). Until then an address
+  that leads nowhere is an error page in place of a `404`, and so is a save that ends the address of a published entry, which
+  changes nothing. Everything else answers (`before_the_migration_only_what_needs_the_table_fails`). The old program goes on
+  working beside the table, as it does while a deployment replaces one copy after another; an address that a save of its ends isn't
+  kept.
+- **An address that an entry had before leads to it** ("An address that an entry had before"). A page that asks `find_page` and sends
+  on where the answer says `moved` does so for these too, with nothing to change. One that asks `find_published` is as it was. Nothing
+  is kept of addresses that ended before this version.
+- **It costs one statement** where `find_page` finds nothing, and one in a save that ends an address. A page of the site that finds its
+  entry costs what it did, and so does every screen of the admin and every other save. A test of yours that counts the statements
+  of a `404` finds it.
+- **`Kind` has more than two values.** An application adds types of its own ("Content types"), so a `match` on a `Kind` needs an
+  arm for the others: `_ => …`. And a struct of yours that derives `Validate` with a field of the type `Kind` takes a `String`
+  there and asks `Kind::named(&name)`, which is `None` for what no type is called.
+- **An application can hear of every change,** by one event ("Hearing of every change"). Nothing has to be set for it.
+- **The package is called Content** in its texts. The menus are still Posts and Pages, and no name in your code is another.
+
 ## Upgrading from 0.3
 
 - **It needs the admin's 0.4.** Change the lines of all the admin's packages in your `Cargo.toml` at once: each is made for one
@@ -320,7 +350,7 @@ a site on 0.1.1, which has done the rest. What stands under "Upgrading from 0.3"
 - **A connection that speaks `latin1` or `utf8mb3` is one the panel works over on MariaDB.** What the package compares to the letter it compares as bytes there and on MySQL; the comparison it made before named a collation that MariaDB refuses on such a connection, and every list, form and public page was an error. A body with a character such a connection can't carry is refused, as before.
 - **`migrate` converts a table of 0.1.0.** A second migration converts `content_entries` to `utf8mb4` on MySQL and MariaDB when the table or one of its text columns is in another character set, and does nothing otherwise or on PostgreSQL and SQLite. No column that is `utf8mb4` already is given another collation: the columns that are converted take the collation those have, or with none such the table's own, and in a table that is in another character set throughout the one the server gives `utf8mb4`. Where the `utf8mb4` columns have more than one collation among them and another column is in another character set, the migration changes nothing and stops, naming the columns to convert by hand. It rewrites the table, which takes as long as a copy of it, and gives a table whose rows are `COMPACT` or `REDUNDANT` the `DYNAMIC` format, which the index on the public slug needs in `utf8mb4`.
 - **It needs a user model with an integer key.** See the admin's own notes: the admin no longer compiles with a text key.
-- **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; Posts and Pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
+- **A body still takes 500,000 characters and an excerpt 16,000.** The admin's own default for a formatted text went down to 16,000; posts and pages name their own limit, and their columns hold it at four bytes a character on every database. A body or an excerpt already stored that is longer still opens, and is saved as it is while it is sent back unchanged.
 - **A page's parent is found by searching.** The form is sent the page's own parent and one page of the pages its editor is shown, with a search box, where 0.1.0 sent every page. A move is refused when it would put a page under itself or more than ten levels deep, as before, and now also when the page, or a page above the new parent, was moved while it was saved: save again.
 - **A published entry keeps its address until its slug is changed.** A save that sends the slug back as it is stored no longer moves the public address; the form shows the address where it differs from the slug.
 - **An entry is found under its public slug's own spelling only.** On MySQL and MariaDB, `find_published` answered for other capitals, accents and a trailing space in 0.1.0. It answers for none of them now.
@@ -349,6 +379,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `delete_published_posts` | the same for posts that are published or scheduled | yes | yes | yes | | |
 | `manage_categories` | see the Categories and Tags screens, and add, change and delete there; add a category from a post's form | yes | yes | | | |
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
+| `edit_docs`, `edit_others_docs`, `publish_docs`, `edit_published_docs`, `delete_docs`, `delete_others_docs`, `delete_published_docs` | the same seven things for a type that was added with the key `docs`, and so for each | yes | yes | | | |
 | `manage_reading_settings` | see Settings → Reading, and save it | yes | | | | |
 
 So, as in WordPress:
@@ -406,7 +437,8 @@ people's published entries, shut. Other people's drafts, entries waiting for rev
 in the Trash are not theirs to read. They are in none of the list's rows, its counts, its months, its search or the
 parent picker, and at the edit screen and in a bulk action they answer exactly as an entry that isn't there. (In
 WordPress a contributor sees the titles of everyone's drafts in the list. Here a title that isn't public is shown
-only to those who may edit the entry.)
+only to those who may edit the entry.) Published goes by the entry itself: in a type whose entries stand under each other, one
+that is published under a draft is among these, though it isn't on the site yet.
 
 Whoever may move an entry to the Trash may restore it. So someone who holds `delete_others_posts` without
 `edit_others_posts` is also shown, in the Trash, other people's entries that went there from public: ones that
@@ -588,7 +620,8 @@ Only what is public needs an address of its own, as in WordPress. No two publish
 kind share a slug: the table has a unique index on the kind and `public_slug`, a column that holds the slug while
 the entry is published or scheduled and nothing otherwise, on all four databases. A draft, an entry waiting for
 review and an entry in the Trash keep the slug their author asked for, whoever else has it: they take no slug away
-from anyone. A post and a page may share a slug.
+from anyone. A post and a page may share a slug. In a type that was added and is nested, entries that stand under different ones may
+too, and a slug has 180 characters at most ("Entries under each other").
 
 Whether a slug is taken is the database's to say, and it is asked: which slugs are taken is a comparison the
 database makes, the way its unique index makes it. For the slugs the package writes (lowercase letters, digits and
@@ -809,6 +842,202 @@ left out of the count, so round a loop the count ends where it comes back to the
 loop.
 A parent that isn't there, or isn't a page, is read as no parent: the page is a top page, and saving its form
 makes it one in the table.
+
+## Content types
+
+Posts and pages are two types of content, and every application has them. It adds more in its code, and so does a package that
+it uses: documents, products, events. In WordPress this is `register_post_type`.
+
+```rust
+use otwdesign_content::{ContentType, RegistersContent};
+
+.with_services(|app| {
+    app.content().content_type(
+        ContentType::new("docs", "Docs").singular("Doc").icon("book").nested().at("/docs/{path}"),
+    );
+})
+```
+
+A package does so in the `register` of its own provider. It makes no difference whether that runs before this package's or after
+it. An application can also say it where it adds this package: `service_provider::<User>().content_type(..)`. Then run
+`admin:install`, which makes the type's seven capabilities and gives them to the Administrator and the Editor
+("[What each role can do](#what-each-role-can-do)").
+
+From then on the type has what posts have: a menu with "All Docs" and "Add Doc", a list with its views, its search and its bulk
+actions, a form with the editor, [earlier versions](#earlier-versions-and-what-is-typed), the Trash, a preview, its line in At a
+Glance, and the boxes and columns of other packages, which name its screens by its key: `app.admin().extend("docs", ..)`. It has
+no categories and no tags. `site/src/docs.rs` in this repository is a package with three types, and `site/src/pages.rs` has what
+their pages share.
+
+| What is said of it | What that does | Without it |
+| --- | --- | --- |
+| `new("docs", "Docs")` | The key, and what its entries are called at the head of a list. Within a sentence the admin writes that small, but for a word such as "FAQ". | |
+| `.singular("Doc")` | What one is called: "Add Doc", "Doc published." | One is called as many are. |
+| `.icon("book")`, `.order(26)` | Its icon, of the admin's set, and its place in the menu. Posts have 5 and pages 20. | The icon of posts, and 25. |
+| `.nested()` | Entries stand under each other: "[Entries under each other](#entries-under-each-other)". | Each stands alone. |
+| `.at("/docs/{path}")` | Where the site shows one, and so where the admin links to. `{slug}` in place of `{path}` where the type isn't nested. | It has no page on the site, and nothing links there. |
+| `.previews(page)` | The function that the site draws one with, for a [preview](#where-the-site-shows-an-entry-and-previews). | There is no preview. |
+| `.checks(check)` | Says whether an entry may be saved: "[Checked before it is saved](#checked-before-it-is-saved)". | Nobody asks. |
+| `.read_only()` | A program writes the entries: "[Written by a program](#written-by-a-program)". | People write them. |
+
+- **The key is for good.** It is a small letter, then small letters, digits and `_`, twenty at most: the type's name in the table,
+  the address of its screens (`{admin}/docs`) and a part of its capabilities' names (`edit_docs`).
+- **What is wrong with a type stops the application as it starts,** and the message says what to write: a key that is none, or
+  `post`, `page`, `posts` or `pages`; one that two packages say; one whose screens something else in the admin has already; an
+  address that is none (`what_is_wrong_with_a_type_is_said_with_what_to_write`, `a_type_has_its_address_in_the_admin_to_itself`).
+- **`Kind::own("docs")` goes wherever a kind does:** `published(Kind::own("docs"))`, `find_published`, `in_brief`, `next_to`. The
+  entries of all types are in `content_entries`, and none is found by another's kind.
+- **A type that nobody says any more keeps its entries.** They have no screen in the admin. Said again, it has them again
+  (`a_type_that_is_said_again_has_its_entries_again`).
+- **An application without a type of its own pays nothing for it:** no statement, and no byte in a page
+  (`without_a_type_of_its_own_nothing_is_added`).
+
+### Entries under each other
+
+With `.nested()` the form has "Parent" and "Order" and the list is a tree, as with [pages](#pages), ten levels deep at most. Three
+things are otherwise than with pages, whose ways are WordPress's and stay as they are:
+
+- **The same name can stand under two entries:** `guides/install` and `api/install`. A second one under the same entry gets a
+  number, `install-2`. An entry that is moved takes its name along, or a number where that name is taken there
+  (`a_name_is_an_entrys_own_among_those_under_the_same_parent`).
+- **An entry is found from the top down,** each part of its address among what stands under the one before. So everything in the
+  address counts, where a page is found by the last part alone (`an_entry_is_found_from_the_top_down_by_one_statement`).
+- **What stands under an entry that isn't public isn't on the site either:** under a draft, one that is planned for later, one in
+  the Trash. Its form and its row in the list say so, "“Guides” is a draft", and name the one above to whoever may see it. Once
+  that one is published they are all on the site, and nobody has to save them
+  (`what_stands_under_one_that_is_not_public_is_not_on_the_site`, `the_form_and_the_list_say_why_an_entry_is_not_on_the_site`).
+
+An entry that is deleted hands those under it to the one above it, each with its name, or a number where that name is taken there.
+That is so where a program deletes it through the model too, and not where a query does
+(`what_stood_under_a_deleted_entry_goes_up_with_its_name`, `a_program_that_deletes_an_entry_leaves_none_behind`).
+
+`Entry::public_slug` of an entry under another one is no part of an address. It has the key of the one above before the slug,
+`12/install`, so that the table's unique index holds two of one name apart. For a link ask `path_of`, or one of the functions below.
+
+**A type can become nested later,** and nothing has to be done for it. One that was nested and isn't any more needs one statement:
+
+```sql
+update content_entries set parent_id = null,
+    public_slug = case when public_slug is null then null else slug end
+    where type = 'docs';
+```
+
+Where two of them would have the same address then, the database refuses the statement and nothing is changed: give one of the two
+another slug first.
+
+### Where the site shows them
+
+One function finds what is at an address, whatever it is:
+
+```rust
+use otwdesign_content::{Found, Kind, find_by_path};
+
+/// `GET /docs/{*path}`
+pub async fn show(request: Request) -> laravel::Result<Response> {
+    let asked = request.path().strip_prefix("/docs/").unwrap_or_default();
+    let Some(Found { entry, path, moved, .. }) = find_by_path(&[Kind::own("docs")], asked).await? else {
+        laravel::abort!(404);
+    };
+    if moved {
+        return Ok(Redirect::to(address(&path)?).into_response());
+    }
+    // …
+}
+```
+
+`address` is the one of "[Pages under others](#pages-under-others)", with `/docs/{path}` in it. `moved` says that the entry was
+asked for at an address that it had before: "[An address that an entry had before](#an-address-that-an-entry-had-before)".
+
+**Several types can share an address, and the pages with them.** Say the same `.at(..)` for each, and hand all of them to the
+function: `find_by_path(&[Kind::Page, Kind::own("docs"), Kind::own("reference")], ..)`. It is one statement, however many there
+are. At the top of a shared address the admin gives no name twice: a slug that a page has counts as taken for a document too
+(`types_at_one_address_share_the_names_at_its_top`). Two that are saved in the same moment can both have it, and so can what a
+program writes past the admin. The first of the kinds you hand in has the address then, each time
+(`types_at_one_address_at_once`).
+
+| For | Ask | What it costs |
+| --- | --- | --- |
+| The entry at an address | `find_by_path(&kinds, path)` | One statement: 0.1 to 0.5 ms at the top, 0.7 to 1.6 ms ten levels deep. Where nothing is there, one more. |
+| A list, with its addresses | `published(kind)`, then `paths_of(&briefs)` | One statement each. Ten in brief take 0.8 to 2 ms, where ten posts take 0.2 to 0.5: of each entry it is asked whether all above it are public. |
+| The contents of a handbook, its "previous" and "next", a sitemap | `tree_of(kind)` | One statement for the whole type: 10 to 23 ms for 2,000 entries. Keep what you make of it. |
+| A menu whose entries somebody chose | `links_to(&ids)` | One statement, whatever they are and wherever they stand: 0.5 to 0.9 ms for twenty. |
+| One entry in hand | `path_of(&entry)` | None at the top, one statement for any other. |
+
+The times are medians of 300 calls, the least and the most of the four databases, beside 20,000 posts and 2,000 entries of the
+type: debug builds of 2 January 2027, with the database on the same machine.
+
+### Written by a program
+
+A reference that is made from the source, or texts that are kept in files, are entries that nobody types. `.read_only()` says so:
+
+- **The admin shows them and changes none.** They are in the list, and each opens in its form, which has every field as it is and
+  says why. There is no "Add", no Trash, no earlier version and no box to tick, and a request that somebody makes by hand is
+  refused at each of those doors (`no_door_of_the_admin_changes_an_entry`).
+- **The boxes of other packages are filled in there as ever,** what a search engine is told of the text, say. A save stores those
+  alone, and nothing of the entry, its date included (`what_another_package_keeps_of_an_entry_is_saved_and_told_of`).
+- **Two things still write to such an entry,** and they are about something else: whoever deletes a user can give what that user
+  wrote to somebody else, and a file that is given another address has it written anew in every text
+  (`a_user_who_goes_and_a_file_that_moves_are_seen_to_as_everywhere`).
+
+The program writes through the model. Entries of every other type can be written so too:
+
+```rust
+use laravel::model::{create, update};
+use otwdesign_content::{Entry, Kind, Status};
+
+let mut entry = create!(Entry {
+    kind: Kind::own("reference"),
+    title: "find_by_path",
+    slug: "find-by-path",
+    body: "<p>Finds an entry by its path.</p>",
+    status: Status::Publish,
+    author_id: 0,
+    published_at: laravel::now().timestamp(),
+})
+.await?;
+update!(entry { body: "<p>Finds the entry at a path.</p>" }).await?;
+entry.delete().await?;
+```
+
+- **What follows from these is seen to:** the public slug, the address that a change ends, those who stood under an entry that is
+  deleted, and the [event](#hearing-of-every-change). A query of your own (`Entry::insert`, `Entry::query().delete()`) does none
+  of that (`a_program_writes_them_through_the_model`).
+- **`author_id`** is the key of one of the site's users, or 0 for nobody, which the list shows as a dash.
+- **The slug** is the program's to choose: small letters, digits and hyphens. One that another public entry has in that place is
+  refused by the database, and `laravel::db::is_unique_violation(&error)` tells. In a type that was added, an entry whose slug no
+  address can have, one with a `/` in it, isn't published (`an_entry_is_not_published_under_a_slug_that_no_address_has`).
+- **The body is printed as it is.** What comes from somebody whom you wouldn't trust with the site's pages goes through
+  `otwdesign_admin::filter_html` first.
+
+### Checked before it is saved
+
+A site can refuse an entry for reasons of its own: a link that leads nowhere, a text without a heading, a word that the house
+doesn't use.
+
+```rust
+use otwdesign_admin::Invalid;
+use otwdesign_content::{ContentType, Unsaved};
+
+ContentType::new("docs", "Docs").checks(async |doc: Unsaved| {
+    Ok(match links::first_that_leads_nowhere(&doc.body).await? {
+        Some(link) => Err(Invalid::field("body", format!("The link to {link} leads nowhere."))),
+        None => Ok(()),
+    })
+})
+```
+
+For posts and pages, and for a type of another package's, the application says it where it adds this package:
+`service_provider::<User>().checks(Kind::Post, links::lead_somewhere)`.
+
+- **It is asked once for each save in the admin,** with the entry as it would be stored. An earlier version that is put back is such
+  a save. What it refuses isn't saved, and the person finds why at the field, with everything they typed still there
+  (`what_it_refuses_is_not_saved_and_said_where_it_belongs`).
+- **Nothing is held meanwhile,** so it can read what it likes and nobody waits for it but whoever saves
+  (`nothing_is_held_while_it_is_asked`). What it read can be otherwise by the time the entry is stored: what has to hold in that
+  moment belongs to the database, or to a listener inside the change.
+- **Nobody asks it** about what is kept while somebody types, about the actions of the list, or about what a program writes
+  (`it_is_asked_of_nothing_else`).
+- **Where it fails nothing is saved,** and the log says why.
 
 ## Categories and tags
 
@@ -1084,7 +1313,7 @@ README, is how a command of your own does it.)
 ## Where the site shows an entry, and previews
 
 The site's pages are the application's own, so this package doesn't know where they are until it is told, once for
-posts and once for pages:
+posts and once for pages (a [type that was added](#content-types) says it with `.at(..)`, and its preview with `.previews(..)`):
 
 ```sh
 CONTENT_POST_ADDRESS="/blog/{slug}"
@@ -1146,7 +1375,7 @@ site's own addresses show no draft, whatever is written behind them.
 - **A row this version doesn't know** ("Rows this version doesn't know") has no preview until it has been saved.
 
 `site/` in this repository does it for posts and for pages, with the title, the picture, the excerpt, the text, the
-categories and the tags.
+categories and the tags, and for three types of its own.
 
 ## Discouraging search engines
 
@@ -1237,10 +1466,11 @@ What to know:
 WordPress's two boxes, with what this package knows of. The Dashboard waits for neither: they are asked for in one request
 behind the page, and one that is slow or fails says so in its place.
 
-- **At a Glance** says how many posts and how many pages are published, for whoever may write posts. Each number leads to
-  that list for whoever has it. Drafts, entries that wait for review, scheduled ones and those in the Trash are in no
-  number, whoever looks, so it tells nobody of an entry they may not read. While search engines are discouraged,
-  **Search engines discouraged** stands under the numbers and leads to Settings → Reading, for whoever may change it.
+- **At a Glance** says how many posts, how many pages and how many entries of each other type are published, for whoever may
+  write posts. Each number leads to that list for whoever has it. Drafts, entries that wait for review, scheduled ones and those
+  in the Trash are in no number, whoever looks, so it tells nobody of an entry they may not read. While search engines are
+  discouraged, **Search engines discouraged** stands under the numbers and leads to Settings → Reading, for whoever may change
+  it.
 - **Activity** is for everybody who may enter the admin. "Recently Published" has the last five posts. "Publishing Soon" has
   the next five that are scheduled, for whoever writes posts: everybody's for those who may edit other people's posts, and
   their own for the others. A title leads to the post's form for whoever may edit it, and for everyone else to its page on
@@ -1262,12 +1492,12 @@ SQLite does without that index once `ANALYZE` was run on the file: a reader's bo
 
 ## Boxes and columns of other packages
 
-A package of its own, or the application, may add a box to the form of a post, a page, a category or a tag, and
-columns to their lists: a title and a description for search engines, say. The admin's README says how, under "Adding
+A package of its own, or the application, may add a box to the form of a post, a page, an entry of another type, a category or a
+tag, and columns to their lists: a title and a description for search engines, say. The admin's README says how, under "Adding
 to another package's screens", and it needs nothing from this one:
 
 ```rust
-app.admin().extend("posts", Seo);       // and "pages", "categories", "tags"
+app.admin().extend("posts", Seo);       // and "pages", "categories", "tags", and the key of a type that was added
 ```
 
 `site/src/seo.rs` in this repository is a whole one, with its table in `site/database/seo`, and `site/src/pages.rs`
@@ -1311,6 +1541,9 @@ let latest = published(Kind::Post).limit(10).get().await?;
 /// The same ten for a page that shows no body.
 let latest = published(Kind::Post).limit(10).in_brief().await?;
 ```
+
+A type that was added is read by the same functions, as `Kind::own("docs")`. What is at an address, for it or for several types at
+once, `find_by_path` says: see "[Where the site shows them](#where-the-site-shows-them)".
 
 **A list, a menu and a sitemap show no body: read them with `.in_brief()`.** It gives the same entries in the same
 order, by as many statements as `.get()` takes, each as a `Brief`: its key and kind, title, `public_slug`, excerpt, author,
@@ -1384,7 +1617,8 @@ stops the start.
   their old addresses lead to the new ones
   (`a_page_above_that_is_not_public_is_never_named`).
 - **`find_page` goes by the last part,** which no two public pages share. So a page that was moved is found at its old address
-  too, and `moved` says to send whoever asked there on to its `path`. What stood before the last part isn't judged: the answer
+  too, and `moved` says to send whoever asked there on to its `path`. So does the slug a page had before ("An address that an entry
+  had before"). What stood before the last part isn't judged: the answer
   is the same whether it named a page that isn't public or one that never was. It takes the path of an address as the request
   has it, percent-encoded or not.
 - **Two pages of one name have two slugs,** wherever they stand: the second `team` is `team-2`. WordPress lets them share one
@@ -1395,11 +1629,67 @@ stops the start.
   moment ("Left as it is"), more than ten under each other. Such a page is at its slug alone.
 
 `path_of` asks nothing for a page at the top and one short statement for any other: 0.04 to 0.4 ms, with 500 pages and with
-5,000. `find_page` is one statement for a page asked for at its path. A page under others that is asked for by its slug
-alone, as at an address it had before, takes that of `path_of` too. For more than one path ask `page_tree`: it is one statement for
-every public page there is, without its body or excerpt, in the order of the menu (`menu_order`, then the title), and takes up to
-3 ms for 500. A site with thousands keeps what it makes of them. In WordPress these are `get_page_by_path`,
-`get_page_uri`, and `get_pages` or `wp_list_pages`, whose HTML is the application's own here: `site/src/pages.rs` has a menu.
+5,000. `find_page` is one statement for a page asked for at its path, and one more where nothing is there. A page under others
+that is asked for by its slug alone, as at an address it had before, takes that of `path_of` too. For more than one path ask
+`page_tree`: it is one statement for every public page there is, without its body or excerpt, in the order of the menu
+(`menu_order`, then the title), and takes up to 3 ms for 500. A site with thousands keeps what it makes of them. In WordPress
+these are `get_page_by_path`, `get_page_uri`, and `get_pages` or `wp_list_pages`, whose HTML is the application's own here:
+`site/src/pages.rs` has a menu.
+
+### An address that an entry had before
+
+As in WordPress, whoever follows an old link finds the entry where it is now. The address that an entry had while it was public is
+kept as it ends: because the entry was renamed, moved, taken back or planned for later, in the admin or by a program that writes
+through the model. `find_page` and `find_by_path` answer `moved: true` for it, with the `path` that the entry has now:
+
+```rust
+/// `GET /blog/{slug}`
+pub async fn post(request: Request) -> laravel::Result<Response> {
+    let asked = request.path().strip_prefix("/blog/").unwrap_or_default();
+    let Some(Found { entry, path, moved, .. }) = find_by_path(&[Kind::Post], asked).await? else {
+        laravel::abort!(404);
+    };
+    if moved {
+        return Ok(Redirect::to(format!("/blog/{path}")).into_response());
+    }
+    // …
+}
+```
+
+`find_published` doesn't look there. It is for a page that wants the entry of that slug and nothing else.
+
+- **Send on with a redirect that no browser keeps,** as `Redirect::to` is one. An entry may have its old name again tomorrow, and a
+  browser that kept the way would go round in a circle.
+- **Every part of a path may be an old one:** after `guides` was renamed to `handbook`, `guides/install` leads to `handbook/install`
+  (`an_address_of_a_nested_type_leads_on_from_any_level`).
+- **An entry that is there has its address, whoever had it before.** And of two that had the same one after the other, the last has
+  it (`a_new_entry_takes_the_address_over_when_it_is_public`, `it_is_the_last_one_who_had_it`).
+- **Nobody is told of what isn't on the site now.** The old address of a draft, or of an entry in the Trash, is answered as one that
+  never was (`nobody_is_led_to_what_is_not_on_the_site`).
+- **An entry that is found costs nothing more,** and an address that leads nowhere one statement. A save that ends an address writes
+  one row (`it_is_one_statement_where_nothing_is_found_and_none_where_something_is`).
+- **Not kept:** the address of an entry that moves to the Trash, since it has the same slug when it comes back; of those that go up
+  as the one above them is deleted; what a query changes; and a slug with letters that no slug of this package has.
+
+### The way to an entry's form
+
+`edit_link` gives the address of an entry's form for somebody who is signed in and would be let in there, and `None` for everybody
+else. It is WordPress's `get_edit_post_link`, for an "Edit" on the entry's own page:
+
+```rust
+use otwdesign_admin::Access;
+use otwdesign_content::edit_link;
+
+let edit = match request.user::<User>().await? {
+    Some(user) => edit_link(&Access::for_user(&user).await?, &post).await?,
+    // A visitor who isn't signed in costs nothing.
+    None => None,
+};
+```
+
+It goes by the rules that the form goes by, for every type (`it_leads_to_the_form_of_whoever_may_open_it` opens the form for each
+role and each state), and asks the database nothing beside what `Access` read of the person. Don't keep a page with such a link for
+everybody.
 
 ### Categories and tags on the site
 
@@ -1514,6 +1804,42 @@ or by the filter (`a_body_is_stored_as_its_writer_may_write_it_and_the_rest_as_t
   entry, drafts included. They are also where a row of a type this version doesn't know is an error: the model
   can't read one, and the package's own screens and functions never ask for one.
 
+## Hearing of every change
+
+An application that keeps what it made of its content, a menu, a feed, a whole page, has to know when that is no longer true.
+`ContentChanged` is one event for every change of an entry, a category or a tag:
+
+```rust
+use laravel::event::Event;
+use otwdesign_content::{About, ContentChanged, Kind};
+
+.with_events(|events, _| {
+    events.listen(async |event: Event<ContentChanged>| {
+        if event.public && event.about == About::Entries(Kind::own("docs")) {
+            menus::forget().await?;
+        }
+
+        Ok(())
+    });
+})
+```
+
+It says what the change is `about`, the `ids` of what changed, what became of them (`change`: added, saved, trashed, restored or
+deleted), and whether a visitor may see a difference (`public`), which they don't where drafts alone changed.
+
+- **One change is one event,** however many entries it is about: a bulk action on a thousand posts is one, with a thousand keys
+  (`many_at_once_are_one_change`).
+- **Whatever makes the change tells of it:** the forms and the actions of the lists, a user's entries that are given to somebody
+  else, a file's address that is written anew in the texts, a post that is put under the default category, and a program that
+  writes through the model (`what_changes_behind_the_screens_is_told_of`).
+- **`listen` is told once the change is kept,** and never of one that wasn't. **`listen_at_dispatch` is told inside the change:** what
+  that listener writes is kept or undone with it, and where it fails the change is undone. So a mark that it sets is never missing
+  for a change that was made (`a_listener_inside_the_change_is_part_of_it`).
+- **A query tells nobody,** as everywhere in Laravel. An import that writes with `Entry::insert` says it itself, in the same
+  transaction: `ContentChanged::entries(Kind::Post, Change::Added, ids).dispatch().await?`.
+- **What changes along isn't named:** the entries under a category that is renamed, or those that stood under a deleted one.
+  Autosaves and earlier versions are no content, and the settings and menus of a site are nobody's entry.
+
 ## What a page costs
 
 Every admin page runs the admin's own two queries first: the signed-in user, and what they hold.
@@ -1554,6 +1880,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Restoring a version | 14: it reads the entry, the version and the person once, and saves |
 | Adding a page under another | 6 (7 on MySQL), as in 0.1.0: the line above the parent is read with nothing held, and nothing is held for it |
 | Saving a page where it is | as a post, and one more when it has a parent: whether that is a page that is there |
+| Changing the address of an entry that visitors can read: another slug, or a status that takes it off the site | one more, for the address it had |
 | Moving a page under another | 12 with other words, 11 without: the look (the line above the parent, and the levels under the page), the page and the line held in one statement, and the levels counted again behind the hold |
 | Moving entries to the Trash | 10 at most, and 11 for posts: one statement for each status among them |
 | Restoring pages, posts | 8, 9 |
@@ -1738,7 +2065,7 @@ Everything here runs on SQLite, PostgreSQL, MySQL and MariaDB, and the tests run
 MySQL 8.0.19 and MariaDB 10.6: its `upsert`, which its sessions in the database go through, fails on an earlier one.
 MySQL and MariaDB read `Publish` and `publish` as one text. A status and a kind are compared by their own spelling as
 well, so a row that something else stored under `Publish` is public on no database and is the draft described under "Statuses", and a
-row under a kind of its own is in neither screen. On SQLite one writer works at a time, whatever the rows.
+row under a kind of its own is on no screen. On SQLite one writer works at a time, whatever the rows.
 
 ### What a change holds
 
@@ -1750,6 +2077,16 @@ first, and each is written by its own. Held by the page they are under, they wou
 statement, the line of pages above its new parent: ten rows at most, each fetched by its key (see "Pages"). A page
 added under a parent holds nothing.
 
+- **In a nested type that was added, an entry that is added under another holds that one,** together with whoever else does the same,
+  so that none is left under one that is deleted in that moment (`a_chapter_deleted_while_others_go_under_it`). It is judged with
+  nothing held first, as a move is. And a deletion holds, with the entries it deletes and in the same statement, the ones above them
+  that take what stood there (`a_chapter_and_the_one_above_it_deleted_at_once`). Where one of them stands somewhere else by then, it
+  looks again (`a_chapter_deleted_while_a_program_changes_what_is_above_it`). Then it holds those that go up, in the order of their
+  keys, since each gets a name that is free one level up. Where somebody else takes that name in the same moment, the deletion begins
+  again and finds the next one (`a_name_taken_as_it_is_handed_up`). Two moves at once make no loop here either
+  (`chapters_moved_under_each_other`), and an entry that is published while the one above it moves is found where that one is then
+  (`a_chapter_published_while_the_one_above_it_changes`). Left as with pages: one that is added in the very moment of a move higher
+  up can stand eleven deep. It isn't on the site then, and its form says so.
 - **Categories and tags are held after the entry, in Spatie's `tags` table, in the order of their keys.** A save that
   changes a post's categories holds those it had and those it gets, and one that changes its tags those it is given
   and loses, with others who file posts (`for share`): posts filed under one category don't wait for each other. A
@@ -1920,10 +2257,10 @@ there is (see "Pages"):
 
 ## Deleting users
 
-Whoever deletes a user on the Users screen is told how much they wrote ("12 posts, 1 post in the Trash, 3 pages") and can give it
-to somebody else there. That is all of it: drafts, what is scheduled, the Trash, and rows this version doesn't know. Nothing
-else of an entry changes with it, its "last modified" neither. What the deleted user added in the very moment of the deletion
-can be missing from it, and stays as below.
+Whoever deletes a user on the Users screen is told how much they wrote ("12 posts, 1 post in the Trash, 3 pages", and the
+entries of each other type by its name) and can give it to somebody else there. That is all of it: drafts, what is scheduled,
+the Trash, and rows this version doesn't know. Nothing else of an entry changes with it, its "last modified" neither. What the
+deleted user added in the very moment of the deletion can be missing from it, and stays as below.
 
 Otherwise, and wherever else a user is deleted, an entry keeps its author's key: it stays, with a dash for the author, and is
 still an editor's to open and to give to somebody. So do the versions they wrote, with a dash for the name, whoever has the
@@ -1942,10 +2279,10 @@ somebody when you delete a user.
 
 ## Not in this version
 
-Categories and tags of pages; quick edit; the most used categories; choosing
-which category is the default; merging tags; names in more than one language; a featured image for many entries at once; a
-version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in the browser
-for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
+Categories and tags of pages and of types that were added; a type that somebody makes up in the admin; quick edit; the most used
+categories; choosing which category is the default; merging tags; names in more than one language; a featured image for many
+entries at once; a version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in
+the browser for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
 package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; a
 preview of categories, tags or an image that aren't saved yet; sticky posts; page templates.
 
@@ -1966,16 +2303,16 @@ port, `cargo fmt`, `cargo clippy`, the Rust
 tests on SQLite, PostgreSQL, MySQL and MariaDB, and a check of requests sent at the same moment
 (`tests/concurrency.py`) against the small application in `site/` on each of the three servers, and the browser tests
 in `e2e/`, in Chromium, Firefox and WebKit. What a migration and a
-change ask of their server, the history of an entry included, is run on PostgreSQL 11 as well, and all of the Rust tests
-on MySQL 8.0.19 and MariaDB 10.6: the oldest versions the package was run on. If a server ends in the middle of them, the
-script says so as its reason, with the server's last words. The package and that application are checked with the oldest
-Rust that `Cargo.toml` promises (`tests/oldest-rust.sh`), which rustup installs beside the newest: without it the script
+change ask of their server, the history of an entry and the look-ups of nested types included, is run on PostgreSQL 11 as
+well, and all of the Rust tests on MySQL 8.0.19 and MariaDB 10.6: the oldest versions the package was run on. If a server ends
+in the middle of them, the script says so as its reason, with the server's last words. The package and that application are
+checked with the oldest Rust that `Cargo.toml` promises (`tests/oldest-rust.sh`), which rustup installs beside the newest: without it the script
 stops and says how. The servers are containers from
 `tests/databases.yml`: the Compose project `content-tests`, on ports 54771, 54772 (PostgreSQL 11), 33771, 33772, 33773
 (MariaDB 10.6) and 33774 (MySQL 8.0.19) of this machine. The image of MySQL 8.0.19 is for `amd64` alone; on another
 processor Docker has to translate it. No variable names another project or port.
 
-Fifteen of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Twenty-three of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
@@ -1983,8 +2320,11 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `categories_moved_under_each_other`, `one_new_tag_typed_on_many_posts_at_once`, `a_page_deleted_while_its_child_pages_are_changed`,
 `a_parent_that_is_refused_holds_nothing`, `allowed_adds_beside_an_editors_moves`,
 `moves_beside_an_editors_bulk_actions`, `pages_moved_under_each_other`,
-`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once` and
-`what_somebody_types_keeps_nobody_waiting`.
+`saves_of_one_entry_at_once_leave_every_version`, `two_windows_and_a_save_at_once`,
+`what_somebody_types_keeps_nobody_waiting`, `a_post_is_saved_while_a_category_is_deleted_slowly`,
+`a_chapter_deleted_while_others_go_under_it`, `a_chapter_and_the_one_above_it_deleted_at_once`,
+`a_chapter_deleted_while_a_program_changes_what_is_above_it`, `a_name_taken_as_it_is_handed_up`,
+`a_chapter_published_while_the_one_above_it_changes`, `chapters_moved_under_each_other` and `types_at_one_address_at_once`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
 SQLite and a reading of what the crate would publish. It leaves out one test, which waits for real minutes

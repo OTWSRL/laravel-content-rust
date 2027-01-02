@@ -400,7 +400,8 @@ LIST
 step "What a migration and a change ask of their server, on PostgreSQL 11"
 if here; then
     tests_on postgres11 postgres://postgres@127.0.0.1:54772 \
-        --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind
+        --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind \
+        --test old_addresses --test nested
 fi
 step "Rust tests on MariaDB 10.6"
 if here; then tests_on mariadb106 mariadb://root@127.0.0.1:33773 --workspace; fi

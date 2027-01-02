@@ -10,7 +10,7 @@ mod old_addresses;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use common::server::with_a_database;
+use common::server::{with_a_database, with_any_site};
 use common::types::{doc, having, nested_docs, set, under};
 use common::*;
 use laravel::db::{self, AssertSqlSafe, col, values};
@@ -702,6 +702,50 @@ async fn a_run_that_was_cut_short_is_made_good_wherever_it_ended() -> laravel::R
 
         Ok(())
     })
+    .await
+}
+
+/// Before `migrate` has run whoever asks for what is there finds it, and what needs the table is an error with nothing changed: an
+/// address that leads nowhere, and a save that ends one.
+#[laravel::test]
+async fn before_the_migration_only_what_needs_the_table_fails() -> laravel::Result<()> {
+    let _alone = SERVER.lock().await;
+    with_any_site(
+        "content_old_not_yet",
+        |app| app,
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let id = plant(
+                Kind::Page,
+                &eve,
+                "Team",
+                Status::Publish,
+                moment("2026-12-01T00:00:00Z"),
+            )
+            .await?
+            .id;
+            let eves = enter(app, "Eve").await;
+            without().await?;
+            assert!(find_page("team").await?.is_some_and(|found| !found.moved));
+            assert!(find_published(Kind::Page, "nobody").await?.is_none());
+            assert!(find_page("nobody").await.is_err());
+            saves(app, &eves, "pages", id, &[("title", "The team")]).await;
+
+            let edit = format!("/admin/pages/{id}/edit");
+            let typed = [("title", "People"), ("slug", "people"), ("status", "publish")];
+            save(app, &eves, "pages", id, &typed).await.assert_status(500);
+            let entry = stored(id).await?.expect("it is there");
+            assert_eq!((&*entry.title, &*entry.slug), ("The team", "team"));
+            app.get(&edit).with_cookies_from(&eves).await.assert_ok();
+
+            app.command("migrate --force").await.assert_exit_code(0);
+            assert!(find_page("nobody").await?.is_none());
+            saves(app, &eves, "pages", id, &[("slug", "people")]).await;
+            assert_eq!(at(&[Kind::Page], "team").await?, "→ people");
+
+            Ok(())
+        },
+    )
     .await
 }
 

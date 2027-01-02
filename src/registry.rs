@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use laravel::container::Registrar;
 use laravel::prelude::*;
-use otwdesign_admin::SiteAddress;
+use otwdesign_admin::{Invalid, SiteAddress};
 
+use crate::check::{Check, Unsaved};
 use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
 use crate::on_site::{Page, in_the_log};
@@ -39,6 +40,10 @@ pub struct ContentType {
     pub(crate) address: Option<Cow<'static, str>>,
     /// What the site's page draws one with, for a type that was added. What was handed to the provider comes before it.
     pub(crate) page: Option<Page>,
+    /// Whether a program writes the entries, and nobody in the admin: see [`read_only`](Self::read_only).
+    pub(crate) read_only: bool,
+    /// What says whether an entry may be saved, for a type that was added. What was handed to the provider comes before it.
+    pub(crate) check: Option<Check>,
 }
 
 static POSTS: ContentType = ContentType {
@@ -51,6 +56,8 @@ static POSTS: ContentType = ContentType {
     nested: false,
     address: None,
     page: None,
+    read_only: false,
+    check: None,
 };
 
 static PAGES: ContentType = ContentType {
@@ -63,6 +70,8 @@ static PAGES: ContentType = ContentType {
     nested: true,
     address: None,
     page: None,
+    read_only: false,
+    check: None,
 };
 
 impl fmt::Debug for ContentType {
@@ -120,6 +129,8 @@ impl ContentType {
             nested: false,
             address: None,
             page: None,
+            read_only: false,
+            check: None,
         }
     }
 
@@ -180,6 +191,55 @@ impl ContentType {
         Answer: IntoResponse,
     {
         self.page = Some(Page::of(page));
+        self
+    }
+
+    /// Hands over the function that says whether an entry may be saved, each time somebody saves or adds one in the admin. What it
+    /// refuses isn't saved, and the person is told why with everything they typed still there: at the field it is about, or above
+    /// the form ([`Invalid::form`]).
+    ///
+    /// ```ignore
+    /// ContentType::new("docs", "Docs").checks(async |doc: Unsaved| {
+    ///     Ok(match links::first_that_leads_nowhere(&doc.body).await? {
+    ///         Some(link) => Err(Invalid::field("body", format!("The link to {link} leads nowhere."))),
+    ///         None => Ok(()),
+    ///     })
+    /// })
+    /// ```
+    ///
+    /// A field is named by its key: `title`, `slug`, `body`, `excerpt`, `status`, `published_at`, and for a nested type `parent`.
+    ///
+    /// **It is asked before anything is held,** once for each save. So it may read what it likes and take its time, within that of
+    /// the request, and nobody waits for it but whoever is saving. What it read can have changed by the time the entry is stored: a
+    /// rule that has to hold in that moment belongs to the database, or to a listener inside the change
+    /// ([`ContentChanged`](crate::ContentChanged)).
+    ///
+    /// **It is asked about what somebody sends in the form,** an earlier version that is put back among it. Nobody asks it about what
+    /// is kept while they type, about the actions of the list, or about what a program writes. Where it fails nothing is saved
+    /// either, and the log says why.
+    #[must_use]
+    pub fn checks<F, Answer>(mut self, check: F) -> Self
+    where
+        F: Fn(Unsaved) -> Answer + Send + Sync + 'static,
+        Answer: Future<Output = laravel::Result<Result<(), Invalid>>> + Send + 'static,
+    {
+        self.check = Some(Check::of(check));
+        self
+    }
+
+    /// The entries are written by a program and by nobody in the admin: a reference that is made from the source, texts that are
+    /// kept in files. They are listed there and opened as those of any type are, and nothing changes one: there is no "Add" and no
+    /// Trash, and the form shows each field as it is. What other packages have on that form, a note or a picture to go with the
+    /// text, is saved there still, and told of as a change of the entry ([`ContentChanged`](crate::ContentChanged)).
+    ///
+    /// The program writes through the model ([`create!`](laravel::model::create), [`update!`](laravel::model::update),
+    /// `entry.delete()`), which sees to an entry's address, to the one it had before and to the event.
+    ///
+    /// Two things that are about something else still write to such an entry. Whoever deletes a user can give what that user wrote
+    /// to somebody else, and a file that is given another address has it written anew in every text it stands in.
+    #[must_use]
+    pub const fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 
