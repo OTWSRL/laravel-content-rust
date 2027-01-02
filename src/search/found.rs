@@ -47,7 +47,7 @@ const KEYS: u64 = 1_000;
 pub fn search_for(text: &str) -> SearchFor {
     SearchFor {
         question: Question::of(text),
-        kind: None,
+        kinds: Vec::new(),
         each: EACH,
     }
 }
@@ -60,15 +60,17 @@ pub fn search_for(text: &str) -> SearchFor {
 #[derive(Debug, Clone)]
 pub struct SearchFor {
     question: Question,
-    kind: Option<Kind>,
+    /// The types that were named. Where that is none, every one is looked in.
+    kinds: Vec<Kind>,
     each: u64,
 }
 
 impl SearchFor {
-    /// Only the entries of `kind`. Of a type that isn't searched nothing is found.
+    /// Only the entries of `kind`, and of each other type that is named this way. Of a type that isn't searched nothing is
+    /// found.
     #[must_use]
-    pub const fn kind(mut self, kind: Kind) -> Self {
-        self.kind = Some(kind);
+    pub fn kind(mut self, kind: Kind) -> Self {
+        self.kinds.push(kind);
         self
     }
 
@@ -101,7 +103,7 @@ impl SearchFor {
     /// Fails with [`SearchIsBusy`](crate::SearchIsBusy) where there are too many searches at the moment, where the application
     /// has no search, and with the database's error when a statement fails.
     pub async fn page(self, number: u64) -> laravel::Result<Option<SearchResults>> {
-        let (kinds, now) = (self.kinds().await?, laravel::now().timestamp());
+        let (kinds, now) = (self.types().await?, laravel::now().timestamp());
         if !(1..=PAGES).contains(&number) {
             return Ok(None);
         }
@@ -156,7 +158,7 @@ impl SearchFor {
     ///
     /// Fails as [`page`](Self::page) does.
     pub async fn keys(self) -> laravel::Result<Matches> {
-        let (kinds, now) = (self.kinds().await?, laravel::now().timestamp());
+        let (kinds, now) = (self.types().await?, laravel::now().timestamp());
         let question = self.question;
         if question.is_empty() || kinds.is_empty() {
             return Ok(Matches::none(question));
@@ -166,7 +168,7 @@ impl SearchFor {
     }
 
     /// The types that are looked in: those that are searched now, whatever was when an entry was written.
-    async fn kinds(&self) -> laravel::Result<Vec<Kind>> {
+    async fn types(&self) -> laravel::Result<Vec<Kind>> {
         let registry = laravel::resolve::<Registry>().await?;
         if registry.search.is_none() {
             return Err(laravel::Error::msg(
@@ -177,7 +179,7 @@ impl SearchFor {
 
         Ok(registry
             .searched()
-            .filter(|kind| self.kind.is_none_or(|only| only == *kind))
+            .filter(|kind| self.kinds.is_empty() || self.kinds.contains(kind))
             .collect())
     }
 }

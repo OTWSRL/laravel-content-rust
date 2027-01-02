@@ -4,17 +4,15 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::searching::content;
+use common::searching::{InTheWay, content};
 use common::server::with_any_host;
 use common::types::under;
 use common::*;
-use laravel::db::{self, AssertSqlSafe};
+use laravel::db;
 use laravel::http::StatusCode;
 use laravel::task;
 use laravel::testing::prelude::*;
 use otwdesign_content::{Kind, Search, SearchIsBusy, search_for};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 const SAID: &str = "There are too many searches at the moment. Try again in a moment.";
@@ -56,61 +54,6 @@ async fn find() -> laravel::Result<String> {
 
 async fn total() -> laravel::Result<u64> {
     Ok(search_for("garden").keys().await?.total)
-}
-
-async fn run(sql: &str) -> laravel::Result<()> {
-    db::default_connection()?
-        .query(AssertSqlSafe(sql.to_owned()))
-        .unprepared()
-        .await
-        .map(drop)
-}
-
-/// What keeps every search from its end: somebody else has the table, or on SQLite, where a reader waits for nobody, the
-/// entries are more than anything can count.
-struct InTheWay(Option<(oneshot::Sender<()>, JoinHandle<laravel::Result<()>>)>);
-
-impl InTheWay {
-    async fn of_every_search() -> laravel::Result<Self> {
-        if driver() == "sqlite" {
-            run("alter table content_entries rename to content_entries_kept").await?;
-            run(
-                "create view content_entries as select rowid, * from content_entries_kept where \
-                 (with recursive n (i) as (select 1 union all select i + 1 from n) select count(*) from n) > 0",
-            )
-            .await?;
-            return Ok(Self(None));
-        }
-        let (let_go, waits) = oneshot::channel::<()>();
-        let (is_held, held) = oneshot::channel::<()>();
-        let holds = task::spawn(async {
-            db::transaction(async |tx| {
-                let (hold, end) = if driver() == "postgres" {
-                    ("lock table content_search in access exclusive mode", "select 1")
-                } else {
-                    ("lock tables content_search write", "unlock tables")
-                };
-                tx.query(hold).unprepared().await?;
-                let _ = is_held.send(());
-                let _ = waits.await;
-                tx.query(end).unprepared().await.map(drop)
-            })
-            .await
-        });
-        held.await.expect("it is held");
-
-        Ok(Self(Some((let_go, holds))))
-    }
-
-    async fn goes_away(self) -> laravel::Result<()> {
-        let Some((let_go, holds)) = self.0 else {
-            run("drop view content_entries").await?;
-            return run("alter table content_entries_kept rename to content_entries").await;
-        };
-        let _ = let_go.send(());
-
-        holds.await?
-    }
 }
 
 /// How many statements about the search are on their way at the server.

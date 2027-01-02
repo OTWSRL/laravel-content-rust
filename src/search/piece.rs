@@ -300,6 +300,10 @@ mod tests {
                 "a content_<mark>menu</mark>_<mark>items</mark> b",
             ),
             ("menu_items", "a menu_items b", "a <mark>menu_items</mark> b"),
+            ("menu_it", "a menu_items b", "a <mark>menu_items</mark> b"),
+            ("menuit", "a menu_items b", "a <mark>menu_items</mark> b"),
+            ("menu", "a menu_items b", "a <mark>menu</mark>_items b"),
+            ("men", "a menu_items b", "a <mark>menu</mark>_items b"),
             ("wpquery", "new WP_Query()", "new <mark>WP_Query</mark>()"),
             // By two characters, and by one that stands where it does.
             ("京都", "東京都庁", "東<mark>京都</mark>庁"),

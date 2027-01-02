@@ -93,7 +93,7 @@ impl Words {
         let mut pair = String::new();
         each_word(text, |word, at| {
             let word = match word {
-                Read::Word(word) | Read::Part(word) | Read::Joined(word) => word,
+                Read::Word(word) | Read::Part(word) | Read::Joined(word, _) => word,
                 Read::Pair(first, second, _) => {
                     pair.clear();
                     pair.extend([first, second]);

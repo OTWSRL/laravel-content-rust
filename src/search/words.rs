@@ -30,8 +30,9 @@ pub(crate) enum Read<'a> {
     Word(&'a str),
     /// A part of the word that was handed out before it: a capital within a word begins another.
     Part(&'a str),
-    /// The words that were handed out before it in one, where nothing but signs stands between them.
-    Joined(&'a str),
+    /// The words that were handed out before it in one, where nothing but signs stands between them, and how long the first of
+    /// them is.
+    Joined(&'a str, usize),
     /// Two characters side by side, and where the second of them begins.
     Pair(char, char, usize),
     /// The last character of a row without spaces, by itself: nothing stands behind it. `alone` where nothing stands before
@@ -80,6 +81,8 @@ struct Name {
     room: usize,
     place: Range<usize>,
     words: usize,
+    /// How long the first of them is, in bytes.
+    first: usize,
     /// The signs behind the last of them.
     signs: usize,
 }
@@ -289,7 +292,7 @@ impl<T: FnMut(Read<'_>, Range<usize>) -> ControlFlow<()>> Reader<T> {
         self.end_of_word(false)?;
         let is_one = self.name.words > 1;
         let flow = if is_one {
-            (self.take)(Read::Joined(&self.name.text), self.name.place.clone())
+            (self.take)(Read::Joined(&self.name.text, self.name.first), self.name.place.clone())
         } else {
             ControlFlow::Continue(())
         };
@@ -322,6 +325,9 @@ impl Name {
             self.text.extend(word.chars().take(self.room));
         }
         self.room = self.room.saturating_sub(letters);
+        if self.words == 0 {
+            self.first = self.text.len();
+        }
         self.place.end = place.end;
         self.words += 1;
         self.signs = 0;
@@ -396,7 +402,7 @@ mod tests {
         let mut all = Vec::new();
         each_word(text, |word, place| {
             let word = match word {
-                Read::Word(word) | Read::Part(word) | Read::Joined(word) => word.to_owned(),
+                Read::Word(word) | Read::Part(word) | Read::Joined(word, _) => word.to_owned(),
                 Read::Pair(first, second, _) => format!("{first}{second}"),
                 Read::Last { character, .. } => character.to_string(),
             };

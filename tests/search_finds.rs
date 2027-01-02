@@ -5,7 +5,7 @@ mod common;
 use std::sync::{Arc, Mutex, Once};
 
 use common::log::{keep_the_log, logged};
-use common::searching::{content, having_word, rows};
+use common::searching::{content, having_word, post, rows};
 use common::server::{another_host, with_any_host};
 use common::types::{counted, doc, docs, nested_docs, set, under};
 use common::*;
@@ -13,7 +13,7 @@ use laravel::db;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use otwdesign_content::{ContentType, Entry, Kind, Search, SearchFor, Status, search_for};
+use otwdesign_content::{ContentType, Kind, Search, SearchFor, Status, search_for};
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 
@@ -54,14 +54,6 @@ async fn found(typed: &str) -> laravel::Result<Vec<String>> {
     assert_eq!(titles.len() as u64, total, "of {typed}");
 
     Ok(titles)
-}
-
-/// A public post with this title and text.
-async fn post(author: &Account, title: &str, body: &str) -> laravel::Result<Entry> {
-    let mut post = under(Kind::Post, author, title, None).await?;
-    update!(post { body: body }).await?;
-
-    Ok(post)
 }
 
 #[laravel::test]
@@ -171,6 +163,11 @@ async fn only_the_types_that_are_searched_now_are_looked_in() -> laravel::Result
             assert_eq!(of(search_for("garden").kind(kind)).await?.0, titles, "{}", kind.name());
             assert_eq!(search_for("garden").kind(kind).keys().await?.ids.len(), titles.len());
         }
+
+        let of_two = search_for("garden").kind(doc()).kind(Kind::Page);
+        assert_eq!(of(of_two).await?.0, ["The garden of docs", "The garden of page"]);
+        let one_of_them = search_for("garden").kind(Kind::own("gone")).kind(Kind::Page);
+        assert_eq!(of(one_of_them).await?.1, 1);
 
         // A program gives an entry a type that isn't searched, and takes it back.
         let mut garden = titled("The garden of docs").await?;

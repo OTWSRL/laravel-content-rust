@@ -75,7 +75,7 @@ impl Question {
             let word = match read {
                 // A name is looked for as it was typed. That it has parts is known from the text it is in.
                 Read::Part(_) => return ControlFlow::Continue(()),
-                Read::Joined(name) => {
+                Read::Joined(name, _) => {
                     add(&mut names, name);
                     last = last.take().map(|(word, _)| (word, Some(name.to_owned())));
 
@@ -210,8 +210,14 @@ impl Question {
     /// at `place`.
     pub(crate) fn finds(&self, read: Read<'_>, place: Range<usize>) -> Option<(usize, Range<usize>)> {
         let mut both = [0; 8];
+        // What the first word of a name begins with was found in that, and the rest of the name has nothing to do with it.
+        let mut longer_than = 0;
         let (word, second) = match read {
-            Read::Word(word) | Read::Part(word) | Read::Joined(word) => (word, None),
+            Read::Word(word) | Read::Part(word) => (word, None),
+            Read::Joined(name, first) => {
+                longer_than = first;
+                (name, None)
+            }
             Read::Pair(first, second, at) => {
                 let begins = first.encode_utf8(&mut both).len();
                 let ends = begins + second.encode_utf8(&mut both[begins..]).len();
@@ -220,11 +226,7 @@ impl Question {
             Read::Last { character, .. } => (&*character.encode_utf8(&mut both), None),
         };
         let found = self.words.iter().chain(&self.names).position(|asked| {
-            if asked.begins {
-                word.starts_with(&asked.word)
-            } else {
-                word == asked.word
-            }
+            word == asked.word || asked.begins && asked.word.len() > longer_than && word.starts_with(&asked.word)
         })?;
         // One character was typed, and the one beside it wasn't.
         let ends = second.filter(|_| self.words.get(found).is_some_and(|asked| is_one_of_a_row(&asked.word)));
