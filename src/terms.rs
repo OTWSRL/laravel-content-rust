@@ -27,6 +27,7 @@ use spatie_tags::{Tag, Taggable};
 use crate::actor::{self, Door, Entered};
 use crate::bulk::heir;
 use crate::capability::MANAGE_CATEGORIES;
+use crate::changes::{self, Change, ContentChanged};
 use crate::entry::{Kind, Loose, TABLE, driver, of_kind, public_at};
 use crate::filing::{self, Kept, Made, Renamed, same_name};
 use crate::form::{self, entry_id};
@@ -587,6 +588,7 @@ async fn add<U: AdminUser>(kind: TermKind, entered: &Entered, asked: &Asked) -> 
     let made = filing::make(kind, &asked.name, filing::next_place().await?, kept).await?;
     entered.boxes.save(made.id).await?;
     done.made.push(made);
+    changes::terms_made(&done.made).await?;
 
     Ok(done)
 }
@@ -667,6 +669,8 @@ async fn save<U: AdminUser>(
     }
     entered.boxes.save(id).await?;
     done.changed = Some(id);
+    changes::terms_made(&done.made).await?;
+    ContentChanged::terms(kind, Change::Saved, [id]).tell().await?;
 
     Ok(Some(done))
 }
@@ -814,6 +818,10 @@ async fn delete<U: AdminUser>(kind: TermKind, ids: &BTreeSet<i64>, entered: &Ent
     }
     delete_tags(&done.deleted).await?;
     Boxes::gone(kind.noun().1, &done.deleted).await?;
+    changes::terms_made(&done.made).await?;
+    ContentChanged::terms(kind, Change::Deleted, done.deleted.iter().copied())
+        .tell()
+        .await?;
 
     Ok(done)
 }

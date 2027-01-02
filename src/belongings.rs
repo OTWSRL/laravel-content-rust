@@ -1,11 +1,14 @@
 //! What people have written, for the page that asks once more before they are deleted: how much it is, and who gets it.
 
+use std::collections::BTreeMap;
+
 use laravel::db::{self, IntoExpr, col};
 use otwdesign_admin::{Belongings, Given, Person, Piece};
 
 use crate::actor::spelled;
 use crate::bulk::holds_what_it_passes;
-use crate::entry::{Entry, Loose, TABLE, binned, of_kind};
+use crate::changes::{self, Change};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE, binned, of_kind};
 use crate::registry::{Registry, Type};
 
 /// The entries of the package, whatever type they are of.
@@ -18,6 +21,14 @@ struct Counted {
     kind: Loose<String>,
     in_trash: Loose<bool>,
     entries: i64,
+}
+
+/// One that is given to somebody else.
+#[derive(db::FromRow)]
+struct Theirs {
+    id: i64,
+    kind: Loose<String>,
+    status: Loose<String>,
 }
 
 impl Belongings for Written {
@@ -62,14 +73,17 @@ impl Belongings for Written {
         if let Some(behind) = behind {
             theirs = theirs.filter(Entry::id.gt(behind));
         }
-        let ids: Vec<i64> = theirs
+        let theirs: Vec<Theirs> = theirs
             .order_by(Entry::id.asc())
             .limit(piece.at_most() as u64)
-            .pluck(Entry::id)
+            .select([col("id"), col("status")])
+            .add_select([col("type").alias("kind")])
+            .get()
             .await?;
-        if ids.is_empty() {
+        if theirs.is_empty() {
             return Ok(Given::all(0));
         }
+        let ids: Vec<i64> = theirs.iter().map(|one| one.id).collect();
         let place = ids.clone();
         // By their keys, as every write of entries: see `bulk::by_key`.
         let given = if holds_what_it_passes() {
@@ -87,6 +101,17 @@ impl Belongings for Written {
         }
         .update()
         .await?;
+        // One of a type that this application doesn't know is nobody's to hear of.
+        let mut by_kind: BTreeMap<Kind, Vec<&Theirs>> = BTreeMap::new();
+        for one in &theirs {
+            if let Some(kind) = Kind::named(&one.kind.0) {
+                by_kind.entry(kind).or_default().push(one);
+            }
+        }
+        for (kind, these) in by_kind {
+            let published = these.iter().any(|one| one.status.0 == Status::Publish.name());
+            changes::entries(kind, Change::Saved, these.iter().map(|one| one.id), published).await?;
+        }
 
         Ok(piece.given(given, &place))
     }

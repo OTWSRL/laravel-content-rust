@@ -26,7 +26,8 @@ use spatie_tags::{Tag, Taggable};
 
 use crate::actor;
 use crate::bulk::rows_held_by_key;
-use crate::entry::{Kind, TABLE, driver, of_kind};
+use crate::changes::{self, Change};
+use crate::entry::{Kind, Loose, Status, TABLE, driver, of_kind};
 use crate::filing::{self, LeftBehind, Made};
 use crate::mending;
 use crate::on_each;
@@ -590,12 +591,17 @@ pub(crate) async fn rested(began: Instant, rests: bool) -> laravel::Result<Insta
 /// how many they were, and that category where it had to be made. What it holds, and in which order, is what
 /// a save of each holds: the posts, and then the category.
 async fn file(posts: &[i64]) -> laravel::Result<(usize, Option<Made>)> {
-    let mut posts: BTreeSet<i64> = rows_held_by_key(Kind::Post, posts.to_vec())
-        .select(["id"])
-        .pluck::<i64>("id")
-        .await?
-        .into_iter()
-        .collect();
+    #[derive(db::FromRow)]
+    struct Post {
+        id: i64,
+        status: Loose<String>,
+    }
+
+    let held: Vec<Post> = rows_held_by_key(Kind::Post, posts.to_vec())
+        .select(["id", "status"])
+        .get()
+        .await?;
+    let mut posts: BTreeSet<i64> = held.iter().map(|post| post.id).collect();
     for categorised in term::categorised(&posts, &[]).await? {
         posts.remove(&categorised);
     }
@@ -606,13 +612,18 @@ async fn file(posts: &[i64]) -> laravel::Result<(usize, Option<Made>)> {
         Some(default) => (default, None),
         None => filing::make_default().await?,
     };
-    let held = term::held(term::rows_by_key([default].into()).shared_lock()).await?;
-    if held.get(&default) != Some(&TermKind::Category) {
+    let is = term::held(term::rows_by_key([default].into()).shared_lock()).await?;
+    if is.get(&default) != Some(&TermKind::Category) {
         return Err(BeginAgain.into());
     }
     for post in &posts {
         Taggable::<Tag>::for_model(CARRIER, *post).attach(&[default]).await?;
     }
+    let published = held
+        .iter()
+        .any(|post| posts.contains(&post.id) && post.status.0 == Status::Publish.name());
+    changes::terms_made(made.as_slice()).await?;
+    changes::entries(Kind::Post, Change::Saved, posts.iter().copied(), published).await?;
 
     Ok((posts.len(), made))
 }

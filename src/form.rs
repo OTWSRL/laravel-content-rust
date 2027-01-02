@@ -21,6 +21,7 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 use crate::actor::{self, Actor, Door, Entered};
 use crate::author::{self, AUTHOR, AUTHOR_ID, NO_AUTHOR};
 use crate::bulk::rows_held_by_key;
+use crate::changes::{self, Change};
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
 };
@@ -1616,20 +1617,23 @@ async fn add<U: AdminUser>(
         Ok(asked) => asked,
         Err(invalid) => return Ok(Err(invalid)),
     };
-    let entry = create!(Entry {
-        kind: kind,
-        title: value(values, TITLE),
-        slug: slug,
-        body: value(values, BODY),
-        excerpt: value(values, EXCERPT),
-        status: asked,
-        // Whoever is signed in, unless they may edit other people's and chose somebody.
-        author_id: author_id,
-        parent_id: parent_id,
-        menu_order: menu_order,
-        featured_media: featured_media,
-        published_at: date,
-        month: zone.month(date),
+    let entry = changes::told_by_the_door(async {
+        create!(Entry {
+            kind: kind,
+            title: value(values, TITLE),
+            slug: slug,
+            body: value(values, BODY),
+            excerpt: value(values, EXCERPT),
+            status: asked,
+            // Whoever is signed in, unless they may edit other people's and chose somebody.
+            author_id: author_id,
+            parent_id: parent_id,
+            menu_order: menu_order,
+            featured_media: featured_media,
+            published_at: date,
+            month: zone.month(date),
+        })
+        .await
     })
     .await?;
     // The body is read back where it was written, whoever wrote it. Where the row holds
@@ -1656,6 +1660,8 @@ async fn add<U: AdminUser>(
         Changed::default()
     };
     entered.boxes.save(entry.id).await?;
+    changes::terms_made(&filed.made).await?;
+    changes::entries(kind, Change::Added, [entry.id], asked == Status::Publish).await?;
 
     Ok(Ok((entry, filed)))
 }
@@ -2095,6 +2101,14 @@ async fn save<U: AdminUser>(
     // Also where this save changed nothing of the entry: its row is held all the same, so of two saves of one box the
     // second finds what the first one stored.
     entered.boxes.save(entry.id).await?;
+    changes::terms_made(&filed.made).await?;
+    changes::entries(
+        kind,
+        Change::Saved,
+        [entry.id],
+        was_published || asked == Status::Publish,
+    )
+    .await?;
 
     Ok(Saved::Done {
         actor: actor.id,

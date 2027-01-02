@@ -7,7 +7,8 @@ use laravel::db::{self, Builder, Transaction, col};
 use otwdesign_admin::{Piece, Text, Texts, stored_as_written};
 
 use crate::actor::change;
-use crate::entry::{Entry, Loose, TABLE};
+use crate::changes::{self, Change, ContentChanged};
+use crate::entry::{Entry, Kind, Loose, Status, TABLE};
 use crate::history::{AUTOSAVES, REVISIONS, key_of, mark_of};
 use crate::registry::Registry;
 use crate::term::{TERMS, TermKind};
@@ -191,13 +192,40 @@ impl Texts for Written {
     }
 }
 
-/// The three texts of an entry, of a version or of an autosave, held; and the mark they were written under.
+/// The three texts of an entry, of a version or of an autosave, held; the mark they were written under; and of an entry what it
+/// is, for whoever hears that it was rewritten.
 #[derive(db::FromRow)]
 struct Held {
     title: Loose<String>,
     body: Loose<String>,
     excerpt: Loose<String>,
     written_mark: Loose<Option<i64>>,
+    kind: Loose<String>,
+    status: Loose<String>,
+}
+
+/// The description of a category or a tag, held.
+#[derive(db::FromRow)]
+struct Described {
+    description: Loose<String>,
+    kind: Loose<String>,
+}
+
+/// Tells that the text of the row `id` of `table` was rewritten, which is `kind` and stands as `status`, inside the change. An
+/// earlier version and an autosave are no content.
+async fn told(table: &str, id: &str, (kind, status): (&str, &str)) -> laravel::Result<()> {
+    if table == TABLE
+        && let Some(kind) = Kind::named(kind)
+    {
+        return changes::entries(kind, Change::Saved, [id.parse()?], status == Status::Publish.name()).await;
+    }
+    if table == TERMS
+        && let Some(kind) = TermKind::named(kind)
+    {
+        return ContentChanged::terms(kind, Change::Saved, [id.parse()?]).tell().await;
+    }
+
+    Ok(())
 }
 
 /// Writes `new` where the row says `was`, inside a transaction. `false` where it says something else by now.
@@ -207,37 +235,43 @@ struct Held {
 /// version would be shown to nobody, and nobody would be known to have written the entry.
 async fn write(tx: &mut Transaction<'_>, column: Column, row: &str, (was, new): (&str, &str)) -> laravel::Result<bool> {
     let held = column.row(row)?.lock_for_update();
-    let (says, change) = if column.table == TERMS {
-        (
-            held.value::<Loose<String>>(column.name).await?.map(|text| text.0),
-            db::Values::new(),
-        )
+    let (says, change, is) = if column.table == TERMS {
+        let held: Option<Described> = held.select(["description", "kind"]).first().await?;
+        let Some(held) = held else {
+            return Ok(false);
+        };
+
+        (held.description.0, db::Values::new(), (held.kind.0, String::new()))
     } else {
+        let [kind, status] = match column.table {
+            TABLE => ["type", "status"].map(|column| db::expr(col(column))),
+            _ => [db::raw!("''"), db::raw!("''")].map(db::expr),
+        };
         let held: Option<Held> = held
             .select(["title", "body", "excerpt", "written_mark"])
+            .add_select([kind.alias("kind"), status.alias("status")])
             .first()
             .await?;
-        match held {
-            Some(mut held) => {
-                let was_theirs = held.written_mark.0 == Some(mark_of(&held.title.0, &held.body.0, &held.excerpt.0));
-                let text = match column.name {
-                    "title" => &mut held.title.0,
-                    "body" => &mut held.body.0,
-                    _ => &mut held.excerpt.0,
-                };
-                let says = std::mem::replace(text, new.to_owned());
-                let mark = mark_of(&held.title.0, &held.body.0, &held.excerpt.0);
-                let change = if was_theirs {
-                    db::values! { written_mark: mark }
-                } else {
-                    db::Values::new()
-                };
-                (Some(says), change)
-            }
-            None => (None, db::Values::new()),
-        }
+        let Some(mut held) = held else {
+            return Ok(false);
+        };
+        let was_theirs = held.written_mark.0 == Some(mark_of(&held.title.0, &held.body.0, &held.excerpt.0));
+        let text = match column.name {
+            "title" => &mut held.title.0,
+            "body" => &mut held.body.0,
+            _ => &mut held.excerpt.0,
+        };
+        let says = std::mem::replace(text, new.to_owned());
+        let mark = mark_of(&held.title.0, &held.body.0, &held.excerpt.0);
+        let change = if was_theirs {
+            db::values! { written_mark: mark }
+        } else {
+            db::Values::new()
+        };
+
+        (says, change, (held.kind.0, held.status.0))
     };
-    if says.as_deref() != Some(was) {
+    if says != was {
         return Ok(false);
     }
     column.row(row)?.update(change.set(column.name, new)).await?;
@@ -250,6 +284,7 @@ async fn write(tx: &mut Transaction<'_>, column: Column, row: &str, (was, new): 
             column.table, column.name
         )));
     }
+    told(column.table, row, (&is.0, &is.1)).await?;
 
     Ok(true)
 }

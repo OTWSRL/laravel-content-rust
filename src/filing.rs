@@ -25,6 +25,7 @@ use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::actor;
 use crate::bulk::holds_what_it_passes;
+use crate::changes::{Change, ContentChanged};
 use crate::entry::{Entry, Kind, Loose, TABLE, driver, of_kind};
 use crate::form::{entry_id, written};
 use crate::on_each;
@@ -753,8 +754,11 @@ async fn tag_made<T: TagModel>(event: Event<Created<T>>) -> laravel::Result<()> 
     if is_ours(|ours| matches!(ours, Ours::Made(of, made) if *of == kind && *made == name)) {
         return Ok(());
     }
+    let id = *T::META.key.get(tag);
+    // Before its row is written, which is a change of its own: see `soon`.
+    ContentChanged::terms(kind, Change::Added, [id]).tell().await?;
 
-    heard_of(*T::META.key.get(tag), Heard::Made).await
+    heard_of(id, Heard::Made).await
 }
 
 /// Has a category or a tag that something else in the application renames, or gives another type, through
@@ -769,16 +773,30 @@ async fn tag_changed<T: TagModel>(event: Event<Updated<T>>) -> laravel::Result<(
         return Ok(());
     }
 
+    let [was, is] =
+        [event.changes.old(T::TYPE), event.changes.new(T::TYPE)].map(|kind| kind.as_deref().and_then(TermKind::named));
+    for (kind, change) in became(was, is) {
+        ContentChanged::terms(kind, change, [id]).tell().await?;
+    }
     heard_of(id, Heard::Changed).await?;
-    let category = Some(TermKind::Category.name());
-    if event.changes.has(T::TYPE)
-        && event.changes.old(T::TYPE).as_deref() == category
-        && event.changes.new(T::TYPE).as_deref() != category
-    {
+    if was == Some(TermKind::Category) && is != was {
         return leaves_posts().await;
     }
 
     Ok(())
+}
+
+/// What became of a tag of Spatie's that `was` one of the two kinds, or of a type of the application's own, and `is` what it is
+/// now: a tag that is a category from now on is gone as the one and new as the other.
+fn became(was: Option<TermKind>, is: Option<TermKind>) -> Vec<(TermKind, Change)> {
+    match (was, is) {
+        (Some(was), Some(is)) if was == is => vec![(is, Change::Saved)],
+        (was, is) => was
+            .map(|was| (was, Change::Deleted))
+            .into_iter()
+            .chain(is.map(|is| (is, Change::Added)))
+            .collect(),
+    }
 }
 
 /// Has other packages delete what they keep for a category or a tag that something else in the application deletes
@@ -793,6 +811,7 @@ async fn tag_deleted<T: TagModel>(event: Event<Deleted<T>>) -> laravel::Result<(
         return Ok(());
     }
     Boxes::gone(kind.noun().1, [id]).await?;
+    ContentChanged::terms(kind, Change::Deleted, [id]).tell().await?;
     if kind != TermKind::Category {
         return Ok(());
     }
@@ -1059,7 +1078,7 @@ async fn fit(id: i64, heard: Heard) -> laravel::Result<()> {
         .await?;
     let key = name_key(&name);
     match has {
-        Some(has) if has.kind.0 == kind.name() && has.name_key.0 == key => {}
+        Some(has) if has.kind.0 == kind.name() && has.name_key.0 == key => return Ok(()),
         Some(has) if heard == Heard::Changed => {
             let mut now = db::values! { kind: kind.name(), name_key: key };
             if has.kind.0 != kind.name() {
@@ -1084,7 +1103,8 @@ async fn fit(id: i64, heard: Heard) -> laravel::Result<()> {
         }
     }
 
-    Ok(())
+    // It has an address now that it hadn't, or is found by another name.
+    ContentChanged::terms(kind, Change::Saved, [id]).tell().await
 }
 
 /// What became of a new name.

@@ -19,6 +19,7 @@ mod belongings;
 mod brief;
 mod bulk;
 pub mod capability;
+mod changes;
 mod config;
 mod cut;
 mod dashboard;
@@ -63,6 +64,7 @@ use on_site::{Page, Site};
 use registry::{Registry, Type};
 
 pub use brief::Brief;
+pub use changes::{About, Change, ContentChanged};
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
@@ -295,6 +297,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             .listen(filing::entry_is_gone)
             .listen_at_dispatch(history::goes_with::<U>)
             .listen(history::goes_with::<U>);
+        // Behind those: whoever hears of it finds what the entry had gone too.
+        changes::listen(app.events());
         filing::listen::<spatie_tags::Tag>(app.events());
     }
 

@@ -20,6 +20,7 @@ use laravel::time::Timestamp;
 use otwdesign_admin::{AdminUser, Boxes, Notice};
 
 use crate::actor::{self, Actor, Door, Entered};
+use crate::changes::{self, Change};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
 use crate::filing;
 use crate::form::entry_id;
@@ -62,6 +63,15 @@ impl Act {
             Self::Trash => TRASH,
             Self::Restore => RESTORE,
             Self::Delete => DELETE,
+        }
+    }
+
+    /// What becomes of the entries.
+    const fn change(self) -> Change {
+        match self {
+            Self::Trash => Change::Trashed,
+            Self::Restore => Change::Restored,
+            Self::Delete => Change::Deleted,
         }
     }
 
@@ -530,6 +540,7 @@ async fn run_held<U: AdminUser>(
     let mut theirs: BTreeMap<Status, Vec<i64>> = BTreeMap::new();
     let mut unknown: Vec<&Held> = Vec::new();
     let mut parents: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+    let mut published = false;
     for entry in &held {
         let standing = entry.standing();
         // What the person isn't shown is, to them, not there.
@@ -547,6 +558,7 @@ async fn run_held<U: AdminUser>(
         if standing.is_odd() {
             unknown.push(entry);
         } else {
+            published |= standing.status == Status::Publish;
             theirs.entry(standing.status).or_default().push(entry.id);
         }
         parents.insert(entry.id, entry.parent_id.0);
@@ -587,6 +599,9 @@ async fn run_held<U: AdminUser>(
             Boxes::gone(kind.screen(), &all).await?;
         }
     }
+    // What stood under a deleted entry is somewhere else now, and may be public.
+    let public = published || !done.children.is_empty();
+    changes::entries(kind, act.change(), all.iter().copied(), public).await?;
     done.changed = all;
 
     Ok(done)
