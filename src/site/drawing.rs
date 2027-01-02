@@ -121,6 +121,8 @@ pub(crate) struct Drawing {
     text: OnceLock<Text>,
     /// The entries whose Edit link the template asked for.
     editable: Mutex<BTreeMap<i64, Brief>>,
+    /// Whether the framework was told what the theme says of the page in its head.
+    pub(crate) head_said: OnceLock<()>,
     /// The head of the page, once everything in it is known.
     pub(crate) head: OnceLock<Result<String, String>>,
     /// The page as other packages are told of it.
@@ -150,6 +152,7 @@ impl Drawing {
             known: Mutex::default(),
             text: OnceLock::new(),
             editable: Mutex::default(),
+            head_said: OnceLock::new(),
             head: OnceLock::new(),
             shown: OnceLock::new(),
             said: Said::default(),
@@ -263,7 +266,7 @@ impl Drawing {
     /// What other packages put at `place` of this page.
     pub(crate) fn parts(&self, place: Place) -> String {
         let is_of_an_entry = matches!(place, Place::BeforeEntry | Place::AfterEntry);
-        if is_of_an_entry && self.page.entry.is_none() || self.facts.engine.places.is_empty() {
+        if is_of_an_entry && self.page.entry.is_none() || !places::has(&self.facts.engine.places, place) {
             return String::new();
         }
 

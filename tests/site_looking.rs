@@ -9,6 +9,7 @@ use laravel::auth::events::LoggedIn;
 use laravel::db;
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
+use laravel::head::Head;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -459,6 +460,54 @@ async fn the_admin_leads_to_the_page_and_shows_a_draft_in_the_theme(app: Applica
         .await
         .assert_redirect();
     assert_eq!(json!(said(&html(&app, "/").await, "listed").len()), 1);
+
+    Ok(())
+}
+
+/// A package that says of a post what search engines are to show of it, and one that adds a line of its own.
+fn with_words_for_search_engines() -> Application {
+    drawn_by(probe())
+        .with_services(|app| {
+            app.content()
+                .place(Place::Head, async |page: ShownPage| {
+                    if let Some(post) = page.entry() {
+                        let words = Head::new()
+                            .exact_title(format!("Buy {} now", post.title))
+                            .description("Fresh & warm.");
+                        laravel::head::merge(words);
+                    }
+
+                    Ok(None::<Html>)
+                })
+                .place(Place::Head, async |_: ShownPage| Ok(Html::raw("<meta name=\"probe\">")));
+        })
+        .create()
+}
+
+#[laravel::test(app = with_words_for_search_engines)]
+async fn what_a_package_says_of_a_page_takes_the_place_of_what_the_theme_says(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    plant(Kind::Post, &people.author, "Bread", Status::Publish, moment(THEN)).await?;
+    let post = html(&app, "/blog/bread").await;
+    assert!(post.contains("<title>Buy Bread now</title>"), "{post}");
+    assert_eq!(post.matches("<title>").count(), 1, "{post}");
+    assert_eq!(post.matches("name=\"description\"").count(), 1, "{post}");
+    assert!(
+        post.contains("<meta name=\"description\" content=\"Fresh &amp; warm.\">"),
+        "{post}"
+    );
+    // What it says nothing of stays.
+    assert!(
+        post.contains("<link rel=\"canonical\" href=\"https://www.example.com/blog/bread\">"),
+        "{post}"
+    );
+    assert!(
+        post.contains("<meta property=\"og:title\" content=\"Bread\">"),
+        "{post}"
+    );
+    assert!(post.contains("<meta name=\"probe\">"), "{post}");
+    let front = html(&app, "/").await;
+    assert!(front.contains("<title>Laravel</title>"), "{front}");
 
     Ok(())
 }

@@ -20,7 +20,8 @@ use super::page::{Page, What};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Place {
-    /// In the page's `<head>`, behind everything else there: `{{ head() }}`.
+    /// In the page's `<head>`, behind everything else there: `{{ head() }}`. What a part says of the page with
+    /// [`laravel::head::merge`], such as another title or description, takes the place of what the theme says.
     Head,
     /// At the end of the page, before `</body>`: `{{ foot() }}`.
     Foot,
@@ -207,6 +208,11 @@ pub(crate) struct Drawn {
     pub(crate) html: String,
     /// When it isn't right any more.
     pub(crate) until: Option<Timestamp>,
+}
+
+/// Whether a package has put something at `place`.
+pub(crate) fn has(placed: &[Placed], place: Place) -> bool {
+    placed.iter().any(|one| one.place == place)
 }
 
 /// Draws what the packages have put at `place`, in the order in which they did. What is drawn for every visit has its number

@@ -26,19 +26,20 @@ const ICON: u32 = 512;
 
 /// Writes the head of the page, once all it needs is there.
 pub(crate) fn head(drawing: &Arc<Drawing>) -> Result<Value, Error> {
-    let written = Said::of(drawing);
-    let parts = drawing.parts(Place::Head);
+    let said = Said::of(drawing);
     if drawing.is_waiting() {
         // The page is drawn once more.
         return Ok(html(""));
     }
+    drawing.head_said.get_or_init(|| head::merge(said.head(drawing)));
+    // Only now are the packages asked. What one of them says of the page with `head::merge` is said later, and wins.
+    let parts = drawing.parts(Place::Head);
+    if drawing.is_waiting() {
+        return Ok(html(""));
+    }
     let written = drawing.head.get_or_init(|| {
-        let (head, styles) = (written.head(drawing), colors(drawing));
-        head::merge(head);
-
-        // What a package puts there stands behind all of it, and may be meant to win over it.
         head::render()
-            .map(|head| format!("{}{styles}{}", head.as_str(), on_a_line(&parts)))
+            .map(|head| format!("{}{}{}", head.as_str(), colors(drawing), on_a_line(&parts)))
             .map_err(|error| format!("{error:#}"))
     });
 
