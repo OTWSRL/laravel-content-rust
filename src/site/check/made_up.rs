@@ -479,6 +479,16 @@ mod tests {
         (".note.is-warning", "<aside class=\"note is-warning\">"),
     ];
 
+    /// What the admin's README says that a theme has to draw. The admin lies beside this repository: see `Cargo.toml`.
+    fn named_by_the_admin() -> Vec<String> {
+        let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../laravel-admin-rust/README.md");
+        let readme = std::fs::read_to_string(readme).unwrap();
+        let (_, list) = readme.split_once("\nA theme has these to draw: ").expect("its list");
+        let (list, _) = list.split_once(". ").expect("the end of the sentence");
+
+        list.split('`').skip(1).step_by(2).map(str::to_owned).collect()
+    }
+
     /// What the rules of a style sheet are for.
     fn named(styles: &str) -> BTreeSet<String> {
         let rules: String = styles
@@ -500,6 +510,18 @@ mod tests {
         for (name, begins) in BLOCKS {
             assert!(EVERYTHING.contains(begins), "the made-up text has no {begins}");
             assert!(named.contains(name), "a new theme has no rule for `{name}`");
+        }
+        let of_the_admin = named_by_the_admin();
+        assert_eq!(of_the_admin.len(), 8, "{of_the_admin:?}");
+        for name in of_the_admin {
+            let is_here = BLOCKS.iter().any(|(there, _)| {
+                name.strip_prefix(there)
+                    .is_some_and(|rest| matches!(rest, "" | " code"))
+            });
+            assert!(
+                is_here,
+                "the admin's editor writes `{name}`, and the list above lacks it"
+            );
         }
     }
 }
