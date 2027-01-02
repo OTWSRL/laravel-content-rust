@@ -2,7 +2,7 @@
 //! their list. What a program writes has them too (`docs.rs`): the box is filled in by people, and the text isn't.
 //!
 //! It is the example of an [`Extension`]. The content package knows nothing of it. It keeps what it adds in a table of
-//! its own, which the site's pages read ([`listing`]). Where a theme draws the site, it says it there itself ([`said`]).
+//! its own, which the site's pages read ([`listing`]). Where a theme draws the site, it says it there itself (`said`).
 
 use std::collections::BTreeMap;
 
