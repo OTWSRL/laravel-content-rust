@@ -361,7 +361,7 @@ impl Registry {
     }
 
     /// Adds `said`, or notes what is wrong with it.
-    fn add(&mut self, said: ContentType) -> Option<Type> {
+    pub(crate) fn add(&mut self, said: ContentType) -> Option<Type> {
         let problem = said.problem().or_else(|| {
             let earlier = self.types().iter().find(|one| one.key == said.key)?;
 
