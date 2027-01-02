@@ -241,6 +241,13 @@ async fn a_deletion_for_good_asks_once_whether_a_menu_has_it() -> laravel::Resul
                     deleted.assert_redirect();
                     of_this.push(count);
                     assert_eq!(menu("top").await?.len(), 1);
+
+                    for name in ["Second", "Third"] {
+                        stored(name, &[], &[entry(ids[52]), link("Out", "/out").below(1)]).await?;
+                    }
+                    let (count, deleted) = counted(bulk(&app, &eves, "pages", "delete", &ids[52..])).await;
+                    deleted.assert_redirect();
+                    of_this.push(count);
                 }
 
                 Ok::<_, laravel::Error>(of_this)
@@ -248,7 +255,8 @@ async fn a_deletion_for_good_asks_once_whether_a_menu_has_it() -> laravel::Resul
             .await?;
         ran.push(of_this);
     }
-    assert_eq!(ran, [vec![9, 9], vec![10, 10, 15]]);
+    // Three more where a menu has it, and two for each such menu: its items, and the level of what stood below.
+    assert_eq!(ran, [vec![9, 9], vec![10, 10, 15, 17]]);
 
     Ok(())
 }

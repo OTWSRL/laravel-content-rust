@@ -2221,7 +2221,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding, saving, deleting a category | 12 (13 on MySQL), 14, 11; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category, where they are fifty at most |
 | Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 8; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent; on MySQL and MariaDB two more for each |
-| Deleting anything for good on a site that shows [menus](#menus) | one more than that, for all that goes at once: whether a menu has some of it. Where one has, five more |
+| Deleting anything for good on a site that shows [menus](#menus) | one more than that, for all that goes at once: whether a menu has some of it. Where one has, three more, and for each such menu one that takes the items out and one for each level that what stood below them comes to. So for one item of one menu five |
 | Saving a menu | 11; 12 where it has fewer items than before, and 12 for a new one that is given a place. Its items are written in one statement |
 | Choosing the menu of a place; deleting a menu | 8; 10, and one more for each place that showed it |
 
