@@ -3,13 +3,13 @@
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
-use otwdesign_content::{ContentConfig, Kind, Status};
+use otwdesign_content::{ContentConfig, ContentServiceProvider, Kind, Status, service_provider};
 
 mod common;
 
 use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown};
 use common::types::{doc, nested_docs, set, under};
-use common::{add, add_category, bare, enter, moment, page, people, plant, titled};
+use common::{Account, add, add_category, bare, enter, moment, page, people, plant, titled};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -570,6 +570,41 @@ async fn the_head_says_what_search_engines_and_shared_links_need(app: Applicatio
         "{nothing}"
     );
     assert!(!nothing.contains("canonical"), "{nothing}");
+
+    Ok(())
+}
+
+/// What somebody whom the site trusts with any HTML has typed.
+const WITH_A_SCRIPT: &str = "<p onclick=\"alert(1)\">Come in</p><script>alert(2 < 3)</script>\
+                             <iframe src=\"https://www.example.com/film\">No frames</iframe>";
+
+/// `/blog/hello` and the feed, where the post has a script in it, on a site whose content is `content`.
+async fn with_a_script(content: ContentServiceProvider<Account>) -> laravel::Result<[String; 2]> {
+    let app = shown(content).create();
+    app.scope(async || {
+        let people = people().await?;
+        let day = moment("2026-12-01T10:00:00Z");
+        let mut post = plant(Kind::Post, &people.author, "Hello", Status::Publish, day).await?;
+        update!(post { body: WITH_A_SCRIPT }).await?;
+
+        Ok([html(&app, "/blog/hello").await, html(&app, "/feed").await])
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_scripts_of_a_text_run_unless_the_site_says_no() -> laravel::Result<()> {
+    let [page, feed] = with_a_script(service_provider().theme(begun())).await?;
+    assert!(page.contains(WITH_A_SCRIPT), "{page}");
+    assert!(feed.contains("alert(2"), "{feed}");
+
+    let [page, feed] = with_a_script(service_provider().theme(begun()).without_scripts()).await?;
+    assert!(page.contains("<p>Come in</p>"), "{page}");
+    for (name, answer) in [("page", page), ("feed", feed)] {
+        for gone in ["alert(", "No frames", "iframe"] {
+            assert!(!answer.contains(gone), "{gone} is in the {name}: {answer}");
+        }
+    }
 
     Ok(())
 }

@@ -6,12 +6,11 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use otwdesign_admin::filter_html;
-
 use crate::registry::Type;
 
 use super::address::Addresses;
 use super::assets::Assets;
+use super::html::without_scripts;
 use super::places::Placed;
 use super::theme::{Files, Theme};
 
@@ -44,7 +43,7 @@ impl Engine {
         if self.scripts {
             Cow::Borrowed(html)
         } else {
-            Cow::Owned(filter_html(html))
+            Cow::Owned(without_scripts(html))
         }
     }
 }

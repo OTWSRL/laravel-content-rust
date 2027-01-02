@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use otwdesign_admin::{HtmlPiece, read_html};
+use otwdesign_admin::{HtmlPiece, filter_html, read_html};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// How many words an entry without a summary of its own is summed up in: as many as WordPress takes.
@@ -21,6 +21,9 @@ const WITHIN_A_LINE: [&str; 29] = [
     "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "font", "i", "ins", "kbd", "mark", "q",
     "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "wbr",
 ];
+
+/// Elements whose content no visitor reads: code, and what stands there for a browser that knows no frames or runs no scripts.
+const UNREAD: [&str; 6] = ["script", "style", "iframe", "noscript", "noembed", "noframes"];
 
 /// A heading of a text, for the list "On this page".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +318,32 @@ pub(crate) fn with_whole_addresses(html: &str, origin: &str) -> String {
     whole.push_str(&html[from..]);
 
     whole
+}
+
+/// `html` as the admin's filter leaves it, which keeps no script, no frame and no form. The filter shows the text inside a tag
+/// that it takes out. For [these](UNREAD) that would be the source of a script, so they go with all that is in them.
+pub(crate) fn without_scripts(html: &str) -> String {
+    let mut kept = String::with_capacity(html.len());
+    let mut from = 0;
+    // Where one begins that hasn't ended yet. What is in it is no piece, so the next one is its end.
+    let mut begins = None;
+    for piece in read_html(html) {
+        match piece {
+            HtmlPiece::Start(tag) if UNREAD.iter().any(|name| tag.is(name)) => {
+                begins = Some(place(html, tag.name()) - "<".len());
+            }
+            HtmlPiece::End(name) => {
+                if let Some(begins) = begins.take() {
+                    kept.push_str(&html[from..begins]);
+                    from = place(html, name) - "</".len();
+                }
+            }
+            _ => {}
+        }
+    }
+    kept.push_str(&html[from..begins.unwrap_or(html.len())]);
+
+    filter_html(&kept)
 }
 
 fn begins_at_the_top(address: &str) -> bool {
@@ -740,6 +769,39 @@ mod tests {
     /// The longest texts there are, of the kinds that make a reader of texts slow: what is done with each takes as long as the
     /// text is, and no longer for what is in it.
     #[test]
+    fn nothing_is_left_of_a_script() {
+        for (html, left) in [
+            (
+                "<p>One</p><script>if (a < b) { alert(\"</p>\") }</script><p>Two</p>",
+                "<p>One</p><p>Two</p>",
+            ),
+            (
+                "<p>One</p><SCRIPT src=\"/a.js\" async></SCRIPT ><p>Two</p>",
+                "<p>One</p><p>Two</p>",
+            ),
+            ("<p>One</p><style>p { color: red }</style>", "<p>One</p>"),
+            (
+                "<iframe src=\"https://www.example.com\">Your browser knows no frames</iframe><p>One</p>",
+                "<p>One</p>",
+            ),
+            ("<noscript><p>Switch it on</p></noscript><p>One</p>", "<p>One</p>"),
+            // What stands in a video is for a browser that can't show it, and now none does.
+            (
+                "<video src=\"/a.mp4\"><a href=\"/a.mp4\">The film</a></video>",
+                "<a href=\"/a.mp4\" rel=\"noopener noreferrer\">The film</a>",
+            ),
+            ("<p onclick=\"alert(1)\">One</p>", "<p>One</p>"),
+            // A browser takes all that follows for the script.
+            ("<p>One</p><script>alert(1)<p>Two</p>", "<p>One</p>"),
+            // What is put together when something between is gone is no tag.
+            ("<scr<script></script>ipt>alert(1)</script>", "ipt&gt;alert(1)"),
+            ("<p>One</p><!-- <script>alert(1)</script> -->", "<p>One</p>"),
+        ] {
+            assert_eq!(without_scripts(html), left, "{html}");
+        }
+    }
+
+    #[test]
     fn the_work_grows_with_the_length_and_nothing_else() {
         fn shapes(length: usize) -> Vec<(&'static str, String)> {
             let fill = |unit: &str| unit.repeat(length / unit.len() + 1);
@@ -764,6 +826,9 @@ mod tests {
                 ("sizes of a picture", format!("<img srcset=\"{}\">", fill("/a 1w,"))),
                 ("commas", format!("<img srcset=\"{}\">", fill(","))),
                 ("comments that never end", fill("<!--a")),
+                ("scripts", fill("<script>a</script>")),
+                ("scripts that never end", fill("<script>a")),
+                ("ends of scripts", fill("</script>")),
                 ("characters that no text needs", fill("\u{fdd0}")),
             ]
         }
@@ -772,6 +837,7 @@ mod tests {
             let _ = Body::of(text);
             let _ = first_words(text);
             let _ = with_whole_addresses(text, "https://www.example.com");
+            let _ = without_scripts(text);
             let _ = plain(text);
             started.elapsed()
         };
