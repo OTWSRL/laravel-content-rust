@@ -1,0 +1,298 @@
+//! Answers of the application's own that are kept as the site's pages are: `kept_like_a_page`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use laravel::foundation::ApplicationBuilder;
+use laravel::http::Method;
+use laravel::lang;
+use laravel::prelude::*;
+use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
+use otwdesign_content::{Kind, Status, kept_like_a_page, published, redraw_pages};
+
+mod common;
+
+use common::site::{Statements, begun, drawn_by, html, set};
+use common::{bare, enter, moment, people, plant};
+
+const THEN: &str = "2026-12-01T10:00:00Z";
+
+/// How often each handler was asked to make its answer. Each belongs to one test.
+static TITLES: AtomicUsize = AtomicUsize::new(0);
+static SLOW: AtomicUsize = AtomicUsize::new(0);
+static SEEN: AtomicUsize = AtomicUsize::new(0);
+static LARGE: AtomicUsize = AtomicUsize::new(0);
+static FOUND: AtomicUsize = AtomicUsize::new(0);
+
+async fn titles() -> laravel::Result<Option<String>> {
+    let posts = published(Kind::Post).in_brief().await?;
+    let titles: Vec<String> = posts.into_iter().map(|post| post.title).collect();
+
+    Ok(Some(serde_json::to_string(&titles)?))
+}
+
+/// `GET /titles.json`
+async fn of_all(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "application/json", || {
+        TITLES.fetch_add(1, Ordering::SeqCst);
+        titles()
+    })
+    .await
+}
+
+/// `GET /twice`: one path with two answers, by what was asked for.
+async fn twice(request: Request) -> laravel::Result<Response> {
+    let kind = if request.accepts(&["text/html"]) {
+        "text/html; charset=utf-8"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+
+    kept_like_a_page(&request, kind, move || async move {
+        Ok(Some(format!("{} in {}", kind, lang::locale())))
+    })
+    .await
+}
+
+/// `GET /here`: the site by the name that it was asked for by.
+async fn here(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "text/plain", || async { Ok(Some(laravel::url::to("/here"))) }).await
+}
+
+/// `GET /slow`
+async fn slow(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "text/plain", || async {
+        SLOW.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        Ok(Some("made".to_owned()))
+    })
+    .await
+}
+
+/// `GET /seen`: how often it was made.
+async fn seen(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "text/plain", || async {
+        let before = SEEN.fetch_add(1, Ordering::SeqCst);
+
+        Ok(Some((before + 1).to_string()))
+    })
+    .await
+}
+
+/// `GET /large`: as long as a hundred pages.
+async fn large(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "text/plain", || async {
+        LARGE.fetch_add(1, Ordering::SeqCst);
+
+        Ok(Some("x".repeat(2_100_000)))
+    })
+    .await
+}
+
+/// `GET /of/{name}`: nothing is at most of them.
+async fn of_one(request: Request) -> laravel::Result<Response> {
+    let name = request.path().trim_start_matches("/of/").to_owned();
+    kept_like_a_page(&request, "text/plain", move || {
+        FOUND.fetch_add(1, Ordering::SeqCst);
+        let name = name.clone();
+
+        async move {
+            match name.as_str() {
+                "ann" => Ok(Some("Ann".to_owned())),
+                "broken" => Err(laravel::Error::msg("the printer is on fire")),
+                _ => Ok(None),
+            }
+        }
+    })
+    .await
+}
+
+fn with_answers(app: ApplicationBuilder) -> ApplicationBuilder {
+    app.with_routing(|routing, _| {
+        routing.routes(|route| {
+            route.get("/titles.json", of_all);
+            route.get("/twice", twice);
+            route.get("/here", here);
+            route.get("/seen", seen);
+            route.get("/slow", slow);
+            route.get("/large", large);
+            route.get("/of/{name}", of_one);
+        });
+    })
+}
+
+fn create() -> Application {
+    with_answers(drawn_by(begun())).create()
+}
+
+#[laravel::test(app = create)]
+async fn an_answer_is_made_once_and_then_it_is_one_small_question(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    app.travel_to(moment("2026-12-20T09:00:00Z"));
+    plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+    plant(
+        Kind::Post,
+        &people.author,
+        "Soon",
+        Status::Publish,
+        moment("2026-12-20T09:05:00Z"),
+    )
+    .await?;
+    let first = app.get("/titles.json").await;
+    first
+        .assert_ok()
+        .assert_header("content-type", "application/json")
+        .assert_header("cache-control", "public, no-cache");
+    assert_eq!(first.text(), r#"["Hello"]"#);
+    assert!(first.header("set-cookie").is_none());
+
+    let statements = Statements::listen();
+    for path in ["/titles.json", "/titles.json?v=2", "/titles.json?v=3"] {
+        assert_eq!(html(&app, path).await, r#"["Hello"]"#);
+        assert_eq!(statements.take().len(), 1, "{path}");
+    }
+    let tag = first.header("etag").expect("a tag").to_owned();
+    let told = app.get("/titles.json").header("if-none-match", &tag).await;
+    told.assert_status(304).assert_header("etag", &tag);
+    assert!(told.bytes().is_empty());
+    let head = app.request(Method::HEAD, "/titles.json").await;
+    head.assert_ok().assert_header("etag", &tag);
+    assert_eq!(head.text(), "");
+    assert_eq!(TITLES.load(Ordering::SeqCst), 1);
+
+    // A planned post is in it from its minute on, and what is changed is there at the next visit.
+    app.travel_to(moment("2026-12-20T09:05:00Z"));
+    assert_eq!(html(&app, "/titles.json").await, r#"["Soon","Hello"]"#);
+    plant(Kind::Post, &people.author, "More", Status::Publish, moment(THEN)).await?;
+    redraw_pages().await?;
+    assert_eq!(html(&app, "/titles.json").await.matches('"').count(), 6);
+    assert_eq!(TITLES.load(Ordering::SeqCst), 3);
+    app.travel_to(moment("2026-12-20T09:05:00Z") + 11.minutes());
+    html(&app, "/titles.json").await;
+    assert_eq!(TITLES.load(Ordering::SeqCst), 4, "none is older than ten minutes");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn two_kinds_of_one_address_are_two_answers(app: Application) {
+    for _ in 0..2 {
+        for (asked, answered) in [
+            ("text/html", "text/html; charset=utf-8"),
+            ("text/plain", "text/plain; charset=utf-8"),
+        ] {
+            let answer = app.get("/twice").header("accept", asked).await;
+            answer.assert_ok().assert_header("content-type", answered);
+            assert_eq!(answer.text(), format!("{answered} in en"));
+        }
+    }
+}
+
+#[laravel::test(app = create)]
+async fn the_name_by_which_one_asked_is_given_to_no_other(app: Application) {
+    for (host, answered) in [
+        ("old.example.com", "https://old.example.com/here"),
+        ("other.example.com", "https://other.example.com/here"),
+        ("www.example.com", "https://www.example.com/here"),
+        // By now the site's own is there for everybody.
+        ("old.example.com", "https://www.example.com/here"),
+    ] {
+        assert_eq!(app.get("/here").header("host", host).await.text(), answered);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn it_is_made_once_for_all_who_wait_for_it(app: Application) {
+    let answers = tokio::join!(app.get("/slow"), app.get("/slow"), app.get("/slow"), app.get("/slow"));
+    for answer in [answers.0, answers.1, answers.2, answers.3] {
+        assert_eq!(answer.text(), "made");
+    }
+    assert_eq!(SLOW.load(Ordering::SeqCst), 1);
+}
+
+#[laravel::test(app = create)]
+async fn what_would_take_the_place_of_a_hundred_pages_is_sent_and_not_kept(app: Application) {
+    for visit in 1..=2 {
+        let answer = app.get("/large").header("accept-encoding", "gzip, br").await;
+        answer.assert_ok().assert_header("content-encoding", "br");
+        assert!(answer.bytes().len() < 1_000);
+        assert_eq!(LARGE.load(Ordering::SeqCst), visit);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn what_is_not_there_is_a_404_and_what_fails_an_error_and_neither_is_kept(app: Application) {
+    for visit in 1..=2 {
+        app.get("/of/nobody").await.assert_not_found();
+        app.get("/of/broken").await.assert_status(500);
+        assert_eq!(FOUND.load(Ordering::SeqCst), 2 * visit);
+    }
+    for _ in 0..2 {
+        assert_eq!(html(&app, "/of/ann").await, "Ann");
+        assert_eq!(FOUND.load(Ordering::SeqCst), 5);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn search_engines_are_told_to_leave_it_alone_with_the_pages(app: Application) -> laravel::Result<()> {
+    people().await?;
+    app.get("/twice").await.assert_header_missing("x-robots-tag");
+    let ada = enter(&app, "Ada").await;
+    let reading = [
+        ("front", "posts"),
+        ("posts_per_page", "10"),
+        ("discourage_search_engines", "1"),
+    ];
+    set(&app, &ada, "/admin/settings/reading", &reading)
+        .await
+        .assert_redirect();
+    app.get("/twice")
+        .await
+        .assert_header("x-robots-tag", "noindex, nofollow");
+
+    Ok(())
+}
+
+/// The host while somebody works on it.
+fn at_work() -> Application {
+    with_answers(drawn_by(begun())).with_env("APP_DEBUG", "true").create()
+}
+
+#[laravel::test(app = at_work)]
+async fn it_is_made_for_each_visit_while_somebody_works_on_the_site(app: Application) {
+    for visit in 1..=2 {
+        let answer = app.get("/seen").await;
+        assert_eq!(answer.text(), visit.to_string());
+        answer.assert_header("cache-control", "private, no-store");
+    }
+}
+
+/// What it says where the site has no theme.
+async fn refused(request: Request) -> laravel::Result<Response> {
+    let refused = kept_like_a_page(&request, "text/plain", titles).await;
+
+    Ok(Response::new(
+        refused.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
+    ))
+}
+
+fn without_a_theme() -> Application {
+    bare()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/refused", refused);
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app = without_a_theme)]
+async fn a_site_without_a_theme_is_told_what_it_lacks(app: Application) {
+    let said = html(&app, "/refused").await;
+    assert!(
+        said.starts_with("`kept_like_a_page` needs a site with a theme"),
+        "{said}"
+    );
+}

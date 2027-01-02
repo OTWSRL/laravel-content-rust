@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::brief::Brief;
 use crate::search_engines::{DISCOURAGED, ROBOTS};
 
+use super::facts::Facts;
 use super::packed::{Packed, for_one, is_had, varies};
 use super::places::ShownPage;
 use super::shelf::Lasting;
@@ -62,6 +63,14 @@ impl Kept {
             editable: Vec::new(),
             for_each_visit: None,
             discouraged: false,
+        }
+    }
+
+    /// An answer that isn't a page: the feed, or one of the application's own.
+    pub(crate) fn beside_the_pages(kind: &'static str, text: String, mark: i64, facts: &Facts) -> Self {
+        Self {
+            discouraged: facts.settings.discouraged,
+            ..Self::new(StatusCode::OK, kind, text, mark, facts.until)
         }
     }
 

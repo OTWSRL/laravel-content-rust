@@ -26,6 +26,8 @@ pub(crate) enum Come {
     Kept(Arc<Kept>),
     /// The page is at another address.
     There(String),
+    /// Nothing is there. Of a page that says so one is kept for all of them, and this is for the answers that aren't a page.
+    Nothing,
     /// It could not be drawn, and why.
     Failed(Arc<str>),
 }
