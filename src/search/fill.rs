@@ -33,6 +33,10 @@ const EMPTIES_WITHIN: u16 = 60;
 /// behind it, and between two tries those have their turn.
 const TRIES: usize = 15;
 
+/// The migration that makes the table comes with the search. Whoever ran `migrate` before that was switched on has none.
+const NOT_MIGRATED: &str =
+    "The search has a table of its own, and it isn't there yet. Run `migrate`, then this again. Nothing was changed.";
+
 /// After how many entries, one after the other, that something is in the way of, the command ends: with a full disk the rest
 /// would be no better off.
 const IN_A_ROW: usize = 5;
@@ -54,6 +58,10 @@ pub(crate) struct FillSearch {
 
 impl Command for FillSearch {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        if !db::default_connection()?.schema().has_table(TABLE).await? {
+            console.error(NOT_MIGRATED);
+            return Ok(1);
+        }
         let searched: Vec<Kind> = laravel::resolve::<Registry>().await?.searched().collect();
         if self.fresh {
             empty().await?;

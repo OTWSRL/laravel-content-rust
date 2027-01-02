@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Instant;
 
-use common::searching::{asked_of_the_table, content, having_word, rows};
+use common::searching::{asked_of_the_table, content, having_word, post, rows};
 use common::server::{another_host, until_somebody_waits, with_any_host};
 use common::types::{doc, nested_docs, under};
 use common::*;
@@ -72,6 +72,36 @@ async fn refuses_none_any_more() -> laravel::Result<()> {
     }
 
     run("drop trigger refuses".to_owned()).await
+}
+
+/// The migration of its table is there once the search is switched on, so whoever ran `migrate` before that has no such table.
+#[laravel::test]
+async fn without_the_table_the_command_says_what_comes_first() -> laravel::Result<()> {
+    with_any_host(
+        "content_search_no_table",
+        content(Search::new(), []),
+        |app| app,
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            post(&eve, "Water", "").await?;
+            run("drop table content_search".to_owned()).await?;
+            for command in ["content:search", "content:search --fresh"] {
+                let (code, said) = filled(app, command).await;
+                assert_eq!(code, 1, "{said}");
+                assert!(
+                    said.contains(
+                        "The search has a table of its own, and it isn't there yet. Run `migrate`, then this again. \
+                         Nothing was changed."
+                    ),
+                    "{said}"
+                );
+                assert!(!said.contains("content_search"), "{said}");
+            }
+
+            Ok(())
+        },
+    )
+    .await
 }
 
 #[laravel::test]
