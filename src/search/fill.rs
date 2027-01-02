@@ -19,7 +19,7 @@ use crate::kind::Kind;
 use crate::registry::Registry;
 use crate::unfiled::{Refusal, looked, rested};
 
-use super::table::{self, AT_ONCE, TABLE, Text, has_a_row};
+use super::table::{self, AT_ONCE, Order, TABLE, Text, has_a_row};
 
 /// How many entries one look at them reads the keys of. Nothing is held meanwhile.
 const LOOKED_AT: u64 = 500;
@@ -239,7 +239,10 @@ impl Filled {
 }
 
 async fn in_a_change(ids: &[i64], searched: &[Kind]) -> laravel::Result<()> {
-    transaction_within(TAKES_WITHIN, async |_| table::write(ids, searched).await).await
+    transaction_within(TAKES_WITHIN, async |_| {
+        table::write(ids, searched, Order::Falling).await
+    })
+    .await
 }
 
 /// Those of `known` that say something else than the search has of them. Nothing is held for the look: whoever writes one

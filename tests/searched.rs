@@ -4,10 +4,11 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use common::searching::{asked_of_the_table, content, having_word, rows, searching};
 use common::server::{until_somebody_waits, with_any_host};
-use common::types::{counted, doc, having, nested_docs, under};
+use common::types::{doc, having, nested_docs, under};
 use common::*;
 use laravel::db::{self, col};
 use laravel::model::{create, update};
@@ -15,6 +16,8 @@ use laravel::testing::prelude::*;
 use otwdesign_admin::Admin;
 use otwdesign_content::{Change, ContentChanged, ContentType, Entry, Kind, Search, Status};
 use serde_json::json;
+use tokio::sync::watch;
+use tokio::time::timeout;
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 const LATER: &str = "2099-01-01T00:00";
@@ -24,33 +27,63 @@ async fn key(title: &str) -> laravel::Result<i64> {
     Ok(titled(title).await?.id)
 }
 
+/// The statements that run from now on.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ran {
+    all: usize,
+    /// Those that look for what an entry has of earlier versions beyond the setting. A save with new words has one run behind its
+    /// answer, and nothing after it.
+    looks: usize,
+}
+
+fn ran() -> watch::Receiver<Ran> {
+    let (says, hears) = watch::channel(Ran::default());
+    db::listen(move |query| {
+        let sql = query.sql.replace(['`', '"'], "").to_lowercase();
+        says.send_modify(|ran| {
+            ran.all += 1;
+            ran.looks += usize::from(sql.starts_with("select id from content_revisions where entry_id"));
+        });
+    });
+
+    hears
+}
+
 #[laravel::test]
 async fn a_site_without_a_search_has_no_table_and_asks_nothing_more() -> laravel::Result<()> {
-    // How many statements all of these changes run, and how many of each name the table. All of them only together: what becomes
-    // of earlier versions is seen to behind the answer, so a statement of one change may be counted with the next.
+    // How many statements all of these changes run, and how many of each name the table.
     let doors = async |app: &Application| {
         app.travel_to(moment(NOW));
         account_as("Eve", "editor").await?;
         let eve = enter(app, "Eve").await;
-        let count = counted();
+        let mut ran = ran();
         let asked = asked_of_the_table();
-        let mut of_each = Vec::new();
+        let (mut of_each, mut looks) = (Vec::new(), 0);
         let pairs = [("title", "Hello"), ("status", "publish")];
         add(app, &eve, "posts", &pairs).await.assert_added("posts");
         of_each.push(asked().len());
         let id = key("Hello").await?;
-        for status in ["publish", "draft", "draft", "publish"] {
+        for (status, has_new_words) in [("publish", true), ("draft", true), ("draft", false), ("publish", true)] {
             save(app, &eve, "posts", id, &[("title", status), ("status", status)])
                 .await
                 .assert_redirect();
+            // Two saves that come before it share a look, and one that comes late is counted by nobody.
+            looks += usize::from(has_new_words);
+            timeout(Duration::from_secs(30), ran.wait_for(|ran| ran.looks == looks))
+                .await
+                .expect("the look behind the answer")?;
             of_each.push(asked().len());
         }
+        assert_eq!(db::table("content_revisions").count().await?, looks as u64);
         for action in ["trash", "restore", "trash", "delete"] {
             bulk(app, &eve, "posts", action, &[id]).await.assert_redirect();
             of_each.push(asked().len());
         }
 
-        Ok::<_, laravel::Error>((count(), of_each))
+        let Ran { all, looks: looked } = *ran.borrow();
+        assert_eq!(looked, looks, "no other change has one run");
+
+        Ok::<_, laravel::Error>((all, of_each))
     };
     let app = having([]).create();
     let (without, of_each) = app
