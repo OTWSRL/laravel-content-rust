@@ -50,16 +50,17 @@ mod when;
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::{Providers, ServiceProvider};
 use laravel::http::{IntoMiddleware, MiddlewareGroup};
 use laravel::prelude::IntoResponse;
-use otwdesign_admin::{AdminUser, RegistersAdmin, begin_again};
+use otwdesign_admin::{Admin, AdminUser, RegistersAdmin, SiteAddress, begin_again};
 
 use on_site::{Page, Site};
-use registry::Registry;
+use registry::{Registry, Type};
 
 pub use brief::Brief;
 pub use config::ContentConfig;
@@ -174,6 +175,52 @@ impl<U: AdminUser> ContentServiceProvider<U> {
             behind: self.behind.clone(),
         }
     }
+
+    /// Has a type that was added get its capabilities, its screen and its place in the menu, whenever it is added.
+    fn give_screens(&self, app: &mut Registrar) {
+        let (pages, behind) = (self.pages.clone(), self.behind.clone());
+
+        app.content().give_screens(Arc::new(move |app, added: &Type| {
+            let site = Site {
+                // One that is none was refused as the type was added.
+                address: added
+                    .address
+                    .as_deref()
+                    .and_then(|address| SiteAddress::new(address).ok()),
+                page: pages.get(&added.kind).or(added.page.as_ref()).cloned(),
+                behind: behind.clone(),
+            };
+            let admin = app.admin();
+            capability::register_those_of(added, admin);
+            admin
+                .resource(Entries::<U>::of(added.clone()).seen(site))
+                .icon(&*added.icon)
+                .order(added.order);
+            // As under Posts. The admin puts "All Docs" above it by itself.
+            let list = added.kind.screen();
+            admin
+                .menu(format!("Add {}", added.singular), format!("{list}/new"))
+                .under(list)
+                .capability(added.kind.capabilities().edit);
+        }));
+    }
+}
+
+/// What is in the way of a type's list in the admin: a page that something else has at its address, which would be shown in its
+/// place. A list or a page that the admin knows of itself is refused by the admin.
+fn in_the_way(registry: &Registry, admin: &Admin) -> Option<String> {
+    let items = admin.menu_items();
+
+    registry.added().iter().find_map(|added| {
+        let (key, label) = (added.kind.screen(), &added.label);
+        let its = items.iter().filter(|item| item.path == key && item.under.is_none());
+        let other = its.map(|item| &item.label).find(|other| *other != label)?;
+
+        Some(format!(
+            "the type of content `{label}` has its list at `{key}` in the admin, where the menu item `{other}` leads too: \
+             give the type another key, or that page another path"
+        ))
+    })
 }
 
 impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
@@ -220,6 +267,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             route.get(&format!("/{}", form::SUGGESTED), suggest::names);
         });
         admin.resource(pages).icon("page").order(20);
+        self.give_screens(app);
+        let admin = app.admin();
         // Who gets the entries of a user who is deleted.
         admin.belongings(belongings::Written);
         admin.texts(texts::Written);
@@ -290,6 +339,9 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         let registry = app.resolve::<Registry>().await?;
         if let Some(problem) = registry.problem() {
             return Err(laravel::Error::msg(problem.to_owned()));
+        }
+        if let Some(problem) = in_the_way(&registry, &*app.resolve::<Admin>().await?) {
+            return Err(laravel::Error::msg(problem));
         }
         for kind in self.pages.keys().filter(|kind| registry.of(**kind).is_none()) {
             tracing::warn!(

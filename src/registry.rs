@@ -6,10 +6,12 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use laravel::container::Registrar;
+use laravel::prelude::*;
 use otwdesign_admin::SiteAddress;
 
+use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
-use crate::on_site::in_the_log;
+use crate::on_site::{Page, in_the_log};
 
 /// A type of content beside posts and pages: documents, products, events. What makes one is its key and what its entries
 /// are called; everything else can be left out.
@@ -19,37 +21,77 @@ use crate::on_site::in_the_log;
 ///     ContentType::new("docs", "Docs").singular("Doc").icon("book").nested().at("/docs/{path}"),
 /// );
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ContentType {
     pub(crate) key: &'static str,
+    /// What the entries are called at the head of a list: "Docs".
     pub(crate) label: Cow<'static, str>,
-    pub(crate) singular: Option<Cow<'static, str>>,
+    /// What one is called at the beginning of a sentence: "Doc".
+    pub(crate) singular: Cow<'static, str>,
+    /// What one and what several are called within a sentence: "doc" and "docs".
+    pub(crate) nouns: [Cow<'static, str>; 2],
     pub(crate) icon: Cow<'static, str>,
     pub(crate) order: i32,
     pub(crate) nested: bool,
     /// Where the site shows an entry, for a type that was added. Where posts and pages are, `ContentConfig` says.
     pub(crate) address: Option<Cow<'static, str>>,
+    /// What the site's page draws one with, for a type that was added. What was handed to the provider comes before it.
+    pub(crate) page: Option<Page>,
 }
 
 static POSTS: ContentType = ContentType {
     key: "post",
     label: Cow::Borrowed("Posts"),
-    singular: Some(Cow::Borrowed("Post")),
+    singular: Cow::Borrowed("Post"),
+    nouns: [Cow::Borrowed("post"), Cow::Borrowed("posts")],
     icon: Cow::Borrowed("post"),
     order: 5,
     nested: false,
     address: None,
+    page: None,
 };
 
 static PAGES: ContentType = ContentType {
     key: "page",
     label: Cow::Borrowed("Pages"),
-    singular: Some(Cow::Borrowed("Page")),
+    singular: Cow::Borrowed("Page"),
+    nouns: [Cow::Borrowed("page"), Cow::Borrowed("pages")],
     icon: Cow::Borrowed("page"),
     order: 20,
     nested: true,
     address: None,
+    page: None,
 };
+
+impl fmt::Debug for ContentType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ContentType")
+            .field("key", &self.key)
+            .field("label", &self.label)
+            .field("nested", &self.nested)
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `label` as it stands within a sentence: "code reference" for "Code Reference". A word with a capital further in, such as
+/// "FAQ", is written so wherever it stands, and a letter by itself may be a name.
+fn in_a_sentence(label: &str) -> String {
+    let words = label.split(' ').map(|word| {
+        let mut letters = word.chars();
+        let begins_large = letters.next().is_some_and(char::is_uppercase);
+        let rest = letters.as_str();
+
+        if begins_large && !rest.is_empty() && !rest.chars().any(char::is_uppercase) {
+            word.to_lowercase()
+        } else {
+            word.to_owned()
+        }
+    });
+
+    words.collect::<Vec<_>>().join(" ")
+}
 
 impl ContentType {
     /// A type with the key `key`, such as `docs`, whose entries the admin calls `label`: "Docs".
@@ -63,21 +105,30 @@ impl ContentType {
     /// `posts` or `pages`.
     #[must_use]
     pub fn new(key: &'static str, label: impl Into<Cow<'static, str>>) -> Self {
+        let label = label.into();
+        let noun = in_a_sentence(&label);
+
         Self {
             key,
-            label: label.into(),
-            singular: None,
+            singular: label.clone(),
+            label,
+            nouns: [noun.clone().into(), noun.into()],
             icon: Cow::Borrowed("post"),
             order: 25,
             nested: false,
             address: None,
+            page: None,
         }
     }
 
     /// What one entry is called: "Doc", for "Add Doc" and "Doc published.". Without it one is called as many are.
+    ///
+    /// Write both labels as a heading has them. Within a sentence the admin writes them small, "1 doc in the Trash", and
+    /// leaves a word as it is that has a capital further in, such as "FAQ".
     #[must_use]
     pub fn singular(mut self, label: impl Into<Cow<'static, str>>) -> Self {
-        self.singular = Some(label.into());
+        self.singular = label.into();
+        self.nouns[0] = in_a_sentence(&self.singular).into();
         self
     }
 
@@ -116,6 +167,20 @@ impl ContentType {
         self
     }
 
+    /// Hands over the function the site's page draws an entry of this type with, for the Preview on its form and on its row
+    /// of the list. It is what [`previews`](crate::ContentServiceProvider::previews) is for posts and pages, which says all
+    /// there is to know of it; what is handed over there for this type comes before it.
+    #[must_use]
+    pub fn previews<F, Drawn, Answer>(mut self, page: F) -> Self
+    where
+        F: Fn(Entry) -> Drawn + Send + Sync + 'static,
+        Drawn: Future<Output = laravel::Result<Answer>> + Send + 'static,
+        Answer: IntoResponse,
+    {
+        self.page = Some(Page::of(page));
+        self
+    }
+
     /// What is wrong with what was said, in words for the developer.
     fn problem(&self) -> Option<String> {
         let (key, label) = (self.key, &self.label);
@@ -123,6 +188,12 @@ impl ContentType {
             return Some(format!(
                 "the type of content `{label}` has the key `{}`, and a key is {A_KEY}",
                 key.escape_debug()
+            ));
+        }
+        if label.trim().is_empty() || self.singular.trim().is_empty() {
+            return Some(format!(
+                "the type of content `{key}` has nothing to be called by: give `ContentType::new` a label such as `Docs`, \
+                 and `singular` one such as `Doc`"
             ));
         }
         if ["post", "page", "posts", "pages"].contains(&key) {
@@ -200,11 +271,24 @@ impl Deref for Type {
 /// The types of content this application has, in the order they were added, posts and pages first.
 ///
 /// It is the application's own: it is in its container, and another application in the same process has another one.
-#[derive(Debug)]
 pub(crate) struct Registry {
     types: Vec<Type>,
     /// What is wrong with the types that were added and aren't among these, in words for the developer.
     problems: Vec<String>,
+    /// What gives an added type its screens, once this package's provider has run: it alone knows the application's users.
+    screens: Option<Screens>,
+}
+
+/// Registers the screens of a type with the admin, and what goes with them.
+pub(crate) type Screens = Arc<dyn Fn(&mut Registrar, &Type) + Send + Sync>;
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Registry")
+            .field("types", &self.types)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Registry {
@@ -212,6 +296,7 @@ impl Default for Registry {
         Self {
             types: vec![Type::posts(), Type::pages()],
             problems: Vec::new(),
+            screens: None,
         }
     }
 }
@@ -220,6 +305,11 @@ impl Registry {
     /// Every type there is, posts and pages first.
     pub(crate) fn types(&self) -> &[Type] {
         &self.types
+    }
+
+    /// The types that were added to posts and pages.
+    pub(crate) fn added(&self) -> &[Type] {
+        &self.types[2..]
     }
 
     /// The type whose entries are of `kind`: `None` where the application has none such.
@@ -233,7 +323,7 @@ impl Registry {
     }
 
     /// Adds `said`, or notes what is wrong with it.
-    fn add(&mut self, said: ContentType) {
+    fn add(&mut self, said: ContentType) -> Option<Type> {
         let problem = said.problem().or_else(|| {
             let earlier = self.types().iter().find(|one| one.key == said.key)?;
 
@@ -242,13 +332,17 @@ impl Registry {
                 said.key, earlier.label, said.label
             ))
         });
-        match problem {
-            Some(problem) => self.problems.push(problem),
-            None => self.types.push(Type {
-                kind: Kind::own(said.key),
-                said: Said::Elsewhere(Arc::new(said)),
-            }),
+        if let Some(problem) = problem {
+            self.problems.push(problem);
+            return None;
         }
+        let added = Type {
+            kind: Kind::own(said.key),
+            said: Said::Elsewhere(Arc::new(said)),
+        };
+        self.types.push(added.clone());
+
+        Some(added)
     }
 }
 
@@ -266,9 +360,26 @@ impl fmt::Debug for Content<'_> {
 
 impl Content<'_> {
     /// Adds a type of content. It makes no difference whether that is before this package's provider has run or after.
+    ///
+    /// The type gets what posts and pages have: a menu, a list, a form, earlier versions, the Trash, the boxes and columns of
+    /// other packages, and seven capabilities of its own ([`Kind::capabilities`]), which `admin:install` gives to the
+    /// Administrator and the Editor.
     pub fn content_type(&mut self, content_type: ContentType) -> &mut Self {
-        self.registry().add(content_type);
+        let registry = self.registry();
+        let (added, screens) = (registry.add(content_type), registry.screens.clone());
+        if let (Some(added), Some(screens)) = (added, screens) {
+            screens(self.app, &added);
+        }
         self
+    }
+
+    /// Has `screens` run for every type that was added, and for each that still will be.
+    pub(crate) fn give_screens(&mut self, screens: Screens) {
+        let registry = self.registry();
+        registry.screens = Some(Arc::clone(&screens));
+        for added in registry.added().to_vec() {
+            screens(self.app, &added);
+        }
     }
 
     /// The registry of the application that is starting. Once it has started, its container has it:
@@ -343,6 +454,8 @@ mod tests {
                 ContentType::new("abcdefghijklmnopqrstu", "Docs"),
                 "20 characters at most",
             ),
+            (ContentType::new("docs", " "), "has nothing to be called by"),
+            (docs().singular(""), "has nothing to be called by"),
             (ContentType::new("post", "Docs"), "give it another"),
             (ContentType::new("pages", "Docs"), "give it another"),
             (docs().at("/docs"), "has no `{slug}` in it"),
@@ -373,6 +486,42 @@ mod tests {
         ] {
             let registry = with([right.clone()]);
             assert_eq!((registry.problem(), registry.types().len()), (None, 3), "{right:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_is_written_small_within_a_sentence_and_a_name_stays_a_name() {
+        for (label, said) in [
+            ("Docs", "docs"),
+            ("Code Reference", "code reference"),
+            ("FAQ", "FAQ"),
+            ("FAQs", "FAQs"),
+            ("API Reference", "API reference"),
+            ("iPhone Cases", "iPhone cases"),
+            ("Vitamin C", "vitamin C"),
+            ("\u{00c9}v\u{00e9}nements", "\u{00e9}v\u{00e9}nements"),
+            (
+                "\u{05de}\u{05e1}\u{05de}\u{05db}\u{05d9}\u{05dd}",
+                "\u{05de}\u{05e1}\u{05de}\u{05db}\u{05d9}\u{05dd}",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(in_a_sentence(label), said);
+        }
+        let docs = ContentType::new("docs", "Docs");
+        assert_eq!(
+            (&*docs.singular, docs.nouns.clone()),
+            ("Docs", ["docs".into(), "docs".into()])
+        );
+        let docs = docs.singular("Doc");
+        assert_eq!(
+            (&*docs.singular, docs.nouns.clone()),
+            ("Doc", ["doc".into(), "docs".into()])
+        );
+        // What is said of posts and pages outright is what would be said of them.
+        for ours in [&POSTS, &PAGES] {
+            let said = ContentType::new(ours.key, ours.label.clone()).singular(ours.singular.clone());
+            assert_eq!(said.nouns, ours.nouns);
         }
     }
 

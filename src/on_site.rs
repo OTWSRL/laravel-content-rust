@@ -139,8 +139,10 @@ impl<U: AdminUser> OnSite for Entries<U> {
     }
 
     async fn preview(&self, request: &Request, id: &str, values: &Values) -> laravel::Result<Response> {
-        let (Some(Page(page)), Some(entry)) = (&self.site.page, form::previewed(self.kind, request, id, values).await?)
-        else {
+        let (Some(Page(page)), Some(entry)) = (
+            &self.site.page,
+            form::previewed(self.of.kind, request, id, values).await?,
+        ) else {
             laravel::abort!(404);
         };
 

@@ -7,8 +7,9 @@ use laravel::db::{self, Builder, Transaction, col};
 use otwdesign_admin::{Piece, Text, Texts, stored_as_written};
 
 use crate::actor::change;
-use crate::entry::{Entry, Kind, Loose, TABLE};
+use crate::entry::{Entry, Loose, TABLE};
 use crate::history::{AUTOSAVES, REVISIONS, key_of, mark_of};
+use crate::registry::Registry;
 use crate::term::{TERMS, TermKind};
 
 /// Everything somebody wrote here: what the entries say, what they said before, what was typed and not saved, and
@@ -255,7 +256,8 @@ async fn write(tx: &mut Transaction<'_>, column: Column, row: &str, (was, new): 
 
 /// What the entries, or the terms, of some texts are called.
 enum Named {
-    Entries(BTreeMap<i64, (Loose<String>, Loose<String>)>),
+    /// What one of its type is called, and its title.
+    Entries(BTreeMap<i64, (String, Loose<String>)>),
     Terms(BTreeMap<i64, String>),
 }
 
@@ -288,10 +290,17 @@ impl Named {
             .get()
             .await?;
 
+        let registry = laravel::resolve::<Registry>().await?;
+        // One of a type that the application has no longer, or that something else wrote, is an entry.
+        let called = |kind: &str| match registry.types().iter().find(|one| one.kind.name() == kind) {
+            Some(one) => one.nouns[0].to_string(),
+            None => "entry".to_owned(),
+        };
+
         Ok(Self::Entries(
             entries
                 .into_iter()
-                .map(|entry| (entry.id, (entry.kind, entry.title)))
+                .map(|entry| (entry.id, (called(&entry.kind.0), entry.title)))
                 .collect(),
         ))
     }
@@ -309,11 +318,7 @@ impl Named {
                 format!("{} {}", kind.map_or("term", |kind| kind.noun().0), found.of)
             }
             Self::Entries(entries) => match entries.get(&found.of) {
-                Some((kind, title)) => {
-                    let kind = [Kind::Post, Kind::Page].into_iter().find(|one| one.name() == kind.0);
-
-                    format!("{} {} ({})", kind.map_or("entry", Kind::name), found.of, title.0)
-                }
+                Some((one, title)) => format!("{one} {} ({})", found.of, title.0),
                 None => format!("entry {}", found.of),
             },
         };

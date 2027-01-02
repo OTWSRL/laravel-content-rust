@@ -7,6 +7,8 @@
 use otwdesign_admin::Admin;
 use otwdesign_admin::capability::{AUTHOR, CONTRIBUTOR, EDITOR};
 
+use crate::registry::Type;
+
 /// The seven capabilities of one kind of content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
@@ -100,4 +102,22 @@ pub(crate) fn register(admin: &mut Admin) {
 
     // Nobody's but an administrator's.
     admin.capability(MANAGE_READING, "Manage reading settings");
+}
+
+/// Registers the seven capabilities of a type that was added. Like those of pages they are an editor's.
+pub(crate) fn register_those_of(added: &Type, admin: &mut Admin) {
+    let names = added.kind.capabilities();
+    let several = &added.nouns[1];
+
+    for (name, label) in [
+        (names.edit, format!("Edit {several}")),
+        (names.edit_others, format!("Edit others' {several}")),
+        (names.publish, format!("Publish {several}")),
+        (names.edit_published, format!("Edit published {several}")),
+        (names.delete, format!("Delete {several}")),
+        (names.delete_others, format!("Delete others' {several}")),
+        (names.delete_published, format!("Delete published {several}")),
+    ] {
+        admin.capability(name, label).roles([EDITOR]);
+    }
 }

@@ -1,4 +1,4 @@
-//! The Posts and Pages screens: one resource, registered once for each kind of content.
+//! The Posts and Pages screens, and those of every type that was added: one resource, registered once for each.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::marker::PhantomData;
@@ -21,6 +21,7 @@ use crate::entry::{
 use crate::filing::{CATEGORIES, TAG_NAMES};
 use crate::on_site::Site;
 use crate::path::{self, Step};
+use crate::registry::Type;
 use crate::rules::{Deleting, Editing, Sight, Standing};
 use crate::term::{self, Filed, in_order, names_of};
 use crate::terms::choice;
@@ -49,19 +50,20 @@ const VIEWS: [(&str, &str); 5] = [
     ("trash", "Trash"),
 ];
 
-/// The Posts screen or the Pages screen, for an application whose users are `U`.
+/// The Posts screen, the Pages screen or the one of a type that was added, for an application whose users are `U`.
 ///
-/// The package's service provider registers both. Each acts on entries of its own kind and on
+/// The package's service provider registers all of them. Each acts on entries of its own kind and on
 /// no other: a page's id sent to the Posts screen names nothing there.
 pub struct Entries<U> {
-    pub(crate) kind: Kind,
+    /// The type whose entries these are.
+    pub(crate) of: Type,
     pub(crate) site: Site,
     user: PhantomData<fn() -> U>,
 }
 
 impl<U> std::fmt::Debug for Entries<U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Entries").field("kind", &self.kind).finish()
+        formatter.debug_struct("Entries").field("kind", &self.of.kind).finish()
     }
 }
 
@@ -69,18 +71,19 @@ impl<U> Entries<U> {
     /// The Posts screen, at `{admin}/posts`.
     #[must_use]
     pub const fn posts() -> Self {
-        Self::of(Kind::Post)
+        Self::of(Type::posts())
     }
 
     /// The Pages screen, at `{admin}/pages`.
     #[must_use]
     pub const fn pages() -> Self {
-        Self::of(Kind::Page)
+        Self::of(Type::pages())
     }
 
-    const fn of(kind: Kind) -> Self {
+    /// The screen of a type, at `{admin}/` and its key.
+    pub(crate) const fn of(of: Type) -> Self {
         Self {
-            kind,
+            of,
             site: Site {
                 address: None,
                 page: None,
@@ -249,11 +252,12 @@ struct Key {
 /// above this many the list is one line, the latest first, and reads the rows it shows and no others.
 const MOST_IN_A_TREE: u64 = 2_000;
 
-/// Whether the list `query` asks for is a tree: the pages, where nobody asked for another order. What a search finds is in
-/// a line, and so are drafts and what waits for review, as in WordPress. `pages` is how many the person has, in this view
-/// or in all of them but the Trash, whichever is more: a site's list is not a tree in one view and a line in the next.
-fn is_tree(kind: Kind, query: &ListQuery, pages: u64) -> bool {
-    kind == Kind::Page
+/// Whether the list `query` asks for is a tree: the pages and the entries of any other nested type, where nobody asked for
+/// another order. What a search finds is in a line, and so are drafts and what waits for review, as in WordPress. `pages` is
+/// how many the person has, in this view or in all of them but the Trash, whichever is more: a site's list is not a tree in
+/// one view and a line in the next.
+fn is_tree(of: &Type, query: &ListQuery, pages: u64) -> bool {
+    of.nested
         && query.search.is_none()
         && query.sort.is_none()
         && !matches!(query.view.as_deref(), Some("draft" | "pending"))
@@ -408,26 +412,26 @@ impl<U: AdminUser> Entries<U> {
     }
 
     async fn editing(&self, request: &Request) -> laravel::Result<Editing> {
-        Actor::of(request)?.editing(self.kind).await
+        Actor::of(request)?.editing(self.of.kind).await
     }
 
     async fn summary(&self, request: &Request) -> laravel::Result<Arc<Summary>> {
         let editing = self.editing(request).await?;
 
-        summary(self.kind, editing.sight()).await
+        summary(self.of.kind, editing.sight()).await
     }
 }
 
-/// The page of the list of a `kind` that `query` asks for, as somebody who may do what `editing` and `deleting` say sees
+/// The page of the list of a type that `query` asks for, as somebody who may do what `editing` and `deleting` say sees
 /// it. With `by_path`, the site's address names the pages above a page.
 async fn listed<U: AdminUser>(
-    kind: Kind,
+    of: Type,
     editing: Editing,
     deleting: Deleting,
     query: ListQuery,
     by_path: bool,
 ) -> laravel::Result<Listing> {
-    let now = laravel::now().timestamp();
+    let (kind, now) = (of.kind, laravel::now().timestamp());
     let view = query.view.as_deref();
     let month = query.filters.get(MONTH).and_then(|key| month_from_key(key));
     let chosen = Chosen {
@@ -467,7 +471,7 @@ async fn listed<U: AdminUser>(
         _ => {
             let summary = summary(kind, editing.sight()).await?;
             let total = summary.count(view, month);
-            if is_tree(kind, &query, summary.count(None, None).max(summary.count(view, None))) {
+            if is_tree(&of, &query, summary.count(None, None).max(summary.count(view, None))) {
                 counted = Some(summary);
             }
             total
@@ -565,42 +569,33 @@ async fn in_a_line(entries: Builder, query: &ListQuery) -> laravel::Result<Vec<L
 
 impl<U: AdminUser> Resource for Entries<U> {
     fn slug(&self) -> &str {
-        self.kind.screen()
+        self.of.kind.screen()
     }
 
     fn label(&self) -> &str {
-        match self.kind {
-            Kind::Post => "Posts",
-            Kind::Page => "Pages",
-            Kind::Own(_) => self.kind.name(),
-        }
+        &self.of.label
     }
 
     fn noun(&self) -> (&str, &str) {
-        match self.kind {
-            Kind::Post => ("post", "posts"),
-            Kind::Page => ("page", "pages"),
-            Kind::Own(_) => ("entry", "entries"),
-        }
+        let [one, several] = &self.of.nouns;
+
+        (one, several)
     }
 
     /// What lets a person onto the screen at all. Which entries they may then touch is asked
     /// of each entry, by the rules in `rules`.
     fn capability(&self, action: Action<'_>) -> &str {
-        actor::let_in(self.kind, action)
+        actor::let_in(self.of.kind, action)
     }
 
     fn columns(&self) -> Vec<Column> {
-        let filed: &[Column] = match self.kind {
+        let filed: &[Column] = match self.of.kind {
             Kind::Post => &[Column::new(CATEGORIES, "Categories"), Column::new(TAG_NAMES, "Tags")],
             Kind::Page | Kind::Own(_) => &[],
         };
         // The posts have the latest first before anybody sorts them, whatever the view or the search. The pages are a tree.
         let date = Column::new("date", "Date").sortable().highest_first();
-        let date = match self.kind {
-            Kind::Post | Kind::Own(_) => date.opens_sorted(),
-            Kind::Page => date,
-        };
+        let date = if self.of.nested { date } else { date.opens_sorted() };
 
         [
             &[
@@ -658,7 +653,7 @@ impl<U: AdminUser> Resource for Entries<U> {
             .filter_map(|month| Some((month_key(month), month_label(month)?)));
 
         let mut filters = vec![Filter::new(MONTH, "All dates", months)];
-        if self.kind == Kind::Post {
+        if self.of.kind == Kind::Post {
             let tree = term::tree().await?;
             filters.push(Filter::new(CATEGORY, "All Categories", tree.0.iter().map(choice)));
         }
@@ -667,13 +662,13 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn fields(&self, request: &Request, id: Option<&str>) -> laravel::Result<Vec<Field>> {
-        form::fields::<U>(self.kind, request, id).await
+        form::fields::<U>(&self.of, request, id).await
     }
 
     async fn list(&self, request: &Request, query: &ListQuery) -> laravel::Result<Listing> {
         let actor = Actor::of(request)?;
-        let (editing, deleting) = (actor.editing(self.kind).await?, actor.deleting(self.kind).await?);
-        let listed = listed::<U>(self.kind, editing, deleting, query.clone(), self.by_path());
+        let (editing, deleting) = (actor.editing(self.of.kind).await?, actor.deleting(self.of.kind).await?);
+        let listed = listed::<U>(self.of.clone(), editing, deleting, query.clone(), self.by_path());
         // No index answers either: every title there is, is read.
         let by_title = query.search.is_some() || query.sort.as_ref().is_some_and(|sort| sort.column == "title");
         if by_title {
@@ -684,16 +679,16 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn bulk(&self, request: &Request, action: &str, ids: &[String]) -> laravel::Result<Notice> {
-        bulk::run::<U>(self.kind, self.noun(), request, action, ids).await
+        bulk::run::<U>(&self.of, request, action, ids).await
     }
 
     async fn find(&self, request: &Request, id: &str) -> laravel::Result<Option<Values>> {
-        form::find::<U>(self.kind, request, id, self.by_path()).await
+        form::find::<U>(&self.of, request, id, self.by_path()).await
     }
 
     /// "Move to Trash" is for whoever may delete the entry, and not for everybody who may write in it.
     async fn withholds(&self, request: &Request, id: &str) -> laravel::Result<Vec<String>> {
-        let movable = form::may_trash(self.kind, request, id).await?;
+        let movable = form::may_trash(self.of.kind, request, id).await?;
 
         Ok(if movable {
             Vec::new()
@@ -714,7 +709,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// look, which `create` and `update` both reach before anything is written. An author is
     /// asked about there too, with their account held. For any other key it says no.
     async fn allows_choice(&self, _: &Request, _: Option<&str>, key: &str, _: &str) -> laravel::Result<bool> {
-        Ok(key == author::AUTHOR_ID || (self.kind == Kind::Page && key == form::PARENT))
+        Ok(key == author::AUTHOR_ID || (self.of.nested && key == form::PARENT))
     }
 
     fn shown_as(&self, key: &str) -> Option<&str> {
@@ -740,7 +735,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     async fn create(&self, request: &Request, values: &Values) -> laravel::Result<Result<String, Invalid>> {
-        form::create::<U>(self.kind, request, values).await
+        form::create::<U>(&self.of, request, values).await
     }
 
     async fn update(
@@ -749,7 +744,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         id: &str,
         values: &Values,
     ) -> laravel::Result<Option<Result<(), Invalid>>> {
-        form::update::<U>(self.kind, request, id, values).await
+        form::update::<U>(&self.of, request, id, values).await
     }
 
     fn history(&self) -> Option<&dyn AnyHistory> {
@@ -772,7 +767,7 @@ impl<U: AdminUser> History for Entries<U> {
     }
 
     async fn kept(&self, request: &Request, id: &str) -> laravel::Result<KeptBeside> {
-        history::kept(self.kind, request, id).await
+        history::kept(self.of.kind, request, id).await
     }
 
     async fn versions(
@@ -782,11 +777,11 @@ impl<U: AdminUser> History for Entries<U> {
         older_than: Option<&str>,
         limit: usize,
     ) -> laravel::Result<Versions> {
-        history::versions::<U>(self.kind, request, id, older_than, limit).await
+        history::versions::<U>(self.of.kind, request, id, older_than, limit).await
     }
 
     async fn version(&self, request: &Request, id: &str, which: Which<'_>) -> laravel::Result<Option<Version>> {
-        history::version(self.kind, request, id, which).await
+        history::version(self.of.kind, request, id, which).await
     }
 
     async fn autosave(
@@ -795,7 +790,7 @@ impl<U: AdminUser> History for Entries<U> {
         id: Option<&str>,
         values: &Values,
     ) -> laravel::Result<Option<Result<Autosaved, Invalid>>> {
-        history::autosave::<U>(self.kind, request, id, values).await
+        history::autosave::<U>(&self.of, request, id, values).await
     }
 
     async fn forget_autosave(&self, request: &Request, id: &str, mark: &str) -> laravel::Result<()> {

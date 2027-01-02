@@ -13,6 +13,7 @@ use crate::actor::Actor;
 use crate::capability::{MANAGE_READING, POSTS};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, of_kind, public_at, stands};
 use crate::form;
+use crate::registry::{Registry, Type};
 use crate::rules::{Editing, Standing};
 use crate::search_engines;
 use crate::when::Zone;
@@ -20,9 +21,10 @@ use crate::when::Zone;
 /// How many posts each half of Activity names.
 const MOST: u64 = 5;
 
-/// How many posts and pages are published, and to whoever may change it that search engines are discouraged.
+/// How many posts, pages and entries of other types are published, and to whoever may change it that search engines are
+/// discouraged.
 ///
-/// It counts what is public and nothing else, so it tells nobody of an entry they may not read.
+/// It counts what is published by now and nothing else, as the lists do, so it tells nobody of an entry they may not read.
 pub(crate) struct AtAGlance;
 
 #[derive(db::FromRow)]
@@ -31,10 +33,15 @@ struct Published {
     entries: i64,
 }
 
-/// How many entries of each kind the public finds at `now`, by the kind's name: one statement.
-async fn published(now: Timestamp) -> laravel::Result<Vec<Published>> {
+/// How many entries of each of `types` are published at `now`, by the kind's name: one statement.
+async fn published(types: &[Type], now: Timestamp) -> laravel::Result<Vec<Published>> {
+    let those = types
+        .iter()
+        .map(|one| of_kind(one.kind))
+        .reduce(|these, more| these | more);
+
     db::table(TABLE)
-        .filter((of_kind(Kind::Post) | of_kind(Kind::Page)) & public_at(now))
+        .filter(those.map(|those| those & public_at(now)))
         .select((db::col("type").alias("kind"), db::col("*").count().alias("entries")))
         .group_by(["type"])
         .get()
@@ -72,20 +79,19 @@ impl DashboardBox for AtAGlance {
         let Some(access) = Access::of(request) else {
             laravel::abort!(403);
         };
-        let counted = published(laravel::now().timestamp()).await?;
+        let registry = laravel::resolve::<Registry>().await?;
+        let counted = published(registry.types(), laravel::now().timestamp()).await?;
         let mut items = Vec::new();
-        for (kind, icon, one, more, list) in [
-            (Kind::Post, "post", "post", "posts", "posts?view=publish"),
-            (Kind::Page, "page", "page", "pages", "pages?view=publish"),
-        ] {
+        for one in registry.types() {
+            let kind = one.kind;
             let of_this_kind = counted.iter().find(|counted| counted.kind.0 == kind.name());
             let Some(entries) = of_this_kind.map(|counted| counted.entries) else {
                 continue;
             };
-            let noun = if entries == 1 { one } else { more };
-            let item = CardItem::new(format!("{} Published {noun}", grouped(entries))).icon(icon);
+            let noun = &one.nouns[usize::from(entries != 1)];
+            let item = CardItem::new(format!("{} Published {noun}", grouped(entries))).icon(&*one.icon);
             items.push(if access.can(kind.capabilities().edit).await? {
-                item.to(list)
+                item.to(format!("{}?view=publish", kind.screen()))
             } else {
                 item
             });

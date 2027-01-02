@@ -1,4 +1,4 @@
-//! The add and edit screens of a post or a page, and the saves behind them.
+//! The add and edit screens of an entry, and the saves behind them.
 //!
 //! A save reads everything that decides it again, inside its transaction and once it holds the
 //! entry's row: who is asking and what they hold now, what the entry is now, and whether it is
@@ -29,6 +29,7 @@ use crate::history::{self, Written};
 use crate::on_site::PUBLIC;
 use crate::path::{self, Step};
 use crate::prune::{self, Limit};
+use crate::registry::Type;
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::term::{self, Filed, Label, MAX_NAME, MOST, TermKind, Tree};
@@ -269,7 +270,12 @@ impl Choice {
 }
 
 /// What the picker says of a parent the person isn't shown.
-const HIDDEN_PARENT: &str = "(a page you are not shown)";
+fn hidden_parent(of: &Type) -> &'static str {
+    match of.kind {
+        Kind::Page => "(a page you are not shown)",
+        _ => "(one you are not shown)",
+    }
+}
 
 /// The pages a parent picker may name for one request: the parent the page has now (`under`),
 /// when it is a page that is there, and at most a form's worth of the pages someone with
@@ -363,6 +369,7 @@ async fn parents_offered(
 /// a parent is offered to that page alone, and one the person isn't shown is offered without
 /// its title.
 fn parent_options(
+    of: &Type,
     pages: &[Choice],
     editing: &Editing,
     now: Timestamp,
@@ -373,7 +380,7 @@ fn parent_options(
         let title = if editing.sees(&page.standing(), now) {
             called(&page.title.0).to_owned()
         } else {
-            HIDDEN_PARENT.to_owned()
+            hidden_parent(of).to_owned()
         };
 
         (page.id.to_string(), title)
@@ -410,10 +417,11 @@ async fn there(kind: Kind, id: i64) -> laravel::Result<bool> {
 ///
 /// A form's own request has already asked for the parent, with the picker's choices; a save's
 /// asks for it by its key.
-async fn shown_parent(kind: Kind, request: &Request, sight: Sight, entry: &Stored) -> laravel::Result<Option<i64>> {
-    let Some(under) = entry.parent_id.0.filter(|_| kind == Kind::Page) else {
+async fn shown_parent(of: &Type, request: &Request, sight: Sight, entry: &Stored) -> laravel::Result<Option<i64>> {
+    let Some(under) = entry.parent_id.0.filter(|_| of.nested) else {
         return Ok(None);
     };
+    let kind = of.kind;
     let is_there = if asks_for_a_form(request) {
         parents_offered(kind, sight, Some(entry.id), Some(under), request)
             .await?
@@ -663,8 +671,17 @@ const LOOKS: u32 = 3;
 
 /// What a person is told when their page, or a page above the parent they asked for, went on
 /// being moved for as long as their save was tried.
-const MOVED_MEANWHILE: &str =
-    "This page, or a page above that parent, was moved while this was saved. Nothing was changed: save again.";
+fn moved_meanwhile(of: &Type) -> Invalid {
+    let whats = match of.kind {
+        Kind::Page => "page, or a page".to_owned(),
+        _ => format!("{}, or one", of.nouns[0]),
+    };
+
+    Invalid::field(
+        PARENT,
+        format!("This {whats} above that parent, was moved while this was saved. Nothing was changed: save again."),
+    )
+}
 
 /// The line above a parent, as the look with nothing held read it, and what was read with it.
 struct Looked {
@@ -705,8 +722,8 @@ async fn looked(
 impl Looked {
     /// Whether the page `moved` (`None` for a new one) may go under this parent, by what the
     /// look read.
-    fn takes(&self, moved: Option<i64>) -> Result<(), Invalid> {
-        takes(&self.line, self.levels, moved, self.offered)
+    fn takes(&self, of: &Type, moved: Option<i64>) -> Result<(), Invalid> {
+        takes(of, &self.line, self.levels, moved, self.offered)
     }
 }
 
@@ -716,7 +733,13 @@ impl Looked {
 ///
 /// A parent the person isn't shown, one in the Trash, one that isn't there, a post's key, and
 /// the page itself or one under it are told apart by nothing: one answer.
-fn takes(line: &[(i64, Option<i64>)], levels: usize, moved: Option<i64>, offered: bool) -> Result<(), Invalid> {
+fn takes(
+    of: &Type,
+    line: &[(i64, Option<i64>)],
+    levels: usize,
+    moved: Option<i64>,
+    offered: bool,
+) -> Result<(), Invalid> {
     if !offered {
         return Err(no_such_parent());
     }
@@ -726,7 +749,8 @@ fn takes(line: &[(i64, Option<i64>)], levels: usize, moved: Option<i64>, offered
         Err(Misfit::TooDeep) => Err(Invalid::field(
             PARENT,
             format!(
-                "Pages go {MAX_DEPTH} levels deep at most, and under that parent this page would go deeper. Choose a parent nearer the top."
+                "{} go {MAX_DEPTH} levels deep at most, and under that parent this {} would go deeper. Choose a parent nearer the top.",
+                of.label, of.nouns[0]
             ),
         )),
     }
@@ -743,14 +767,14 @@ fn takes(line: &[(i64, Option<i64>)], levels: usize, moved: Option<i64>, offered
 /// deep, and added under a page that goes to the Trash or is deleted in that moment, it keeps
 /// that parent.
 async fn takes_a_new_page(
-    kind: Kind,
+    of: &Type,
     editing: &Editing,
     now: Timestamp,
     parent: i64,
 ) -> laravel::Result<Result<(), Invalid>> {
-    let looked = looked(kind, editing, now, None, parent).await?;
+    let looked = looked(of.kind, editing, now, None, parent).await?;
 
-    Ok(looked.takes(None))
+    Ok(looked.takes(of, None))
 }
 
 /// What a move holds beside the page it moves: the line above the new parent, as it was read
@@ -766,10 +790,10 @@ struct Leaning<'a> {
 impl Leaning<'_> {
     /// Asked again: of the parent as it is held, of the person as they are now, and of what is
     /// under the moved page now that it is held.
-    fn takes(&self, editing: &Editing, now: Timestamp, moved: i64) -> Result<(), Invalid> {
+    fn takes(&self, of: &Type, editing: &Editing, now: Timestamp, moved: i64) -> Result<(), Invalid> {
         let offered = !self.parent.in_trash() && editing.sees(&self.parent, now);
 
-        takes(&self.looked.line, self.levels, Some(moved), offered)
+        takes(of, &self.looked.line, self.levels, Some(moved), offered)
     }
 }
 
@@ -787,7 +811,7 @@ impl Leaning<'_> {
 /// something else can have stored: the slug field then says so. It is help, and no part of
 /// what a form is held to have shown.
 fn form_fields(
-    kind: Kind,
+    of: &Type,
     editing: &Editing,
     current: Option<&Standing>,
     parents: Vec<(String, String)>,
@@ -809,7 +833,7 @@ fn form_fields(
             Status::Publish if is_scheduled => (status.name(), "Scheduled"),
             status => (status.name(), status.label()),
         });
-    let entry = kind.name();
+    let entry = &*of.nouns[0];
     let date = Field::date_time(DATE, "Publish on")
         .in_zone(zone.zone())
         .side("Publish");
@@ -835,7 +859,7 @@ fn form_fields(
         Field::text(SLUG, "Slug")
             .max(slug::MAX)
             .under_title()
-            .help(slug_help(kind, address)),
+            .help(slug_help(entry, address)),
         Field::rich_text(BODY, BODY_LABEL).max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
@@ -845,24 +869,24 @@ fn form_fields(
             .post_status(Status::Draft.name(), Status::Pending.name(), Status::Publish.name()),
         date,
     ];
-    if kind == Kind::Page {
+    if of.nested {
+        // WordPress's own box, by its name there.
+        let side = format!("{} Attributes", of.singular);
         fields.push(
             Field::lookup(PARENT, "Parent", parents)
                 .max(20)
-                .side("Page Attributes")
-                .help(
-                    "Search for a page by its title. A page can't go under itself, or under a page that is under it.",
-                ),
+                .side(side.clone())
+                .help(parent_help(of)),
         );
         fields.push(
             Field::text(ORDER, "Order")
                 .max(11)
                 .initial("0")
-                .side("Page Attributes")
-                .help("Pages with a lower number come first."),
+                .side(side)
+                .help(format!("{} with a lower number come first.", of.label)),
         );
     }
-    if kind == Kind::Post {
+    if of.kind == Kind::Post {
         // "+ Add Category", for whoever the Categories screen lets add one: it is sent there.
         fields.push(
             Field::checklist(CATEGORIES, "Categories", categories)
@@ -896,9 +920,22 @@ pub(crate) fn shown_as(key: &str) -> Option<&'static str> {
     (key == AUTHOR_ID).then_some(AUTHOR)
 }
 
-/// What the slug field says under it.
-fn slug_help(kind: Kind, address: Option<&str>) -> String {
-    let entry = kind.name();
+/// What the parent picker says under it.
+fn parent_help(of: &Type) -> String {
+    let [one, several] = &of.nouns;
+
+    match of.kind {
+        Kind::Page => {
+            "Search for a page by its title. A page can't go under itself, or under a page that is under it.".to_owned()
+        }
+        _ => format!(
+            "Search for one of the {several} by its title. It can't be this {one} itself, or one that is under it."
+        ),
+    }
+}
+
+/// What the slug field says under it, `entry` being what one is called.
+fn slug_help(entry: &str, address: Option<&str>) -> String {
     let help = format!(
         "The {entry}'s name in its address: lowercase letters, digits and hyphens. Leave it empty to make it from the title. \
          When the {entry} is published and another published {entry} has the slug, it is given a number."
@@ -947,7 +984,7 @@ fn category_options(tree: &Tree, filed: &Filed) -> Vec<(String, String, usize)> 
 /// What the form shows of an entry. `parent` is the parent it shows for a page, and `filed` what
 /// a post is filed under.
 fn values_of(
-    kind: Kind,
+    of: &Type,
     entry: &Stored,
     author: Option<&str>,
     zone: &Zone,
@@ -969,12 +1006,12 @@ fn values_of(
         (AUTHOR.to_owned(), author.unwrap_or(NO_AUTHOR).to_owned()),
         (FEATURED.to_owned(), entry.featured()),
     ]);
-    if kind == Kind::Page {
+    if of.nested {
         let parent = parent.map(|id| id.to_string()).unwrap_or_default();
         values.insert(PARENT.to_owned(), parent);
         values.insert(ORDER.to_owned(), entry.menu_order.0.to_string());
     }
-    if kind == Kind::Post {
+    if of.kind == Kind::Post {
         values.extend(filing::values_of(filed));
     }
 
@@ -1016,11 +1053,11 @@ async fn author_of<U: AdminUser>(entry: &Stored) -> laravel::Result<Option<Strin
 
 /// The fields of the add screen (`id` is `None`) or of an entry's edit screen.
 pub(crate) async fn fields<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     id: Option<&str>,
 ) -> laravel::Result<Vec<Field>> {
-    let actor = Actor::of(request)?;
+    let (kind, actor) = (of.kind, Actor::of(request)?);
     let editing = actor.editing(kind).await?;
     let entry = match id.and_then(entry_id) {
         Some(id) => loaded(kind, id, editing.sight()).await?,
@@ -1028,12 +1065,12 @@ pub(crate) async fn fields<U: AdminUser>(
     };
     // A form is sent the picker's choices. A save is sent none: the value it carries is checked
     // for what it is, inside the change.
-    let parents = if kind == Kind::Page && asks_for_a_form(request) {
+    let parents = if of.nested && asks_for_a_form(request) {
         let moved = entry.as_ref().map(|entry| entry.id);
         let under = entry.as_ref().and_then(|entry| entry.parent_id.0);
         let pages = parents_offered(kind, editing.sight(), moved, under, request).await?;
 
-        parent_options(&pages, &editing, laravel::now().timestamp(), moved, under)
+        parent_options(of, &pages, &editing, laravel::now().timestamp(), moved, under)
     } else {
         Vec::new()
     };
@@ -1078,7 +1115,7 @@ pub(crate) async fn fields<U: AdminUser>(
         }
     };
     let mut fields = form_fields(
-        kind,
+        of,
         &editing,
         current.as_ref(),
         parents,
@@ -1133,20 +1170,21 @@ pub(crate) async fn opened(kind: Kind, request: &Request, id: &str) -> laravel::
 /// The values of the entry `id`, for its edit screen.
 /// With `by_path`, the site's address names the pages above a page.
 pub(crate) async fn find<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     id: &str,
     by_path: bool,
 ) -> laravel::Result<Option<Values>> {
+    let kind = of.kind;
     let Some(entry) = opened(kind, request, id).await? else {
         return Ok(None);
     };
     let editing = Actor::of(request)?.editing(kind).await?;
     let author = author::name_of::<U>(entry.author_id.0).await?;
-    let parent = shown_parent(kind, request, editing.sight(), &entry).await?;
+    let parent = shown_parent(of, request, editing.sight(), &entry).await?;
     let filed = shown_filing(kind, entry.id).await?;
 
-    let mut values = values_of(kind, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
+    let mut values = values_of(of, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
     let now = laravel::now().timestamp();
     if let Some(public_slug) = entry.public_slug.0.clone().filter(|_| entry.standing().is_public(now)) {
         let found_by = if by_path {
@@ -1435,13 +1473,13 @@ async fn slug_for(
 /// a move when the page is there already (`leaning`: what [`save`] looked at and holds for it),
 /// and for a new page it is judged by one look ([`takes_a_new_page`]).
 async fn place(
-    kind: Kind,
+    of: &Type,
     editing: &Editing,
     current: Option<(&Stored, Option<&Leaning<'_>>)>,
     values: &Values,
     now: Timestamp,
 ) -> laravel::Result<Result<(Option<i64>, i32), Invalid>> {
-    if kind != Kind::Page {
+    if !of.nested {
         return Ok(Ok((None, 0)));
     }
     let order = match value(values, ORDER) {
@@ -1459,12 +1497,12 @@ async fn place(
         Ok(None) => None,
         Ok(Some(parent)) => {
             let taken = match current {
-                None => takes_a_new_page(kind, editing, now, parent).await?,
+                None => takes_a_new_page(of, editing, now, parent).await?,
                 Some((entry, Some(leaning))) if leaning.looked.parent == parent => {
-                    leaning.takes(editing, now, entry.id)
+                    leaning.takes(of, editing, now, entry.id)
                 }
                 // A move that was not looked at and held for is none this save makes.
-                Some(_) => Err(Invalid::field(PARENT, MOVED_MEANWHILE)),
+                Some(_) => Err(moved_meanwhile(of)),
             };
             if let Err(invalid) = taken {
                 return Ok(Err(invalid));
@@ -1520,7 +1558,7 @@ enum From {
 /// Adds an entry, inside the transaction `tx`.
 async fn add<U: AdminUser>(
     tx: &mut Transaction<'_>,
-    kind: Kind,
+    of: &Type,
     entered: &Entered,
     values: &Values,
     from: From,
@@ -1529,6 +1567,7 @@ async fn add<U: AdminUser>(
     if let Err(invalid) = author::held(author).await? {
         return Ok(Err(invalid));
     }
+    let kind = of.kind;
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
@@ -1557,7 +1596,7 @@ async fn add<U: AdminUser>(
         Err(invalid) => return Ok(Err(invalid)),
     };
     let date = date_after_save(now, None, chosen, false, asked == Status::Publish);
-    let (parent_id, menu_order) = match place(kind, &editing, None, values, now).await? {
+    let (parent_id, menu_order) = match place(of, &editing, None, values, now).await? {
         Ok(place) => place,
         Err(invalid) => return Ok(Err(invalid)),
     };
@@ -1623,24 +1662,24 @@ async fn add<U: AdminUser>(
 
 /// `POST {admin}/posts`: adds an entry and returns its id.
 pub(crate) async fn create<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     values: &Values,
 ) -> laravel::Result<Result<String, Invalid>> {
-    added::<U>(kind, request, values.clone(), From::Form).await
+    added::<U>(of, request, values.clone(), From::Form).await
 }
 
 /// `POST {admin}/posts/autosave`: makes a draft of the title, the body and the excerpt somebody typed into the form
 /// that adds an entry, and returns its id. It is their own, whatever they may publish.
 pub(crate) async fn start<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     typed: &Values,
 ) -> laravel::Result<Result<String, Invalid>> {
     let mut values = Values::from([(STATUS.to_owned(), Status::Draft.name().to_owned())]);
     values.extend([TITLE, BODY, EXCERPT].map(|key| (key.to_owned(), value(typed, key).to_owned())));
 
-    added::<U>(kind, request, values, From::Typing).await
+    added::<U>(of, request, values, From::Typing).await
 }
 
 /// Whom the entry is given to, inside the change: asked of whoever saves it as they are now, and of the one who gets it. `None`
@@ -1661,7 +1700,7 @@ async fn given_to<U: AdminUser>(
 }
 
 async fn added<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     values: Values,
     from: From,
@@ -1672,9 +1711,11 @@ async fn added<U: AdminUser>(
         Err(invalid) => return Ok(Err(invalid)),
     };
 
+    let its = of.clone();
+
     actor::to_the_end(async move {
         let added = actor::change(Some(&entered), async |tx| {
-            Box::pin(add::<U>(tx, kind, &entered, &values, from, author.as_ref())).await
+            Box::pin(add::<U>(tx, &its, &entered, &values, from, author.as_ref())).await
         })
         .await;
         // Said once the entry is kept, or may be, and by the task that added it.
@@ -1686,7 +1727,7 @@ async fn added<U: AdminUser>(
                 tracing::info!(
                     actor = %entered.actor_id(),
                     entry = %entry.id,
-                    kind = kind.name(),
+                    kind = its.kind.name(),
                     status = entry.status.name(),
                     author = author.as_ref().map(Person::id),
                     put,
@@ -1702,7 +1743,7 @@ async fn added<U: AdminUser>(
     .map(|added| {
         added.map(|(entry, _)| {
             let (date, now) = (entry.published_at, laravel::now().timestamp());
-            say_saved(request, words(kind, entry.status, date, false, now));
+            say_saved(request, words(of, entry.status, date, false, now));
 
             entry.id.to_string()
         })
@@ -1711,12 +1752,8 @@ async fn added<U: AdminUser>(
 
 /// What the page says of a save, as WordPress says it: by how the entry stands now, and of one that is public by whether it
 /// `was` that before.
-fn words(kind: Kind, status: Status, date: Timestamp, was: bool, now: Timestamp) -> String {
-    let entry = match kind {
-        Kind::Post => "Post",
-        Kind::Page => "Page",
-        Kind::Own(_) => "Entry",
-    };
+fn words(of: &Type, status: Status, date: Timestamp, was: bool, now: Timestamp) -> String {
+    let entry = &of.singular;
 
     match status {
         Status::Draft => format!("{entry} draft updated."),
@@ -1741,14 +1778,14 @@ impl Showed {
     /// The parent the form of the held `entry` shows. Where the row still names the parent it
     /// named when the request arrived, that reading stands, and nothing more is asked. Where it
     /// names another, the page was moved meanwhile, and that parent is asked for by its key.
-    async fn for_held(self, kind: Kind, entry: &Stored) -> laravel::Result<Option<i64>> {
-        let named = entry.parent_id.0.filter(|_| kind == Kind::Page);
+    async fn for_held(self, of: &Type, entry: &Stored) -> laravel::Result<Option<i64>> {
+        let named = entry.parent_id.0.filter(|_| of.nested);
         if named == self.named {
             return Ok(self.shown);
         }
 
         Ok(match named {
-            Some(parent) if there(kind, parent).await? => Some(parent),
+            Some(parent) if there(of.kind, parent).await? => Some(parent),
             _ => None,
         })
     }
@@ -1848,7 +1885,7 @@ impl Saved {
 /// `request.showed` is the parent the page's form shows, as the request read it on its way in.
 async fn save<U: AdminUser>(
     tx: &mut Transaction<'_>,
-    kind: Kind,
+    of: &Type,
     id: i64,
     request: &Arrived<'_>,
     named: Option<i64>,
@@ -1865,6 +1902,7 @@ async fn save<U: AdminUser>(
     if let Err(invalid) = author::held(author).await? {
         return Ok(Saved::Refused(invalid));
     }
+    let kind = of.kind;
     let (entry, leaning) = match looked {
         None => {
             // One row, asked for as every held row is: in the order of the keys.
@@ -1897,7 +1935,7 @@ async fn save<U: AdminUser>(
     };
     // The parent the row names is the one this try went by, or the try was decided by what is
     // no longer so: a page that was moved meanwhile.
-    if kind == Kind::Page && entry.parent_id.0 != named {
+    if of.nested && entry.parent_id.0 != named {
         return Ok(Saved::Meanwhile(entry.parent_id.0));
     }
     // Who is asking, read again now that the entry is held.
@@ -1919,8 +1957,8 @@ async fn save<U: AdminUser>(
     if let Some(drawn) = drawn {
         let author = author_of::<U>(&entry).await?;
         let pictures = actor.library().await?.is_some();
-        let fields = form_fields(kind, &editing, Some(&standing), Vec::new(), Vec::new(), pictures, None);
-        let parent = showed.for_held(kind, &entry).await?;
+        let fields = form_fields(of, &editing, Some(&standing), Vec::new(), Vec::new(), pictures, None);
+        let parent = showed.for_held(of, &entry).await?;
         let default = match kind {
             Kind::Post if filed.categories.is_empty() => filing::default_category().await?,
             _ => None,
@@ -1929,7 +1967,7 @@ async fn save<U: AdminUser>(
         if drawn
             != fingerprint(&shown(
                 &fields,
-                &values_of(kind, &entry, author.as_deref(), &zone, parent, &filed),
+                &values_of(of, &entry, author.as_deref(), &zone, parent, &filed),
             ))
         {
             return Ok(Saved::Refused(Invalid::stale()));
@@ -1969,7 +2007,7 @@ async fn save<U: AdminUser>(
     };
     let was_published = standing.status == Status::Publish;
     let date = date_after_save(now, entry.date(), chosen, was_published, asked == Status::Publish);
-    let (parent_id, menu_order) = match place(kind, &editing, Some((&entry, leaning.as_ref())), values, now).await? {
+    let (parent_id, menu_order) = match place(of, &editing, Some((&entry, leaning.as_ref())), values, now).await? {
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
@@ -2063,7 +2101,7 @@ async fn save<U: AdminUser>(
         entry: entry.id,
         status: asked,
         filed,
-        words: words(kind, asked, date, standing.is_public(now), now),
+        words: words(of, asked, date, standing.is_public(now), now),
         reworded,
         given: (author_id != entry.author_id.0).then_some((entry.author_id.0, author_id)),
     })
@@ -2071,11 +2109,12 @@ async fn save<U: AdminUser>(
 
 /// `PUT {admin}/posts/{id}/edit`: saves an entry.
 pub(crate) async fn update<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     id: &str,
     values: &Values,
 ) -> laravel::Result<Option<Result<(), Invalid>>> {
+    let (of, kind) = (of.clone(), of.kind);
     let entered = actor::entered(request, Some(BODY)).await?;
     // Before the entry's row is held: is it this person's to save at all? A save that held the
     // row first and asked afterwards would let anyone who has the screen hold anyone's row for
@@ -2087,8 +2126,8 @@ pub(crate) async fn update<U: AdminUser>(
     };
     let (id, editing) = (entry.id, Actor::of(request)?.editing(kind).await?);
     let showed = Showed {
-        named: entry.parent_id.0.filter(|_| kind == Kind::Page),
-        shown: shown_parent(kind, request, editing.sight(), &entry).await?,
+        named: entry.parent_id.0.filter(|_| of.nested),
+        shown: shown_parent(&of, request, editing.sight(), &entry).await?,
     };
     let author = match author::asked::<U>(values, entry.author_id.0).await? {
         Ok(author) => author,
@@ -2115,9 +2154,9 @@ pub(crate) async fn update<U: AdminUser>(
             // begun and with nothing held, and is judged there by what the person held when the
             // request arrived: one that is refused holds nothing, its own page included.
             let looked = match asked_parent(&values) {
-                Ok(Some(parent)) if kind == Kind::Page && Some(parent) != named => {
+                Ok(Some(parent)) if of.nested && Some(parent) != named => {
                     let looked = looked(kind, &editing, laravel::now().timestamp(), Some(id), parent).await?;
-                    if let Err(invalid) = looked.takes(Some(id)) {
+                    if let Err(invalid) = looked.takes(&of, Some(id)) {
                         break Ok(Err(invalid));
                     }
                     Some(looked)
@@ -2126,7 +2165,7 @@ pub(crate) async fn update<U: AdminUser>(
             };
             let saved = actor::change(Some(&entered), async |tx| {
                 Ok(
-                    match Box::pin(save::<U>(tx, kind, id, &request, named, looked.as_ref())).await? {
+                    match Box::pin(save::<U>(tx, &of, id, &request, named, looked.as_ref())).await? {
                         Saved::Refused(invalid) => Err(invalid),
                         saved => Ok(saved),
                     },
@@ -2140,7 +2179,7 @@ pub(crate) async fn update<U: AdminUser>(
             // a few of them the person is told.
             match saved {
                 Ok(Ok(Saved::Meanwhile(now))) if tries < LOOKS => named = now,
-                Ok(Ok(Saved::Meanwhile(_))) => break Ok(Err(Invalid::field(PARENT, MOVED_MEANWHILE))),
+                Ok(Ok(Saved::Meanwhile(_))) => break Ok(Err(moved_meanwhile(&of))),
                 saved => break saved,
             }
         };
@@ -2175,20 +2214,20 @@ mod tests {
 
     #[test]
     fn the_slug_field_says_where_an_entry_is_published_in_a_line() {
-        let plain = slug_help(Kind::Post, None);
+        let plain = slug_help("post", None);
         assert!(!plain.contains("published under"), "{plain}");
-        let said = slug_help(Kind::Post, Some("given-address"));
+        let said = slug_help("post", Some("given-address"));
         assert!(said.starts_with(&plain), "{said}");
         assert!(said.contains("published under the slug given-address, which"), "{said}");
         // An address of any length, which SQLite would keep, is shown as far as a slug goes.
-        let long = slug_help(Kind::Post, Some(&"é".repeat(3_000_000)));
+        let long = slug_help("post", Some(&"é".repeat(3_000_000)));
         assert!(
             long.chars().count() < plain.chars().count() + slug::MAX + 200,
             "{}",
             long.len()
         );
         assert!(long.contains(&format!("{}…,", "é".repeat(slug::MAX))));
-        let whole = slug_help(Kind::Post, Some(&"é".repeat(slug::MAX)));
+        let whole = slug_help("post", Some(&"é".repeat(slug::MAX)));
         assert!(!whole.contains('…'), "{whole}");
     }
 
@@ -2439,36 +2478,49 @@ mod tests {
 
         // Whatever rows the database gave, the rule is asked of each again.
         assert_eq!(
-            keys(parent_options(&pages, &editor(), now(), None, None)),
+            keys(parent_options(&Type::pages(), &pages, &editor(), now(), None, None)),
             ["1", "2", "4", "5"]
         );
         assert_eq!(
-            keys(parent_options(&pages, &own_only, now(), None, None)),
+            keys(parent_options(&Type::pages(), &pages, &own_only, now(), None, None)),
             ["1", "4", "5"]
         );
         // The page itself is never among its own choices.
         assert_eq!(
-            keys(parent_options(&pages, &own_only, now(), Some(4), None)),
+            keys(parent_options(&Type::pages(), &pages, &own_only, now(), Some(4), None)),
             ["1", "5"]
         );
         // A page under a parent its author isn't shown keeps that parent, first and without its
         // title; one under a parent in the Trash that they aren't shown, the same.
-        let under_hidden = parent_options(&pages, &own_only, now(), Some(4), Some(2));
-        assert_eq!(under_hidden[0], ("2".to_owned(), HIDDEN_PARENT.to_owned()));
+        let under_hidden = parent_options(&Type::pages(), &pages, &own_only, now(), Some(4), Some(2));
+        assert_eq!(
+            under_hidden[0],
+            ("2".to_owned(), hidden_parent(&Type::pages()).to_owned())
+        );
         assert_eq!(keys(under_hidden), ["2", "1", "5"]);
-        let under_trashed = parent_options(&pages, &own_only, now(), Some(4), Some(3));
-        assert_eq!(under_trashed[0], ("3".to_owned(), HIDDEN_PARENT.to_owned()));
+        let under_trashed = parent_options(&Type::pages(), &pages, &own_only, now(), Some(4), Some(3));
+        assert_eq!(
+            under_trashed[0],
+            ("3".to_owned(), hidden_parent(&Type::pages()).to_owned())
+        );
         // Under one they are shown, it is named, and named once.
-        let under_own = parent_options(&pages, &own_only, now(), Some(4), Some(1));
+        let under_own = parent_options(&Type::pages(), &pages, &own_only, now(), Some(4), Some(1));
         assert_eq!(under_own[0], ("1".to_owned(), "Page 1".to_owned()));
         assert_eq!(keys(under_own), ["1", "5"]);
         // A parent that is no row of the answer, because it isn't there, is no choice.
         assert_eq!(
-            keys(parent_options(&pages, &own_only, now(), Some(4), Some(99))),
+            keys(parent_options(
+                &Type::pages(),
+                &pages,
+                &own_only,
+                now(),
+                Some(4),
+                Some(99)
+            )),
             ["1", "5"]
         );
         // An editor is shown the parent in the Trash by its title.
-        let shown = parent_options(&pages, &editor(), now(), Some(4), Some(3));
+        let shown = parent_options(&Type::pages(), &pages, &editor(), now(), Some(4), Some(3));
         assert_eq!(shown[0], ("3".to_owned(), "Page 3".to_owned()));
     }
 

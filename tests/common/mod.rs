@@ -25,6 +25,7 @@ pub mod pictures;
 pub mod proxy;
 pub mod reading;
 pub mod server;
+pub mod types;
 
 laravel::db::migrations!(pub fn migrations = "tests/migrations");
 

@@ -9,7 +9,8 @@ use laravel::console::{Command, Console, clap};
 use laravel::db::{self, Driver};
 use otwdesign_admin::ends_inside_a_tag;
 
-use crate::entry::{Kind, Loose, Status, TABLE};
+use crate::entry::{Loose, Status, TABLE};
+use crate::registry::{Registry, Type};
 
 /// How many entries' sizes are asked for at a time.
 const AT_A_TIME: u64 = 20;
@@ -53,9 +54,9 @@ impl Sized {
     }
 
     /// What a person can do about `body`, which ends unfinished, by where the entry stands: a
-    /// form opens it, or none does.
-    fn to_do(&self, body: &str) -> &'static str {
-        if ![Kind::Post, Kind::Page].iter().any(|kind| kind.name() == self.r#type.0) {
+    /// form opens it, or none does. `types` are those the application has.
+    fn to_do(&self, types: &[Type], body: &str) -> &'static str {
+        if !types.iter().any(|one| one.kind.name() == self.r#type.0) {
             "in the database: no screen opens an entry of this type"
         } else if self.id < 1 {
             "in the database: no screen opens an entry of this number"
@@ -69,7 +70,7 @@ impl Sized {
     }
 }
 
-/// Lists the posts and pages whose body may end unfinished: inside a tag, an attribute, a
+/// Lists the posts, pages and other entries whose body may end unfinished: inside a tag, an attribute, a
 /// comment, or the content of a style, a script or the like. It is what a database that cut a
 /// body short left behind. It asks every entry's size, a few at a time by key, reads the bodies
 /// in groups of at most 8 MB, and changes nothing. A body larger than that is listed with its
@@ -87,6 +88,7 @@ impl Command for CutBodies {
             Driver::Postgres => db::raw!("cast(octet_length(body) as bigint)"),
             Driver::Sqlite => db::raw!("length(cast(body as blob))"),
         };
+        let registry = laravel::resolve::<Registry>().await?;
         let (mut after, mut read, mut found) = (None::<i64>, 0_u64, 0_u64);
         loop {
             let entries = db::table(TABLE).select([
@@ -140,7 +142,7 @@ impl Command for CutBodies {
                     };
                     let what = match &body.0 {
                         None => "in the database: its body is no text",
-                        Some(body) if ends_inside_a_tag(body) => entry.to_do(body),
+                        Some(body) if ends_inside_a_tag(body) => entry.to_do(registry.types(), body),
                         Some(_) => continue,
                     };
                     found += 1;

@@ -5,16 +5,17 @@ use otwdesign_admin::{Belongings, Given, Person, Piece};
 
 use crate::actor::spelled;
 use crate::bulk::holds_what_it_passes;
-use crate::entry::{Entry, Kind, Loose, TABLE, binned, of_kind};
+use crate::entry::{Entry, Loose, TABLE, binned, of_kind};
+use crate::registry::{Registry, Type};
 
-/// The entries of the package, posts and pages together.
+/// The entries of the package, whatever type they are of.
 pub(crate) struct Written;
 
-/// So many entries, of one of the two kinds or of neither, in the Trash or not.
+/// So many entries of one type, or of none that the application has, in the Trash or not.
 #[derive(db::FromRow)]
 struct Counted {
-    posts: Loose<bool>,
-    pages: Loose<bool>,
+    /// The name of the kind, and nothing for a row that is of none.
+    kind: Loose<String>,
     in_trash: Loose<bool>,
     entries: i64,
 }
@@ -29,19 +30,25 @@ impl Belongings for Written {
     /// entries takes SQLite many seconds.
     async fn of(&self, users: &[String]) -> laravel::Result<Vec<String>> {
         let users: Vec<i64> = users.iter().filter_map(|user| spelled(user)).collect();
+        let registry = laravel::resolve::<Registry>().await?;
+        // By each kind's own spelling, which MySQL and MariaDB would put in one group with others.
+        let kind = registry.types().iter().rev().fold(db::raw!("''"), |others, one| {
+            let (is_one, name) = (of_kind(one.kind), one.kind.name());
+
+            db::raw!("case when {is_one} then {name} else {others} end")
+        });
         let counted: Vec<Counted> = db::table(TABLE)
             .filter(Entry::author_id.is_in(users))
             .select((
-                of_kind(Kind::Post).into_expr().alias("posts"),
-                of_kind(Kind::Page).into_expr().alias("pages"),
+                kind.alias("kind"),
                 binned().into_expr().alias("in_trash"),
                 col("*").count().alias("entries"),
             ))
-            .group_by(["posts", "pages", "in_trash"])
+            .group_by(["kind", "in_trash"])
             .get()
             .await?;
 
-        Ok(in_words(&counted))
+        Ok(in_words(registry.types(), &counted))
     }
 
     /// The next of them by their keys, whatever they are: a draft, one in the Trash, a row this version doesn't know. When an
@@ -86,35 +93,32 @@ impl Belongings for Written {
 }
 
 /// "12 posts", "1 post in the Trash", "3 pages".
-fn in_words(counted: &[Counted]) -> Vec<String> {
-    let of = |posts, pages, in_trash| -> i64 {
-        let these = |one: &&Counted| one.posts.0 == posts && one.pages.0 == pages && one.in_trash.0 == in_trash;
+fn in_words(types: &[Type], counted: &[Counted]) -> Vec<String> {
+    let of = |kind: &str, in_trash| -> i64 {
+        let these = |one: &&Counted| one.kind.0 == kind && one.in_trash.0 == in_trash;
 
         counted.iter().filter(these).map(|one| one.entries).sum()
     };
 
-    [
-        ((true, false), ["post", "posts"]),
-        ((false, true), ["page", "pages"]),
-        ((false, false), ["other entry", "other entries"]),
-    ]
-    .into_iter()
-    .flat_map(|((posts, pages), [one, more])| {
-        [(false, ""), (true, " in the Trash")].map(|(in_trash, place)| (of(posts, pages, in_trash), [one, more], place))
-    })
-    .filter(|(many, ..)| *many > 0)
-    .map(|(many, [one, more], place)| format!("{many} {}{place}", if many == 1 { one } else { more }))
-    .collect()
+    types
+        .iter()
+        .map(|one| (one.kind.name(), [&*one.nouns[0], &*one.nouns[1]]))
+        .chain([("", ["other entry", "other entries"])])
+        .flat_map(|(kind, nouns)| {
+            [(false, ""), (true, " in the Trash")].map(|(in_trash, place)| (of(kind, in_trash), nouns, place))
+        })
+        .filter(|(many, ..)| *many > 0)
+        .map(|(many, [one, more], place)| format!("{many} {}{place}", if many == 1 { one } else { more }))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn counted(posts: bool, pages: bool, in_trash: bool, entries: i64) -> Counted {
+    fn counted(kind: &str, in_trash: bool, entries: i64) -> Counted {
         Counted {
-            posts: Loose(posts),
-            pages: Loose(pages),
+            kind: Loose(kind.to_owned()),
             in_trash: Loose(in_trash),
             entries,
         }
@@ -122,14 +126,18 @@ mod tests {
 
     #[test]
     fn it_is_said_as_the_lists_count_it() {
-        assert!(in_words(&[]).is_empty());
+        let types = Registry::default();
+        assert!(in_words(types.types(), &[]).is_empty());
         assert_eq!(
-            in_words(&[
-                counted(false, true, false, 1),
-                counted(true, false, true, 1),
-                counted(false, false, false, 2),
-                counted(true, false, false, 12),
-            ]),
+            in_words(
+                types.types(),
+                &[
+                    counted("page", false, 1),
+                    counted("post", true, 1),
+                    counted("", false, 2),
+                    counted("post", false, 12),
+                ]
+            ),
             ["12 posts", "1 post in the Trash", "1 page", "2 other entries"]
         );
     }

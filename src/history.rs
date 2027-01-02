@@ -22,6 +22,7 @@ use crate::bulk::holds_what_it_passes;
 use crate::entry::{Kind, Loose, TABLE, driver};
 use crate::form::{self, BODY, BODY_LABEL, EXCERPT, Stored, TITLE, entry_id, value};
 use crate::prune::Limit;
+use crate::registry::Type;
 use crate::when::Zone;
 
 /// The table of earlier versions.
@@ -402,15 +403,16 @@ pub(crate) async fn version(
 /// Keeps what somebody typed into the form of the entry `id` beside it, for them, or what they typed into the form
 /// that adds one as a draft.
 pub(crate) async fn autosave<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     request: &Request,
     id: Option<&str>,
     values: &Values,
 ) -> laravel::Result<Option<Result<Autosaved, Invalid>>> {
     let Some(id) = id else {
-        let added = form::start::<U>(kind, request, values).await?;
+        let added = form::start::<U>(of, request, values).await?;
         return Ok(Some(added.map(Autosaved::added)));
     };
+    let kind = of.kind;
     // Asked before anything is held, as a save asks it: whoever may not edit the entry holds nothing of it.
     let Some(entry) = form::opened(kind, request, id).await? else {
         return Ok(None);

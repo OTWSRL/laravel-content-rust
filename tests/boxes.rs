@@ -1,11 +1,12 @@
-//! The box another package has on the forms of posts, pages, categories and tags: what is typed into it is kept in the
-//! change that writes the record or neither is, and it goes with a record that is deleted.
+//! The box another package has on the forms of posts, pages, a type that was added, categories and tags: what is typed into
+//! it is kept in the change that writes the record or neither is, and it goes with a record that is deleted.
 
 mod common;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use common::types::docs;
 use common::*;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
@@ -13,13 +14,18 @@ use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use otwdesign_admin::{Extension, Field, Invalid, Person, RegistersAdmin, Values};
-use otwdesign_content::{Kind, Status};
+use otwdesign_content::{Kind, RegistersContent, Status};
 use serde_json::{Value, json};
 
 laravel::db::migrations!(fn kept_words = "tests/boxes");
 
-/// The four screens this package adds.
-const SCREENS: [&str; 4] = ["posts", "pages", "categories", "tags"];
+/// The four screens this package adds, and the one of a type that the application added.
+const SCREENS: [&str; 5] = ["posts", "pages", "docs", "categories", "tags"];
+
+/// Whether `screen` is one of entries, and not one of what they are filed under.
+fn has_entries(screen: &str) -> bool {
+    !matches!(screen, "categories" | "tags")
+}
 
 #[derive(Default)]
 struct State {
@@ -156,6 +162,7 @@ fn with(builder: ApplicationBuilder, shared: &Shared) -> ApplicationBuilder {
     let shared = shared.clone();
 
     builder.with_migrations(kept_words()).with_services(move |app| {
+        app.content().content_type(docs());
         for screen in SCREENS {
             app.admin().extend(
                 screen,
@@ -198,16 +205,17 @@ async fn send(
 
 /// The newest record of `screen`.
 async fn newest(screen: &str) -> laravel::Result<i64> {
-    let (table, by) = match screen {
-        "posts" | "pages" => ("content_entries", "id"),
-        _ => ("content_terms", "tag_id"),
+    let (table, by) = if has_entries(screen) {
+        ("content_entries", "id")
+    } else {
+        ("content_terms", "tag_id")
     };
 
     Ok(db::table(table).max(by).await?.unwrap_or_default())
 }
 
 fn named(screen: &str, name: &str) -> Value {
-    if matches!(screen, "posts" | "pages") {
+    if has_entries(screen) {
         json!({ "title": name, "status": "draft" })
     } else {
         json!({ "name": name })
@@ -321,7 +329,7 @@ async fn a_box_that_is_refused_or_fails_leaves_nothing_of_the_save() -> laravel:
                     values["tags"] = json!("never, kept");
                 }
                 let refused = send(&app, &ada, &format!("/admin/{screen}"), beside(values, words(typed)), None).await;
-                let path = if matches!(screen, "posts" | "pages") {
+                let path = if has_entries(screen) {
                     format!("/admin/{screen}/new")
                 } else {
                     format!("/admin/{screen}")
@@ -330,7 +338,7 @@ async fn a_box_that_is_refused_or_fails_leaves_nothing_of_the_save() -> laravel:
             }
             assert_eq!((count("content_entries").await?, count("content_terms").await?), before);
             assert_eq!(terms_called("content_tag", "never").await?, Vec::<i64>::new());
-            assert_eq!(count("kept_words").await?, 4);
+            assert_eq!(count("kept_words").await?, 5);
         }
 
         Ok(())
@@ -534,7 +542,7 @@ async fn a_change_the_database_ends_in_the_box_is_made_again() -> laravel::Resul
             assert_eq!(kept(screen, id).await?.as_deref(), Some("again"), "{screen}");
             assert_eq!(its.asked().len(), 2, "{screen}");
         }
-        assert_eq!(count("kept_words").await?, 4);
+        assert_eq!(count("kept_words").await?, 5);
 
         Ok(())
     };

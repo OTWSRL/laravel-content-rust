@@ -1,4 +1,4 @@
-//! The bulk actions of the Posts and Pages lists: Move to Trash, Restore, Delete permanently.
+//! The bulk actions of the lists of entries: Move to Trash, Restore, Delete permanently.
 //!
 //! The ids come from the browser, and the list they were ticked in may be an old one. So each
 //! entry is read twice. First with nothing held, to find the entries that are the person's to
@@ -23,6 +23,7 @@ use crate::actor::{self, Actor, Door, Entered};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
 use crate::filing;
 use crate::form::entry_id;
+use crate::registry::Type;
 use crate::rules::{Deleting, Standing};
 use crate::when::Zone;
 
@@ -510,11 +511,12 @@ async fn trash_unknown(entry: &Held, now: Timestamp) -> laravel::Result<()> {
 /// The rows it holds are the ticked entries that were the person's to act on when the request
 /// arrived. Each is asked the rule again here, held, by what the person holds now.
 async fn run_held<U: AdminUser>(
-    kind: Kind,
+    of: &Type,
     act: Act,
     entered: &Entered,
     theirs_to_hold: &BTreeSet<i64>,
 ) -> laravel::Result<Done> {
+    let kind = of.kind;
     let held = held_by_key(kind, theirs_to_hold.iter().copied().collect()).await?;
     // Who is asking, read again now that the entries are held.
     let actor = actor::now::<U>(entered, kind, Door::Bulk(act.key())).await?;
@@ -572,10 +574,11 @@ async fn run_held<U: AdminUser>(
             write_restored(all.clone(), now).await?;
         }
         Act::Delete => {
-            match kind {
-                Kind::Page => done.children = hand_up_children(kind, &parents).await?,
-                Kind::Post => filing::hold_what_they_carry(&all).await?,
-                Kind::Own(_) => {}
+            if of.nested {
+                done.children = hand_up_children(kind, &parents).await?;
+            }
+            if kind == Kind::Post {
+                filing::hold_what_they_carry(&all).await?;
             }
             delete_held(all.clone()).await?;
             if kind == Kind::Post {
@@ -624,8 +627,7 @@ fn notice(act: Act, (singular, plural): (&str, &str), done: &Done) -> Notice {
 
 /// `POST {admin}/posts/bulk`: runs a bulk action on the ticked entries.
 pub(crate) async fn run<U: AdminUser>(
-    kind: Kind,
-    noun: (&str, &str),
+    of: &Type,
     request: &Request,
     action: &str,
     ids: &[String],
@@ -637,7 +639,8 @@ pub(crate) async fn run<U: AdminUser>(
     let ids: BTreeSet<i64> = ids.iter().filter_map(|id| entry_id(id)).collect();
     let entered = actor::entered(request, None).await?;
     // What the person held when the request arrived: it decides which rows are held at all.
-    let asking = Actor::of(request)?.deleting(kind).await?;
+    let asking = Actor::of(request)?.deleting(of.kind).await?;
+    let (its, kind) = (of.clone(), of.kind);
 
     let done = actor::to_the_end(async move {
         let ids: Vec<i64> = ids.into_iter().collect();
@@ -648,7 +651,7 @@ pub(crate) async fn run<U: AdminUser>(
             return Ok(Ok(Done::default()));
         }
         let done = actor::change(Some(&entered), async |_| {
-            Box::pin(run_held::<U>(kind, act, &entered, &theirs)).await
+            Box::pin(run_held::<U>(&its, act, &entered, &theirs)).await
         })
         .await;
 
@@ -659,7 +662,9 @@ pub(crate) async fn run<U: AdminUser>(
     })
     .await?;
 
-    Ok(done.map_or_else(|refused| refused, |done| notice(act, noun, &done)))
+    let [one, several] = &of.nouns;
+
+    Ok(done.map_or_else(|refused| refused, |done| notice(act, (one, several), &done)))
 }
 
 #[cfg(test)]
