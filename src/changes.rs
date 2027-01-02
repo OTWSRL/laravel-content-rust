@@ -12,6 +12,7 @@ use laravel::model::{Created, Deleted, Updated};
 use laravel::queue::Queueable;
 use serde::{Deserialize, Serialize};
 
+use crate::bulk;
 use crate::entry::{Entry, Kind, Status};
 use crate::filing::Made;
 use crate::term::TermKind;
@@ -229,8 +230,11 @@ async fn entry_saved(event: Event<Updated<Entry>>) -> laravel::Result<()> {
 
 async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
     let entry = &event.model;
+    // Before anybody hears of it: whoever reads what is there then finds what stood under it where it stands now.
+    let handed_up = bulk::hand_up_after(entry).await?;
+    let public = handed_up || entry.status == Status::Publish;
 
-    entries(entry.kind, Change::Deleted, [entry.id], entry.status == Status::Publish).await
+    entries(entry.kind, Change::Deleted, [entry.id], public).await
 }
 
 #[cfg(test)]

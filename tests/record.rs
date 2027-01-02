@@ -208,7 +208,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     }
     let moved: Vec<&String> = said
         .iter()
-        .filter(|line| line.contains("child pages of deleted pages were given those pages' parent"))
+        .filter(|line| line.contains("what stood under deleted entries was given to the one above them"))
         .collect();
     assert_eq!(moved.len(), 1, "{said:?}");
     for part in [
@@ -244,7 +244,7 @@ async fn every_change_leaves_its_line_and_a_client_that_leaves_cannot_take_it_aw
     let said = logged();
     let moved: Vec<&String> = said
         .iter()
-        .filter(|line| line.contains("child pages of deleted pages were given those pages' parent"))
+        .filter(|line| line.contains("what stood under deleted entries was given to the one above them"))
         .collect();
     assert_eq!(moved.len(), 1, "{said:?}");
     assert!(format!("{} ", moved[0]).contains("children=1 "), "{}", moved[0]);

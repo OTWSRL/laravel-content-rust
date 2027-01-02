@@ -27,6 +27,8 @@ mod entry;
 mod few;
 mod filing;
 mod form;
+mod handed_up;
+mod hidden;
 mod history;
 mod kind;
 mod mending;
@@ -194,6 +196,7 @@ impl<U: AdminUser> ContentServiceProvider<U> {
                 page: pages.get(&added.kind).or(added.page.as_ref()).cloned(),
                 behind: behind.clone(),
             };
+            app.content().registry().is_seen_at(added.kind, site.address.clone());
             let admin = app.admin();
             capability::register_those_of(added, admin);
             admin
@@ -249,11 +252,14 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             content.content_type(content_type.clone());
         }
         let settings = app.config().section::<ContentConfig>();
-        let posts = Entries::<U>::posts().seen(self.site(Kind::Post, settings));
-        let pages = Entries::<U>::pages().seen(self.site(Kind::Page, settings));
+        let [posts, pages] = [Kind::Post, Kind::Page].map(|kind| self.site(kind, settings));
+        for (kind, site) in [(Kind::Post, &posts), (Kind::Page, &pages)] {
+            app.content().registry().is_seen_at(kind, site.address.clone());
+        }
         let activity = dashboard::Activity {
-            seen_at: self.site(Kind::Post, settings).address,
+            seen_at: posts.address.clone(),
         };
+        let (posts, pages) = (Entries::<U>::posts().seen(posts), Entries::<U>::pages().seen(pages));
         let admin = app.admin();
         capability::register(admin);
         admin.resource(posts).icon("post").order(5);

@@ -145,7 +145,7 @@ fn its_part(kind: Kind, step: Step) -> Step {
 
 /// Those that are `public` among the entries that `first` holds for and the ones above each, `steps` of them at most, the
 /// first included: one statement, however many entries.
-fn upwards(first: db::Raw, steps: usize, public: Condition) -> laravel::Result<Builder> {
+pub(crate) fn upwards(first: db::Raw, steps: usize, public: Condition) -> laravel::Result<Builder> {
     let steps = i64::try_from(steps)?;
     let line = db::raw!(
         "(with recursive line (id, above, step) as (\

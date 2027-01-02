@@ -23,14 +23,16 @@ use crate::author::{self, AUTHOR, AUTHOR_ID, NO_AUTHOR};
 use crate::bulk::rows_held_by_key;
 use crate::changes::{self, Change};
 use crate::entry::{
-    Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, known_as, latest, not_in_the_column, of_kind, shown_to,
+    Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, in_its_place, is_in_its_place, its_own_part, known_as,
+    latest, not_in_the_column, of_kind, shown_to,
 };
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
+use crate::hidden::{self, Place};
 use crate::history::{self, Written};
 use crate::on_site::PUBLIC;
-use crate::path::{self, Step};
+use crate::path::{self, Step, is_a_part};
 use crate::prune::{self, Limit};
-use crate::registry::Type;
+use crate::registry::{Registry, Type};
 use crate::rules::{Editing, Sight, Standing, date_after_save};
 use crate::slug;
 use crate::term::{self, Filed, Label, MAX_NAME, MOST, TermKind, Tree};
@@ -133,6 +135,44 @@ impl Stored {
     /// The entry's date, when it has one an entry carries.
     fn date(&self) -> Option<Timestamp> {
         dated(self.published_at.0)
+    }
+
+    /// The public slug of an entry that is published, where it has one.
+    fn address(&self) -> Option<&str> {
+        let published = self.standing().status == Status::Publish;
+
+        self.public_slug
+            .0
+            .as_deref()
+            .filter(|address| published && !address.is_empty())
+    }
+
+    /// The public slug that an entry of `kind` keeps which stays published, under `parent`. One of an added type keeps none
+    /// that is of another place, or that no visitor can ask for, as something else may have stored it: it is given one.
+    fn keeps(&self, kind: Kind, parent: Option<i64>) -> Option<&str> {
+        self.address()
+            .filter(|address| !matches!(kind, Kind::Own(_)) || is_in_its_place(kind, parent, address))
+    }
+
+    /// The name of its own that an entry of an added type goes by in its address, and its slug until it has one.
+    fn name(&self, kind: Kind) -> &str {
+        match (kind, self.address()) {
+            (Kind::Own(_), Some(address)) => its_own_part(kind, address),
+            _ => &self.slug.0,
+        }
+    }
+
+    /// Where a visitor finds an entry of an added type, which may stand under others, or why none does. `None` while the entry
+    /// itself isn't public.
+    async fn place(&self, kind: Kind) -> laravel::Result<Option<Arc<Place>>> {
+        let is_public = self.standing().is_public(laravel::now().timestamp());
+        let Some(public_slug) = self.public_slug.0.clone().filter(|_| is_public) else {
+            return Ok(None);
+        };
+
+        Ok(Some(
+            hidden::place_of(kind, self.id, self.parent_id.0, public_slug).await?,
+        ))
     }
 }
 
@@ -668,7 +708,7 @@ fn no_such_parent() -> Invalid {
 }
 
 /// How often a save looks at the line above a parent, before it says that this goes on being moved.
-const LOOKS: u32 = 3;
+pub(crate) const LOOKS: u32 = 3;
 
 /// What a person is told when their page, or a page above the parent they asked for, went on
 /// being moved for as long as their save was tried.
@@ -858,9 +898,9 @@ fn form_fields(
     let mut fields = vec![
         Field::text(TITLE, "Title").required().title(),
         Field::text(SLUG, "Slug")
-            .max(slug::MAX)
+            .max(slug::longest(of.kind))
             .under_title()
-            .help(slug_help(entry, address)),
+            .help(slug_help(of, address)),
         Field::rich_text(BODY, BODY_LABEL).max(MAX_BODY),
         Field::textarea(EXCERPT, "Excerpt"),
         Field::select(STATUS, "Status", statuses)
@@ -935,11 +975,12 @@ fn parent_help(of: &Type) -> String {
     }
 }
 
-/// What the slug field says under it, `entry` being what one is called.
-fn slug_help(entry: &str, address: Option<&str>) -> String {
+/// What the slug field says under it.
+fn slug_help(of: &Type, address: Option<&str>) -> String {
+    let (entry, beside) = (&of.nouns[0], among_which(of));
     let help = format!(
         "The {entry}'s name in its address: lowercase letters, digits and hyphens. Leave it empty to make it from the title. \
-         When the {entry} is published and another published {entry} has the slug, it is given a number."
+         When the {entry} is published and another published {entry}{beside} has the slug, it is given a number."
     );
     let Some(address) = address else {
         return help;
@@ -955,14 +996,21 @@ fn slug_help(entry: &str, address: Option<&str>) -> String {
     )
 }
 
+/// Among which others a slug is an entry's own, for the sentences that say so: those of an added type may have it again under
+/// another parent.
+fn among_which(of: &Type) -> &'static str {
+    if of.is_placed() { " under the same parent" } else { "" }
+}
+
 /// The slug a published entry is found under, when that is not the slug its form shows.
-fn other_address(entry: &Stored) -> Option<&str> {
+fn other_address(kind: Kind, entry: &Stored) -> Option<&str> {
     let published = entry.standing().status == Status::Publish;
 
     entry
         .public_slug
         .0
         .as_deref()
+        .map(|public| its_own_part(kind, public))
         .filter(|public| published && *public != entry.slug.0)
 }
 
@@ -1087,7 +1135,7 @@ pub(crate) async fn fields<U: AdminUser>(
         Vec::new()
     };
     let current = entry.as_ref().map(|entry| entry.standing());
-    let address = entry.as_deref().and_then(other_address);
+    let address = entry.as_deref().and_then(|entry| other_address(kind, entry));
     let library = actor.library().await?;
     // The add screen says who the author will be: whoever is adding.
     let me = match id {
@@ -1137,6 +1185,14 @@ pub(crate) async fn fields<U: AdminUser>(
         None if id.is_none() => field.initial(me.unwrap_or_default()),
         None => field,
     });
+    // "Status: Published" isn't all of it then.
+    if let Some(entry) = entry.as_deref().filter(|_| of.is_placed() && asks_for_a_form(request))
+        && let Some(place) = entry.place(kind).await?
+        && let Err(why) = &*place
+    {
+        let why = why.said(&editing, laravel::now().timestamp());
+        fields = with_field(fields, STATUS, |field| field.help(format!("Not on the site: {why}.")));
+    }
 
     Ok(fields)
 }
@@ -1187,7 +1243,10 @@ pub(crate) async fn find<U: AdminUser>(
 
     let mut values = values_of(of, &entry, author.as_deref(), &Zone::of_application(), parent, &filed);
     let now = laravel::now().timestamp();
-    if let Some(public_slug) = entry.public_slug.0.clone().filter(|_| entry.standing().is_public(now)) {
+    if of.is_placed() {
+        let found_by = entry.place(kind).await?.and_then(|place| (*place).clone().ok());
+        values.extend(found_by.map(|found_by| (PUBLIC.to_owned(), found_by)));
+    } else if let Some(public_slug) = entry.public_slug.0.clone().filter(|_| entry.standing().is_public(now)) {
         let found_by = if by_path {
             let (id, parent_id) = (entry.id, entry.parent_id.0);
             let page = Step {
@@ -1379,16 +1438,31 @@ struct Slugs {
 }
 
 impl Slugs {
-    /// `slug`, which is also the entry's address when it is to be `public`.
-    fn of(slug: String, public: bool) -> Self {
-        Self {
-            public: public.then(|| slug.clone()),
-            slug,
-        }
+    /// `slug`, of an entry that isn't to be public.
+    fn unpublished(slug: String) -> Self {
+        Self { slug, public: None }
     }
 }
 
-/// The slugs the entry is saved under. `public` says that it is to be published or scheduled.
+/// The entries that one of `kind` under `parent` shares no public slug with: those of its kind, and, where a type that was added
+/// has one address with others, those at the top of each.
+///
+/// They are asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose kind is spelled in capitals,
+/// and a slug that only such a row has is taken all the same. Between two types no index stands. Two saves at once may then
+/// leave two entries at one address, which the site's look-up settles the same way each time.
+pub(crate) async fn others(kind: Kind, parent: Option<i64>) -> laravel::Result<Builder> {
+    let kinds = match (kind, parent) {
+        (Kind::Own(_), Some(_)) => vec![kind],
+        _ => laravel::resolve::<Registry>().await?.at_one_address(kind),
+    };
+
+    Ok(db::table(TABLE).filter(match &*kinds {
+        [kind] => Entry::kind.eq(*kind),
+        _ => Entry::kind.is_in(kinds),
+    }))
+}
+
+/// The slugs the entry is saved under. `public` says that it is to be published or scheduled, and `parent` where it is to stand.
 ///
 /// Only what is public needs an address of its own. A draft, an entry waiting for review and
 /// one in the Trash keep the slug their author asked for, whoever else has it, and nothing is
@@ -1401,70 +1475,84 @@ impl Slugs {
 /// address is not its slug, which an import can store. Mending such an entry's title used to
 /// move it to its slug, and left its old address answering nothing.
 ///
+/// An entry of an added type that is moved is another's neighbour from then on: it takes its name along, and a number where that
+/// is taken there.
+///
 /// Two saves at once may still choose the same slug. The table's unique index refuses the
 /// second, and [`slug_taken`] says so to the person.
 async fn slug_for(
     kind: Kind,
     current: Option<&Stored>,
+    parent: Option<i64>,
     values: &Values,
     public: bool,
     now: Timestamp,
 ) -> laravel::Result<Result<Slugs, Invalid>> {
-    let typed = value(values, SLUG);
+    let (typed, longest) = (value(values, SLUG), slug::longest(kind));
     let kept = current.filter(|entry| typed == entry.slug.0);
     if let Some(entry) = kept {
         // Left as it is, by an entry that is not to be public: it needs no address.
         if !public && !typed.is_empty() {
-            return Ok(Ok(Slugs::of(entry.slug.0.clone(), false)));
+            return Ok(Ok(Slugs::unpublished(entry.slug.0.clone())));
         }
         // Left as it is, by an entry that is published and stays so: it stays at its address,
         // when it has one. An address that is empty is none.
-        if let Some(address) = entry.public_slug.0.as_deref().filter(|address| !address.is_empty())
-            && entry.standing().status == Status::Publish
-        {
+        if let Some(address) = entry.keeps(kind, parent) {
             return Ok(Ok(Slugs {
                 slug: entry.slug.0.clone(),
                 public: Some(address.to_owned()),
             }));
         }
     }
-    // Asked as the table's unique index asks: on MySQL and MariaDB that takes in a row whose
-    // kind is spelled in capitals, and a slug that only such a row has is taken all the same.
-    let mut others = db::table(TABLE).filter(Entry::kind.eq(kind));
+    let mut others = others(kind, parent).await?;
     if let Some(entry) = current {
         others = others.filter(Entry::id.ne(entry.id));
     }
-    let base = match kept {
-        Some(entry) if !typed.is_empty() => entry.slug.0.clone(),
+    // One that no address can have is no name for an entry of an added type: it is made anew.
+    let has_a_name =
+        |name: &&str| !matches!(kind, Kind::Own(_)) || (is_a_part(name) && name.chars().count() <= longest);
+    let base = match kept
+        .filter(|_| !typed.is_empty())
+        .map(|entry| entry.name(kind))
+        .filter(has_a_name)
+    {
+        Some(name) => name.to_owned(),
         // Left empty, a slug is made from the title: on the add screen, where a person emptied
         // the field, and where the stored slug is itself empty, which an import can leave.
         // Kept, such a slug would publish its entry at no address at all.
-        _ if typed.is_empty() => slug::cut(&slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?),
-        _ => {
+        None if typed.is_empty() => slug::cut_for(
+            kind,
+            &slug::made_from(value(values, TITLE), kind.name(), others.clone()).await?,
+        ),
+        None => {
             let made = slug::made_from(typed, kind.name(), others.clone()).await?;
             // What a person typed is taken whole or not at all.
-            if made.len() > slug::MAX {
+            if made.len() > longest {
                 return Ok(Err(Invalid::field(
                     SLUG,
-                    format!("A slug can be at most {} characters. Type a shorter one.", slug::MAX),
+                    format!("A slug can be at most {longest} characters. Type a shorter one."),
                 )));
             }
             made
         }
     };
     if !public {
-        return Ok(Ok(Slugs::of(base, false)));
+        return Ok(Ok(Slugs::unpublished(base)));
     }
-    let taken = slug::taken(others, slug::candidates(&base)).await?;
+    let candidates = slug::candidates(&base).map(|slug| in_its_place(kind, parent, &slug));
+    let taken = slug::taken(others, candidates).await?;
     let free = slug::first_free(&base, &taken, &last_resort(now));
-    if free.len() > slug::MAX {
+    if free.len() > longest {
         return Ok(Err(Invalid::field(
             SLUG,
             "Another published entry has that slug, and it is too long to be given a number. Type a shorter one.",
         )));
     }
 
-    Ok(Ok(Slugs::of(free, true)))
+    Ok(Ok(Slugs {
+        public: Some(in_its_place(kind, parent, &free)),
+        slug: free,
+    }))
 }
 
 /// A page's parent and its place among its siblings, as the form asks for them.
@@ -1528,11 +1616,14 @@ fn asked_parent(values: &Values) -> Result<Option<i64>, ()> {
 /// when another save took it in the same moment, and one above the form when the database ended
 /// the change on every try to let others through. Neither changed anything, and neither is an
 /// error of the site's.
-fn slug_taken<T>(result: laravel::Result<Result<T, Invalid>>) -> laravel::Result<Result<T, Invalid>> {
+fn slug_taken<T>(of: &Type, result: laravel::Result<Result<T, Invalid>>) -> laravel::Result<Result<T, Invalid>> {
     match result {
         Err(error) if db::is_unique_violation(&error) => Ok(Err(Invalid::field(
             SLUG,
-            "Another published entry has that slug. Save again to be given the next one that is free, or type another.",
+            format!(
+                "Another published entry{} has that slug. Save again to be given the next one that is free, or type another.",
+                among_which(of)
+            ),
         ))),
         other => or_not_now(other),
     }
@@ -1556,6 +1647,27 @@ enum From {
     Typing,
 }
 
+/// The parent that the form of a new entry asks for, where that is of an added type: what stands under nothing there isn't on
+/// the site, and no list says what is missing.
+fn an_added_types_parent(of: &Type, values: &Values) -> Option<i64> {
+    asked_parent(values).ok().flatten().filter(|_| of.is_placed())
+}
+
+/// Holds the row of the one that a new entry of an added type is to stand under, together with others who do the same: nobody
+/// deletes it until the entry is kept, and whoever deletes it then finds the new one among those under it. It is the first
+/// that is held of any entry, and the only one. What was judged before is judged again behind it.
+async fn hold_the_parent(of: &Type, values: &Values) -> laravel::Result<()> {
+    if let Some(parent) = an_added_types_parent(of, values) {
+        db::table(TABLE)
+            .filter(one_entry(of.kind, parent))
+            .shared_lock()
+            .value::<i64>("id")
+            .await?;
+    }
+
+    Ok(())
+}
+
 /// Adds an entry, inside the transaction `tx`.
 async fn add<U: AdminUser>(
     tx: &mut Transaction<'_>,
@@ -1569,6 +1681,7 @@ async fn add<U: AdminUser>(
         return Ok(Err(invalid));
     }
     let kind = of.kind;
+    hold_the_parent(of, values).await?;
     let actor = actor::now::<U>(entered, kind, Door::Add).await?;
     let editing = actor.editing(kind).await?;
     if !editing.own {
@@ -1603,7 +1716,7 @@ async fn add<U: AdminUser>(
     };
     let slug = match from {
         From::Typing => String::new(),
-        From::Form => match slug_for(kind, None, values, asked == Status::Publish, now).await? {
+        From::Form => match slug_for(kind, None, parent_id, values, asked == Status::Publish, now).await? {
             Ok(slugs) => slugs.slug,
             Err(invalid) => return Ok(Err(invalid)),
         },
@@ -1717,6 +1830,14 @@ async fn added<U: AdminUser>(
         Err(invalid) => return Ok(Err(invalid)),
     };
 
+    // What nobody may choose is refused before anything is held: see `hold_the_parent`.
+    if let Some(parent) = an_added_types_parent(of, &values) {
+        let editing = Actor::of(request)?.editing(of.kind).await?;
+        if let Err(invalid) = takes_a_new_page(of, &editing, laravel::now().timestamp(), parent).await? {
+            return Ok(Err(invalid));
+        }
+    }
+
     let its = of.clone();
 
     actor::to_the_end(async move {
@@ -1743,7 +1864,7 @@ async fn added<U: AdminUser>(
             })
         });
 
-        slug_taken(added)
+        slug_taken(&its, added)
     })
     .await
     .map(|added| {
@@ -2017,7 +2138,7 @@ async fn save<U: AdminUser>(
         Ok(place) => place,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
-    let slugs = match slug_for(kind, Some(&entry), values, asked == Status::Publish, now).await? {
+    let slugs = match slug_for(kind, Some(&entry), parent_id, values, asked == Status::Publish, now).await? {
         Ok(slugs) => slugs,
         Err(invalid) => return Ok(Saved::Refused(invalid)),
     };
@@ -2205,7 +2326,7 @@ pub(crate) async fn update<U: AdminUser>(
             prune::later(*entry).await;
         }
 
-        slug_taken(saved)
+        slug_taken(&of, saved)
     })
     .await?;
 
@@ -2228,20 +2349,21 @@ mod tests {
 
     #[test]
     fn the_slug_field_says_where_an_entry_is_published_in_a_line() {
-        let plain = slug_help("post", None);
+        let posts = Type::posts();
+        let plain = slug_help(&posts, None);
         assert!(!plain.contains("published under"), "{plain}");
-        let said = slug_help("post", Some("given-address"));
+        let said = slug_help(&posts, Some("given-address"));
         assert!(said.starts_with(&plain), "{said}");
         assert!(said.contains("published under the slug given-address, which"), "{said}");
         // An address of any length, which SQLite would keep, is shown as far as a slug goes.
-        let long = slug_help("post", Some(&"é".repeat(3_000_000)));
+        let long = slug_help(&posts, Some(&"é".repeat(3_000_000)));
         assert!(
             long.chars().count() < plain.chars().count() + slug::MAX + 200,
             "{}",
             long.len()
         );
         assert!(long.contains(&format!("{}…,", "é".repeat(slug::MAX))));
-        let whole = slug_help("post", Some(&"é".repeat(slug::MAX)));
+        let whole = slug_help(&posts, Some(&"é".repeat(slug::MAX)));
         assert!(!whole.contains('…'), "{whole}");
     }
 
