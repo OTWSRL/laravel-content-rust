@@ -226,6 +226,12 @@ async fn until_there_is_a_menu_the_first_place_has_the_first_ten_pages(app: Appl
         .collect();
     assert!(asked.len() == 1 && asked[0].contains("limit 10"), "{asked:#?}");
 
+    // A menu that was given no place is shown nowhere, and one that is at another place leaves this one alone.
+    for places in [&[][..], &["foot"]] {
+        stored(&format!("At {places:?}"), places, &[link("Out", "/out")]).await?;
+        assert_eq!(titles().await?, ten, "{places:?}");
+    }
+
     // Where somebody is, is marked among them as in a menu.
     for (path, mark) in [
         ("/10", "10 > /10 current active"),
