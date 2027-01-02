@@ -20,8 +20,14 @@ features = ["laravel/database-sqlite"]
 name = "otwdesign_content"
 
 [dependencies]
-# A version that is named to the last number is the first with the fixes of its security holes.
-laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database"] }
+# The number a theme's words are counted by, and below the plural that a language has for it. The framework counts its own
+# translations with these three crates, in these versions: nothing is added to an application's build.
+fixed_decimal = { version = "0.7", default-features = false }
+icu_locale_core = { version = "2", default-features = false }
+icu_plurals = { version = "2", default-features = false, features = ["compiled_data"] }
+# A version that is named to the last number is the first with the fixes of its security holes. `minijinja` draws a theme's
+# templates, as it draws the document of the admin's pages.
+laravel = { package = "laravel-rust", version = "0.7", default-features = false, features = ["database", "minijinja"] }
 # The admin this package adds its screens to. Here it is its repository, cloned beside this one;
 # a published crate asks for the version, which cargo puts in the path's place.
 otwdesign-laravel-admin = { version = "0.4.0", path = "../laravel-admin-rust" }

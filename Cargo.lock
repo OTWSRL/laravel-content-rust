@@ -2782,6 +2782,9 @@ dependencies = [
 name = "otwdesign-laravel-content"
 version = "0.4.0"
 dependencies = [
+ "fixed_decimal",
+ "icu_locale_core",
+ "icu_plurals",
  "laravel-rust",
  "otwdesign-laravel-admin",
  "percent-encoding",

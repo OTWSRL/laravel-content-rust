@@ -1,0 +1,480 @@
+//! Where everything is on the site: the address of an entry, of a category and of a list, and what an address may mean.
+
+use otwdesign_admin::SiteAddress;
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+use crate::config::ContentConfig;
+use crate::entry::Kind;
+use crate::on_site::in_the_log;
+use crate::term::TermKind;
+
+pub(crate) const FRONT: &str = "/";
+pub(crate) const FEED: &str = "/feed";
+pub(crate) const SITEMAP: &str = "/sitemap.xml";
+pub(crate) const ROBOTS: &str = "/robots.txt";
+
+/// Where posts, pages, categories and tags are on a site with a theme that says nothing else.
+const POSTS: &str = "/blog/{slug}";
+const PAGES: &str = "/{path}";
+const CATEGORIES: &str = "/category/{slug}";
+const TAGS: &str = "/tag/{slug}";
+
+/// The longest address anything is looked for at, in bytes. The longest there is has ten slugs of 200 letters, each of
+/// which takes three bytes more where it isn't a plain one.
+const LONGEST: usize = 8_000;
+
+/// Where the things of one sort are, each under a name of its own.
+#[derive(Debug, Clone)]
+struct Where {
+    address: SiteAddress,
+    /// What stands before the name and behind it, where this application is what answers there.
+    here: Option<(String, String)>,
+}
+
+impl Where {
+    /// What `written` says, for an application whose own address begins with `origin`.
+    fn of(written: &str, origin: &str) -> Result<Self, String> {
+        let whole = SiteAddress::new(written)?;
+        let path = written.strip_prefix(origin).filter(|path| path.starts_with('/'));
+        let Some(path) = (if written.starts_with('/') { Some(written) } else { path }) else {
+            return Ok(Self {
+                address: whole,
+                here: None,
+            });
+        };
+        let mark = if whole.takes_a_path() { "{path}" } else { "{slug}" };
+        let (before, after) = path.split_once(mark).unwrap_or((path, ""));
+
+        Ok(Self {
+            address: SiteAddress::new(path)?,
+            here: Some((decoded(before)?, decoded(after)?)),
+        })
+    }
+
+    /// The name that `path`, decoded, has here.
+    fn name_in<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let (before, after) = self.here.as_ref()?;
+        let name = path.strip_prefix(before.as_str())?.strip_suffix(after.as_str())?;
+
+        (!name.is_empty() && (self.address.takes_a_path() || !name.contains('/'))).then_some(name)
+    }
+
+    /// The list of all there is here: `/docs` for what is at `/docs/{path}`.
+    fn list(&self) -> Option<&str> {
+        let (before, _) = self.here.as_ref()?;
+
+        before.strip_suffix('/').filter(|list| !list.is_empty())
+    }
+}
+
+/// A part of a setting, as the addresses of requests are held against it.
+fn decoded(part: &str) -> Result<String, String> {
+    percent_decode_str(part)
+        .decode_utf8()
+        .map(Into::into)
+        .map_err(|_| format!("has `{part}` in it, which are no letters"))
+}
+
+/// What may be at an address, in the order it is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Named {
+    Term(TermKind, String),
+    /// An entry, by its slug, or by its path in an address (each slug of it as an address writes it).
+    Entry(Kind, String),
+    /// All entries of a type.
+    List(Kind),
+}
+
+/// Where everything is on this site.
+#[derive(Debug, Clone)]
+pub(crate) struct Addresses {
+    /// Where the application is: `https://www.example.com`.
+    origin: String,
+    entries: Vec<(Kind, Where)>,
+    terms: [(TermKind, Where); 2],
+}
+
+impl Addresses {
+    /// What the settings say, and each type of content with its address, for an application that is at `url`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with a setting, for the start.
+    pub(crate) fn new(settings: &ContentConfig, types: &[(Kind, String)], url: &str) -> Result<Self, String> {
+        let origin = origin(url).to_owned();
+        let read = |setting: &str, written: &str| {
+            Where::of(written, &origin).map_err(|why| format!("{setting} is {}, which {why}", in_the_log(written)))
+        };
+        let posts = read(
+            "CONTENT_POST_ADDRESS",
+            settings.post_address.as_deref().unwrap_or(POSTS),
+        )?;
+        let pages = read(
+            "CONTENT_PAGE_ADDRESS",
+            settings.page_address.as_deref().unwrap_or(PAGES),
+        )?;
+        // The lists of posts are where the posts are.
+        let beside_the_posts = |list: &str| match posts.here {
+            Some(_) => list.to_owned(),
+            None => format!(
+                "{}{list}",
+                self::origin(settings.post_address.as_deref().unwrap_or_default())
+            ),
+        };
+        let list_of = |setting: &str, written: Option<&String>, usual: &str| {
+            let found = match written {
+                Some(written) => read(setting, written)?,
+                None => read(setting, &beside_the_posts(usual))?,
+            };
+            if found.address.takes_a_path() {
+                return Err(format!(
+                    "{setting} has `{{path}}` in it, and a category or a tag is found by its own name. Write `{{slug}}` in \
+                     its place"
+                ));
+            }
+
+            Ok(found)
+        };
+        let categories = list_of(
+            "CONTENT_CATEGORY_ADDRESS",
+            settings.category_address.as_ref(),
+            CATEGORIES,
+        )?;
+        let tags = list_of("CONTENT_TAG_ADDRESS", settings.tag_address.as_ref(), TAGS)?;
+        let mut entries = vec![(Kind::Post, posts)];
+        for (kind, written) in types {
+            let found = Where::of(written, &origin).map_err(|why| {
+                format!(
+                    "the type of content `{}` is at {}, which {why}",
+                    kind.name(),
+                    in_the_log(written)
+                )
+            })?;
+            entries.push((*kind, found));
+        }
+        // Last, since they may be at every address there is.
+        entries.push((Kind::Page, pages));
+
+        Ok(Self {
+            origin,
+            entries,
+            terms: [(TermKind::Category, categories), (TermKind::Tag, tags)],
+        })
+    }
+
+    /// Whether this application is what shows the site. One that says of its posts and of its pages that they are on another
+    /// host has the admin and not the site.
+    pub(crate) fn is_here(&self) -> bool {
+        self.entries.iter().any(|(_, at)| at.here.is_some())
+    }
+
+    /// Whether the site has a page for each entry of `kind`.
+    pub(crate) fn shows(&self, kind: Kind) -> bool {
+        self.entries.iter().any(|(there, _)| *there == kind)
+    }
+
+    /// The kinds whose entries this application shows.
+    pub(crate) fn kinds(&self) -> impl Iterator<Item = Kind> + '_ {
+        self.entries
+            .iter()
+            .filter(|(_, at)| at.here.is_some())
+            .map(|(kind, _)| *kind)
+    }
+
+    fn of_kind(&self, kind: Kind) -> Option<&Where> {
+        self.entries.iter().find(|(there, _)| *there == kind).map(|(_, at)| at)
+    }
+
+    /// Whether an entry of `kind` is found by its path, the slugs of those above it and its own.
+    pub(crate) fn takes_a_path(&self, kind: Kind) -> bool {
+        self.of_kind(kind).is_some_and(|at| at.address.takes_a_path())
+    }
+
+    /// The address of the entry of `kind` with this slug, or this path. Nothing for a name that is no part of an address.
+    pub(crate) fn entry(&self, kind: Kind, name: &str) -> Option<String> {
+        self.of_kind(kind)?.address.of(name)
+    }
+
+    /// The address of the list of a category or of a tag.
+    pub(crate) fn term(&self, kind: TermKind, slug: &str) -> Option<String> {
+        self.terms.iter().find(|(there, _)| *there == kind)?.1.address.of(slug)
+    }
+
+    /// The address of the list of a type's entries, which a type under a name of its own has: `/docs`.
+    pub(crate) fn list(&self, kind: Kind) -> Option<&str> {
+        if matches!(kind, Kind::Post | Kind::Page) {
+            return None;
+        }
+
+        self.of_kind(kind)?.list()
+    }
+
+    /// `address` with the name of the site in front of it: what a search engine and a feed are given.
+    pub(crate) fn absolute(&self, address: &str) -> String {
+        if address.starts_with('/') && !address.starts_with("//") {
+            format!("{}{address}", self.origin)
+        } else {
+            address.to_owned()
+        }
+    }
+
+    /// What may be at `path`, which is decoded: what an address says by itself first, and then a page with that path.
+    pub(crate) fn named(&self, path: &str) -> Vec<Named> {
+        let mut named = Vec::new();
+        for (kind, at) in &self.terms {
+            if let Some(slug) = at.name_in(path) {
+                named.push(Named::Term(*kind, slug.to_owned()));
+            }
+        }
+        let list = self.entries.iter().find(|(kind, _)| self.list(*kind) == Some(path));
+        for (kind, at) in &self.entries {
+            if let Some(name) = at.name_in(path) {
+                let name = if at.address.takes_a_path() {
+                    encoded(name)
+                } else {
+                    name.to_owned()
+                };
+                named.push(Named::Entry(*kind, name));
+            }
+        }
+        // Somebody who made a page at the address of a list wants to see it there.
+        named.extend(list.map(|(kind, _)| Named::List(*kind)));
+
+        named
+    }
+}
+
+/// The slugs of `path`, each as an address writes it.
+fn encoded(path: &str) -> String {
+    let slugs: Vec<String> = path
+        .split('/')
+        .map(|slug| utf8_percent_encode(slug, NON_ALPHANUMERIC).to_string())
+        .collect();
+
+    slugs.join("/")
+}
+
+/// What stands before the path of `url`: `https://www.example.com`.
+fn origin(url: &str) -> &str {
+    let host = url.find("://").map_or(0, |scheme| scheme + 3);
+    let end = url[host..].find(['/', '?', '#']).map_or(url.len(), |path| host + path);
+
+    &url[..end]
+}
+
+/// The path of a request, decoded and without what makes no difference: a `/` too many, or one at its end. Nothing where no
+/// address of the site is so: with bytes that are no letters, a `/` or a control character within a name, or a name of dots.
+pub(crate) fn plain(path: &str) -> Option<String> {
+    if path.len() > LONGEST {
+        return None;
+    }
+    let mut plain = String::with_capacity(path.len());
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        let part = percent_decode_str(part).decode_utf8().ok()?;
+        if matches!(&*part, "." | "..") || part.chars().any(|one| one == '/' || one.is_control()) {
+            return None;
+        }
+        plain.push('/');
+        plain.push_str(&part);
+    }
+    if plain.is_empty() {
+        plain.push('/');
+    }
+
+    Some(plain)
+}
+
+/// The address of page `number` of the list at `list`. The first one is at the list's own.
+pub(crate) fn page_of(list: &str, number: u64) -> String {
+    if number <= 1 {
+        list.to_owned()
+    } else {
+        format!("{list}?page={number}")
+    }
+}
+
+/// Which page of a list `query` asks for. `None` where it says something that is no page of any list.
+pub(crate) fn page_in(query: Option<&str>) -> Option<u64> {
+    let asked = query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="));
+    let Some(asked) = asked else {
+        return Some(1);
+    };
+    // Written as the site writes it: `07`, `+7` and `7.0` would be one page more each for whoever keeps pages.
+    let plain = asked.len() <= 9 && asked.bytes().all(|digit| digit.is_ascii_digit()) && !asked.starts_with('0');
+
+    plain.then(|| asked.parse().ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(post: Option<&str>, page: Option<&str>) -> ContentConfig {
+        ContentConfig {
+            timezone: String::new(),
+            locale: "en".to_owned(),
+            revisions: "25".to_owned(),
+            post_address: post.map(str::to_owned),
+            page_address: page.map(str::to_owned),
+            category_address: None,
+            tag_address: None,
+        }
+    }
+
+    fn addresses(post: Option<&str>, page: Option<&str>) -> Addresses {
+        Addresses::new(&settings(post, page), &[], "https://www.example.com/").unwrap()
+    }
+
+    #[test]
+    fn a_site_that_says_nothing_has_the_usual_addresses() {
+        let site = addresses(None, None);
+
+        assert!(site.is_here());
+        assert_eq!(site.entry(Kind::Post, "hello").as_deref(), Some("/blog/hello"));
+        assert_eq!(site.entry(Kind::Page, "about/team").as_deref(), Some("/about/team"));
+        assert_eq!(site.term(TermKind::Category, "news").as_deref(), Some("/category/news"));
+        assert_eq!(site.term(TermKind::Tag, "rust").as_deref(), Some("/tag/rust"));
+        assert_eq!(site.absolute("/blog/hello"), "https://www.example.com/blog/hello");
+        assert_eq!(site.entry(Kind::Post, "..").as_deref(), None);
+    }
+
+    #[test]
+    fn an_address_is_first_what_it_says_and_then_a_page() {
+        let site = addresses(None, None);
+        let page = |path: &str| Named::Entry(Kind::Page, path.to_owned());
+
+        assert_eq!(
+            site.named("/blog/hello"),
+            [Named::Entry(Kind::Post, "hello".to_owned()), page("blog/hello")]
+        );
+        assert_eq!(
+            site.named("/category/news"),
+            [
+                Named::Term(TermKind::Category, "news".to_owned()),
+                page("category/news")
+            ]
+        );
+        assert_eq!(site.named("/blog/a/b"), [page("blog/a/b")], "a post is in no folder");
+        assert_eq!(site.named("/blog"), [page("blog")]);
+        assert_eq!(site.named("/caf\u{e9}"), [page("caf%C3%A9")]);
+    }
+
+    #[test]
+    fn a_type_has_a_list_where_its_entries_have_a_folder_of_their_own() {
+        let (docs, notes) = (Kind::own("docs"), Kind::own("notes"));
+        let types = [(docs, "/docs/{path}".to_owned()), (notes, "/note-{slug}".to_owned())];
+        let site = Addresses::new(&settings(None, None), &types, "https://www.example.com").unwrap();
+
+        assert_eq!(
+            (site.list(docs), site.list(notes), site.list(Kind::Post)),
+            (Some("/docs"), None, None)
+        );
+        assert_eq!(
+            site.named("/docs"),
+            [Named::Entry(Kind::Page, "docs".to_owned()), Named::List(docs)]
+        );
+        assert_eq!(
+            site.named("/docs/guides/install"),
+            [
+                Named::Entry(docs, "guides/install".to_owned()),
+                Named::Entry(Kind::Page, "docs/guides/install".to_owned())
+            ]
+        );
+        assert_eq!(site.named("/note-one")[0], Named::Entry(notes, "one".to_owned()));
+        assert!(site.takes_a_path(docs) && !site.takes_a_path(notes));
+    }
+
+    #[test]
+    fn what_is_on_another_host_is_linked_to_and_not_shown() {
+        let elsewhere = addresses(
+            Some("https://blog.example.com/{slug}"),
+            Some("https://blog.example.com/p/{slug}"),
+        );
+        assert!(!elsewhere.is_here());
+        assert!(elsewhere.named("/hello").is_empty());
+        assert_eq!(
+            elsewhere.entry(Kind::Post, "hello").as_deref(),
+            Some("https://blog.example.com/hello")
+        );
+        assert_eq!(
+            elsewhere.term(TermKind::Tag, "rust").as_deref(),
+            Some("https://blog.example.com/tag/rust"),
+            "the lists are where the posts are"
+        );
+        assert_eq!(
+            elsewhere.absolute("https://blog.example.com/hello"),
+            "https://blog.example.com/hello"
+        );
+
+        // A whole address of this very host is a path of it.
+        let here = addresses(Some("https://www.example.com/news/{slug}"), None);
+        assert!(here.is_here());
+        assert_eq!(here.entry(Kind::Post, "hello").as_deref(), Some("/news/hello"));
+        // And one that only begins like it is none.
+        let other = addresses(Some("https://www.example.com.evil.example/{slug}"), None);
+        assert_eq!(other.named("/hello"), [Named::Entry(Kind::Page, "hello".to_owned())]);
+    }
+
+    #[test]
+    fn a_path_has_one_plain_form() {
+        for (path, expected) in [
+            ("/", Some("/")),
+            ("//", Some("/")),
+            ("/about", Some("/about")),
+            ("/about/", Some("/about")),
+            ("//about///team//", Some("/about/team")),
+            ("/%61bout", Some("/about")),
+            ("/caf%C3%A9", Some("/caf\u{e9}")),
+            ("/About", Some("/About")),
+            ("/a%2Fb", None),
+            ("/a/%2E%2e/b", None),
+            ("/./a", None),
+            ("/a%00", None),
+            ("/a%0Ab", None),
+            ("/%FF", None),
+            ("/%zz", Some("/%zz")),
+        ] {
+            assert_eq!(plain(path).as_deref(), expected, "{path}");
+        }
+        assert_eq!(plain(&format!("/{}", "a".repeat(LONGEST))), None);
+    }
+
+    #[test]
+    fn a_page_of_a_list_is_asked_for_as_the_site_writes_it() {
+        for (query, expected) in [
+            (None, Some(1)),
+            (Some(""), Some(1)),
+            (Some("utm_source=x"), Some(1)),
+            (Some("page=1"), Some(1)),
+            (Some("page=2"), Some(2)),
+            (Some("x=1&page=9999&page=2"), Some(9999)),
+            (Some("page=0"), None),
+            (Some("page=-1"), None),
+            (Some("page=02"), None),
+            (Some("page=%32"), None),
+            (Some("page=abc"), None),
+            (Some("page="), None),
+            (Some("page=99999999999999999999"), None),
+        ] {
+            assert_eq!(page_in(query), expected, "{query:?}");
+        }
+        assert_eq!((page_of("/", 1).as_str(), page_of("/", 2).as_str()), ("/", "/?page=2"));
+    }
+
+    #[test]
+    fn a_setting_that_is_no_address_is_named() {
+        let said = Addresses::new(&settings(Some("blog"), None), &[], "https://www.example.com").unwrap_err();
+        assert!(
+            said.starts_with("CONTENT_POST_ADDRESS is `blog`, which has no `{slug}`"),
+            "{said}"
+        );
+
+        let mut by_path = settings(None, None);
+        by_path.category_address = Some("/category/{path}".to_owned());
+        let said = Addresses::new(&by_path, &[], "https://www.example.com").unwrap_err();
+        assert!(said.contains("Write `{slug}` in its place"), "{said}");
+    }
+}

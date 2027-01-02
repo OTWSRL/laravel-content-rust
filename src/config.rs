@@ -31,4 +31,11 @@ pub struct ContentConfig {
     /// of `{slug}` it is found under the public pages above it, as at `/about/team`: see [`find_page`](crate::find_page).
     #[env("CONTENT_PAGE_ADDRESS")]
     pub page_address: Option<String>,
+    /// Where the site lists the posts of a category, with `{slug}` where its slug stands. With a theme it is
+    /// `/category/{slug}` unless this says another; a site that draws its lists itself has no use for it.
+    #[env("CONTENT_CATEGORY_ADDRESS")]
+    pub category_address: Option<String>,
+    /// Where the site lists the posts with a tag: as [`category_address`](Self::category_address), and `/tag/{slug}`.
+    #[env("CONTENT_TAG_ADDRESS")]
+    pub tag_address: Option<String>,
 }

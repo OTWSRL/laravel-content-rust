@@ -1,0 +1,7 @@
+{# The way from one page of a list to the next. #}
+{% if pagination.last > 1 %}
+    <nav class="pages" aria-label="{{ __("Pages") }}">
+        {% if pagination.previous %}<a href="{{ pagination.previous }}" rel="prev">{{ __("Newer posts") }}</a>{% endif %}
+        {% if pagination.next %}<a href="{{ pagination.next }}" rel="next">{{ __("Older posts") }}</a>{% endif %}
+    </nav>
+{% endif %}

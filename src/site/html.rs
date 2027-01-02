@@ -1,0 +1,714 @@
+//! What the site's pages need of a text in HTML: its headings with an `id` each, its first words, and its addresses with the
+//! name of the site in front of them.
+//!
+//! All of it reads the text with the admin's own reader, so that a `<h2` in a comment, in a script or in the `alt` of a
+//! picture is none.
+
+use std::collections::BTreeSet;
+
+use otwdesign_admin::{HtmlPiece, read_html};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+/// How many words an entry without a summary of its own is summed up in: as many as WordPress takes.
+const WORDS: usize = 55;
+/// The most characters of such a summary, for a language that writes without spaces.
+const CHARACTERS: usize = 400;
+/// The longest `id` that is made of a heading, in characters.
+const LONGEST_ID: usize = 80;
+
+/// Elements that stand within a line: no word ends where one begins or ends.
+const WITHIN_A_LINE: [&str; 29] = [
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "font", "i", "ins", "kbd", "mark", "q",
+    "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "wbr",
+];
+
+/// A heading of a text, for the list "On this page".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heading {
+    pub(crate) level: u8,
+    pub(crate) id: String,
+    /// What it says, as text.
+    pub(crate) text: String,
+}
+
+/// A text as a page prints it, and its headings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Body {
+    pub(crate) html: String,
+    pub(crate) headings: Vec<Heading>,
+}
+
+impl Body {
+    /// `html` with an `id` on each heading from the second level to the fourth. One that has an `id` keeps it.
+    pub(crate) fn of(html: &str) -> Self {
+        let mut headings = Vec::new();
+        // Where an `id` is written into the text, and which.
+        let mut written: Vec<(usize, String)> = Vec::new();
+        let mut taken: BTreeSet<String> = read_html(html)
+            .filter_map(|piece| match piece {
+                HtmlPiece::Start(tag) => tag.attribute("id").map(str::to_owned),
+                _ => None,
+            })
+            .collect();
+        let mut open: Option<Open> = None;
+        for piece in read_html(html) {
+            match piece {
+                HtmlPiece::Start(tag) => {
+                    if let Some(level) = level(tag.name()) {
+                        open = Some(Open {
+                            level,
+                            id: tag.attribute("id").filter(|id| !id.is_empty()).map(str::to_owned),
+                            behind_the_name: place(html, tag.name()) + tag.name().len(),
+                            text: String::new(),
+                        });
+                    } else if let Some(open) = &mut open
+                        && !is_within_a_line(tag.name())
+                    {
+                        open.text.push(' ');
+                    }
+                }
+                HtmlPiece::Text(text) => {
+                    if let Some(open) = &mut open {
+                        open.text.push_str(text);
+                    }
+                }
+                HtmlPiece::End(name) => {
+                    if level(name).is_none() {
+                        continue;
+                    }
+                    let Some(heading) = open.take() else { continue };
+                    let text = words(&plain(&heading.text)).collect::<Vec<_>>().join(" ");
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let id = match heading.id {
+                        Some(id) => plain(&id),
+                        None => {
+                            let id = free(an_id(&text), &mut taken);
+                            written.push((heading.behind_the_name, id.clone()));
+                            id
+                        }
+                    };
+                    headings.push(Heading {
+                        level: heading.level,
+                        id,
+                        text,
+                    });
+                }
+            }
+        }
+
+        let mut out = String::with_capacity(html.len() + written.iter().map(|(_, id)| id.len() + 6).sum::<usize>());
+        let mut from = 0;
+        for (at, id) in written {
+            out.push_str(&html[from..at]);
+            out.push_str(" id=\"");
+            out.push_str(&id);
+            out.push('"');
+            from = at;
+        }
+        out.push_str(&html[from..]);
+
+        Self { html: out, headings }
+    }
+}
+
+/// A heading that has begun and hasn't ended yet.
+struct Open {
+    level: u8,
+    id: Option<String>,
+    behind_the_name: usize,
+    text: String,
+}
+
+/// Where `part`, a piece of `html`, begins in it.
+fn place(html: &str, part: &str) -> usize {
+    part.as_ptr() as usize - html.as_ptr() as usize
+}
+
+fn level(name: &str) -> Option<u8> {
+    match name.as_bytes() {
+        [b'h' | b'H', level @ b'2'..=b'4'] => Some(level - b'0'),
+        _ => None,
+    }
+}
+
+fn is_within_a_line(name: &str) -> bool {
+    WITHIN_A_LINE.iter().any(|within| name.eq_ignore_ascii_case(within))
+}
+
+/// An `id` for a heading that says `text`: its letters and digits, whatever the language, small and with a `-` between the
+/// words. Nothing in it means something in HTML or in an address but the letters themselves.
+fn an_id(text: &str) -> String {
+    let mut id = String::new();
+    for letter in text.chars().flat_map(char::to_lowercase) {
+        if id.chars().count() == LONGEST_ID {
+            break;
+        }
+        match letter.general_category_group() {
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number | GeneralCategoryGroup::Mark => id.push(letter),
+            _ if letter == '\'' || letter == '\u{2019}' => {}
+            _ if !id.is_empty() && !id.ends_with('-') => id.push('-'),
+            _ => {}
+        }
+    }
+    let id = id.trim_end_matches('-');
+
+    if id.is_empty() {
+        "section".to_owned()
+    } else {
+        id.to_owned()
+    }
+}
+
+/// `id`, or with a number behind it where there is one such on the page.
+fn free(id: String, taken: &mut BTreeSet<String>) -> String {
+    let mut free = id.clone();
+    let mut number = 1;
+    while !taken.insert(free.clone()) {
+        number += 1;
+        free = format!("{id}-{number}");
+    }
+
+    free
+}
+
+/// What `html` says in its first words, as text. `None` where it says nothing.
+pub(crate) fn first_words(html: &str) -> Option<String> {
+    let mut text = String::new();
+    for piece in read_html(html) {
+        match piece {
+            HtmlPiece::Text(piece) => text.push_str(piece),
+            HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => text.push(' '),
+            HtmlPiece::End(name) if !is_within_a_line(name) => text.push(' '),
+            _ => {}
+        }
+        // Enough for the longest summary, however its characters are written: a text of a megabyte isn't read for it.
+        if text.len() > CHARACTERS * 40 {
+            break;
+        }
+    }
+    let text = plain(&text);
+    let mut all = words(&text);
+    let mut first = String::new();
+    for word in all.by_ref().take(WORDS) {
+        let room = CHARACTERS.saturating_sub(first.chars().count());
+        if word.chars().count() + 1 > room {
+            if first.is_empty() {
+                // One word without an end: a language without spaces, or an address.
+                first.extend(word.chars().take(CHARACTERS));
+            }
+            first.push('\u{2026}');
+            return Some(first);
+        }
+        if !first.is_empty() {
+            first.push(' ');
+        }
+        first.push_str(word);
+    }
+    if first.is_empty() {
+        return None;
+    }
+    if all.next().is_some() {
+        first.push('\u{2026}');
+    }
+
+    Some(first)
+}
+
+/// The words of `text`. A space that doesn't break a line is one as well.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+}
+
+/// `text`, which stood between tags, as it is read: `&amp;` is `&`. A name that isn't known stays as it is written.
+pub(crate) fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        plain.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // The longest name there is in the list has eight letters, and a number of a character seven digits.
+        let end = rest.bytes().take(12).position(|byte| byte == b';');
+        match end.and_then(|end| Some((end, character(&rest[1..end])?))) {
+            Some((end, character)) => {
+                plain.push(character);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                plain.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+
+    plain
+}
+
+/// The character that `name` stands for between `&` and `;`.
+fn character(name: &str) -> Option<char> {
+    let Some(number) = name.strip_prefix('#') else {
+        return NAMED
+            .binary_search_by(|(known, _)| (*known).cmp(name))
+            .ok()
+            .map(|at| NAMED[at].1);
+    };
+    let number = match number.strip_prefix(['x', 'X']) {
+        Some(digits) => u32::from_str_radix(digits, 16),
+        None => number.parse(),
+    };
+
+    number.ok().filter(|number| *number != 0).and_then(char::from_u32)
+}
+
+/// `html` with `origin` in front of each address that begins at the top of this site, for whoever reads the text elsewhere.
+pub(crate) fn with_whole_addresses(html: &str, origin: &str) -> String {
+    let mut places: Vec<usize> = Vec::new();
+    for piece in read_html(html) {
+        let HtmlPiece::Start(tag) = piece else { continue };
+        for (name, value) in tag.attributes() {
+            let at = place(html, value);
+            if ["href", "src", "poster"]
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+            {
+                if begins_at_the_top(value) {
+                    places.push(at);
+                }
+            } else if name.eq_ignore_ascii_case("srcset") {
+                // Addresses with a width each, and a `,` in between.
+                let mut from = 0;
+                for candidate in value.split(',') {
+                    let spaces = candidate.len() - candidate.trim_start().len();
+                    if begins_at_the_top(candidate.trim_start()) {
+                        places.push(at + from + spaces);
+                    }
+                    from += candidate.len() + 1;
+                }
+            }
+        }
+    }
+    let mut whole = String::with_capacity(html.len() + places.len() * origin.len());
+    let mut from = 0;
+    for at in places {
+        whole.push_str(&html[from..at]);
+        whole.push_str(origin);
+        from = at;
+    }
+    whole.push_str(&html[from..]);
+
+    whole
+}
+
+fn begins_at_the_top(address: &str) -> bool {
+    address.starts_with('/') && !address.starts_with("//")
+}
+
+/// The names of characters that an editor or another system writes into a text, in the order of their letters: those of HTML 4.
+static NAMED: [(&str, char); 253] = [
+    ("AElig", 'Æ'),
+    ("Aacute", 'Á'),
+    ("Acirc", 'Â'),
+    ("Agrave", 'À'),
+    ("Alpha", 'Α'),
+    ("Aring", 'Å'),
+    ("Atilde", 'Ã'),
+    ("Auml", 'Ä'),
+    ("Beta", 'Β'),
+    ("Ccedil", 'Ç'),
+    ("Chi", 'Χ'),
+    ("Dagger", '‡'),
+    ("Delta", 'Δ'),
+    ("ETH", 'Ð'),
+    ("Eacute", 'É'),
+    ("Ecirc", 'Ê'),
+    ("Egrave", 'È'),
+    ("Epsilon", 'Ε'),
+    ("Eta", 'Η'),
+    ("Euml", 'Ë'),
+    ("Gamma", 'Γ'),
+    ("Iacute", 'Í'),
+    ("Icirc", 'Î'),
+    ("Igrave", 'Ì'),
+    ("Iota", 'Ι'),
+    ("Iuml", 'Ï'),
+    ("Kappa", 'Κ'),
+    ("Lambda", 'Λ'),
+    ("Mu", 'Μ'),
+    ("Ntilde", 'Ñ'),
+    ("Nu", 'Ν'),
+    ("OElig", 'Œ'),
+    ("Oacute", 'Ó'),
+    ("Ocirc", 'Ô'),
+    ("Ograve", 'Ò'),
+    ("Omega", 'Ω'),
+    ("Omicron", 'Ο'),
+    ("Oslash", 'Ø'),
+    ("Otilde", 'Õ'),
+    ("Ouml", 'Ö'),
+    ("Phi", 'Φ'),
+    ("Pi", 'Π'),
+    ("Prime", '″'),
+    ("Psi", 'Ψ'),
+    ("Rho", 'Ρ'),
+    ("Scaron", 'Š'),
+    ("Sigma", 'Σ'),
+    ("THORN", 'Þ'),
+    ("Tau", 'Τ'),
+    ("Theta", 'Θ'),
+    ("Uacute", 'Ú'),
+    ("Ucirc", 'Û'),
+    ("Ugrave", 'Ù'),
+    ("Upsilon", 'Υ'),
+    ("Uuml", 'Ü'),
+    ("Xi", 'Ξ'),
+    ("Yacute", 'Ý'),
+    ("Yuml", 'Ÿ'),
+    ("Zeta", 'Ζ'),
+    ("aacute", 'á'),
+    ("acirc", 'â'),
+    ("acute", '´'),
+    ("aelig", 'æ'),
+    ("agrave", 'à'),
+    ("alefsym", 'ℵ'),
+    ("alpha", 'α'),
+    ("amp", '&'),
+    ("and", '∧'),
+    ("ang", '∠'),
+    ("apos", '\''),
+    ("aring", 'å'),
+    ("asymp", '≈'),
+    ("atilde", 'ã'),
+    ("auml", 'ä'),
+    ("bdquo", '„'),
+    ("beta", 'β'),
+    ("brvbar", '¦'),
+    ("bull", '•'),
+    ("cap", '∩'),
+    ("ccedil", 'ç'),
+    ("cedil", '¸'),
+    ("cent", '¢'),
+    ("chi", 'χ'),
+    ("circ", 'ˆ'),
+    ("clubs", '♣'),
+    ("cong", '≅'),
+    ("copy", '©'),
+    ("crarr", '↵'),
+    ("cup", '∪'),
+    ("curren", '¤'),
+    ("dArr", '⇓'),
+    ("dagger", '†'),
+    ("darr", '↓'),
+    ("deg", '°'),
+    ("delta", 'δ'),
+    ("diams", '♦'),
+    ("divide", '÷'),
+    ("eacute", 'é'),
+    ("ecirc", 'ê'),
+    ("egrave", 'è'),
+    ("empty", '∅'),
+    ("emsp", '\u{2003}'),
+    ("ensp", '\u{2002}'),
+    ("epsilon", 'ε'),
+    ("equiv", '≡'),
+    ("eta", 'η'),
+    ("eth", 'ð'),
+    ("euml", 'ë'),
+    ("euro", '€'),
+    ("exist", '∃'),
+    ("fnof", 'ƒ'),
+    ("forall", '∀'),
+    ("frac12", '½'),
+    ("frac14", '¼'),
+    ("frac34", '¾'),
+    ("frasl", '⁄'),
+    ("gamma", 'γ'),
+    ("ge", '≥'),
+    ("gt", '>'),
+    ("hArr", '⇔'),
+    ("harr", '↔'),
+    ("hearts", '♥'),
+    ("hellip", '…'),
+    ("iacute", 'í'),
+    ("icirc", 'î'),
+    ("iexcl", '¡'),
+    ("igrave", 'ì'),
+    ("image", 'ℑ'),
+    ("infin", '∞'),
+    ("int", '∫'),
+    ("iota", 'ι'),
+    ("iquest", '¿'),
+    ("isin", '∈'),
+    ("iuml", 'ï'),
+    ("kappa", 'κ'),
+    ("lArr", '⇐'),
+    ("lambda", 'λ'),
+    ("lang", '〈'),
+    ("laquo", '«'),
+    ("larr", '←'),
+    ("lceil", '⌈'),
+    ("ldquo", '“'),
+    ("le", '≤'),
+    ("lfloor", '⌊'),
+    ("lowast", '∗'),
+    ("loz", '◊'),
+    ("lrm", '\u{200e}'),
+    ("lsaquo", '‹'),
+    ("lsquo", '‘'),
+    ("lt", '<'),
+    ("macr", '¯'),
+    ("mdash", '—'),
+    ("micro", 'µ'),
+    ("middot", '·'),
+    ("minus", '−'),
+    ("mu", 'μ'),
+    ("nabla", '∇'),
+    ("nbsp", '\u{a0}'),
+    ("ndash", '–'),
+    ("ne", '≠'),
+    ("ni", '∋'),
+    ("not", '¬'),
+    ("notin", '∉'),
+    ("nsub", '⊄'),
+    ("ntilde", 'ñ'),
+    ("nu", 'ν'),
+    ("oacute", 'ó'),
+    ("ocirc", 'ô'),
+    ("oelig", 'œ'),
+    ("ograve", 'ò'),
+    ("oline", '‾'),
+    ("omega", 'ω'),
+    ("omicron", 'ο'),
+    ("oplus", '⊕'),
+    ("or", '∨'),
+    ("ordf", 'ª'),
+    ("ordm", 'º'),
+    ("oslash", 'ø'),
+    ("otilde", 'õ'),
+    ("otimes", '⊗'),
+    ("ouml", 'ö'),
+    ("para", '¶'),
+    ("part", '∂'),
+    ("permil", '‰'),
+    ("perp", '⊥'),
+    ("phi", 'φ'),
+    ("pi", 'π'),
+    ("piv", 'ϖ'),
+    ("plusmn", '±'),
+    ("pound", '£'),
+    ("prime", '′'),
+    ("prod", '∏'),
+    ("prop", '∝'),
+    ("psi", 'ψ'),
+    ("quot", '"'),
+    ("rArr", '⇒'),
+    ("radic", '√'),
+    ("rang", '〉'),
+    ("raquo", '»'),
+    ("rarr", '→'),
+    ("rceil", '⌉'),
+    ("rdquo", '”'),
+    ("real", 'ℜ'),
+    ("reg", '®'),
+    ("rfloor", '⌋'),
+    ("rho", 'ρ'),
+    ("rlm", '\u{200f}'),
+    ("rsaquo", '›'),
+    ("rsquo", '’'),
+    ("sbquo", '‚'),
+    ("scaron", 'š'),
+    ("sdot", '⋅'),
+    ("sect", '§'),
+    ("shy", '\u{ad}'),
+    ("sigma", 'σ'),
+    ("sigmaf", 'ς'),
+    ("sim", '∼'),
+    ("spades", '♠'),
+    ("sub", '⊂'),
+    ("sube", '⊆'),
+    ("sum", '∑'),
+    ("sup", '⊃'),
+    ("sup1", '¹'),
+    ("sup2", '²'),
+    ("sup3", '³'),
+    ("supe", '⊇'),
+    ("szlig", 'ß'),
+    ("tau", 'τ'),
+    ("there4", '∴'),
+    ("theta", 'θ'),
+    ("thetasym", 'ϑ'),
+    ("thinsp", '\u{2009}'),
+    ("thorn", 'þ'),
+    ("tilde", '˜'),
+    ("times", '×'),
+    ("trade", '™'),
+    ("uArr", '⇑'),
+    ("uacute", 'ú'),
+    ("uarr", '↑'),
+    ("ucirc", 'û'),
+    ("ugrave", 'ù'),
+    ("uml", '¨'),
+    ("upsih", 'ϒ'),
+    ("upsilon", 'υ'),
+    ("uuml", 'ü'),
+    ("weierp", '℘'),
+    ("xi", 'ξ'),
+    ("yacute", 'ý'),
+    ("yen", '¥'),
+    ("yuml", 'ÿ'),
+    ("zeta", 'ζ'),
+    ("zwj", '\u{200d}'),
+    ("zwnj", '\u{200c}'),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headings(html: &str) -> Vec<(u8, String, String)> {
+        let body = Body::of(html);
+
+        body.headings
+            .into_iter()
+            .map(|heading| (heading.level, heading.id, heading.text))
+            .collect()
+    }
+
+    #[test]
+    fn each_heading_gets_an_id_that_a_link_can_lead_to() {
+        let body = Body::of(
+            "<h1>Title</h1><h2>Who we <em>are</em></h2><p>x</p><H3 class=\"lead\">It's caf\u{e9} n\u{ba} 5 &amp; more!</H3>\
+             <h2 id=\"own\">Mine</h2><h2>Who we are</h2><h4></h4><h5>Small</h5>",
+        );
+
+        assert_eq!(
+            body.html,
+            "<h1>Title</h1><h2 id=\"who-we-are\">Who we <em>are</em></h2><p>x</p>\
+             <H3 id=\"its-caf\u{e9}-n\u{ba}-5-more\" class=\"lead\">It's caf\u{e9} n\u{ba} 5 &amp; more!</H3>\
+             <h2 id=\"own\">Mine</h2><h2 id=\"who-we-are-2\">Who we are</h2><h4></h4><h5>Small</h5>"
+        );
+        assert_eq!(
+            body.headings
+                .iter()
+                .map(|heading| (heading.level, heading.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (2, "Who we are"),
+                (3, "It's caf\u{e9} n\u{ba} 5 & more!"),
+                (2, "Mine"),
+                (2, "Who we are")
+            ]
+        );
+    }
+
+    #[test]
+    fn what_only_looks_like_a_heading_is_left_as_it_is() {
+        for html in [
+            "<!-- <h2>No</h2> -->",
+            "<img alt=\"<h2 onerror=alert(1)>No</h2>\" src=x>",
+            "<script>write('<h2>No</h2>')</script>",
+            "<style>h2::after { content: '<h2>No</h2>' }</style>",
+            "<textarea><h2>No</h2></textarea>",
+            "<h2>never ends",
+            "a <h2",
+            "&lt;h2&gt;No&lt;/h2&gt;",
+        ] {
+            let body = Body::of(html);
+            assert_eq!((body.html.as_str(), body.headings.len()), (html, 0), "{html}");
+        }
+    }
+
+    #[test]
+    fn an_id_has_nothing_in_it_that_ends_an_attribute() {
+        let evil = "<h2>\" onclick=&quot;alert(1)&quot; x=\"<b>'&gt;</b></h2>";
+        let body = Body::of(evil);
+
+        assert_eq!(body.headings[0].id, "onclick-alert-1-x");
+        assert!(body.html.starts_with("<h2 id=\"onclick-alert-1-x\">"), "{}", body.html);
+        assert_eq!(
+            headings("<h2>&#x1f44b;</h2>"),
+            [(2, "section".to_owned(), "\u{1f44b}".to_owned())]
+        );
+        // One that stands further down is taken as well, on whatever it stands.
+        assert_eq!(headings("<h2>Plans</h2><p id=plans></p>")[0].1, "plans-2");
+        // A word of a megabyte makes no `id` of one.
+        assert_eq!(
+            headings(&format!("<h2>{}</h2>", "a".repeat(100_000)))[0].1.len(),
+            LONGEST_ID
+        );
+    }
+
+    #[test]
+    fn a_summary_is_the_first_words_without_any_tag() {
+        for (html, expected) in [
+            ("<p>One</p><p>two <b>thr</b>ee</p>", Some("One two three")),
+            (
+                "<p>Fish &amp; chips&nbsp;&hellip; &eacute;t&eacute; &unknown; AT&T</p>",
+                Some("Fish & chips \u{2026} \u{e9}t\u{e9} &unknown; AT&T"),
+            ),
+            ("<p>a<br>b</p><ul><li>c</li><li>d</li></ul>", Some("a b c d")),
+            ("<script>alert(1)</script><style>p {}</style><p>Text</p>", Some("Text")),
+            ("<p>1 < 2</p>", Some("1 < 2")),
+            ("<p> &nbsp; </p><img src=x alt=y>", None),
+            ("", None),
+        ] {
+            assert_eq!(first_words(html).as_deref(), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_cut_behind_a_word() {
+        let said = first_words(&format!("<p>{}</p>", "word ".repeat(100))).unwrap();
+        assert_eq!(said.split(' ').count(), WORDS);
+        assert!(said.ends_with("word\u{2026}"), "{said}");
+        // Exactly as many as fit: nothing was cut.
+        assert!(first_words(&"word ".repeat(WORDS)).unwrap().ends_with("word"));
+
+        // No spaces at all: cut behind a character, and never inside one.
+        let said = first_words(&"\u{6f22}".repeat(10_000)).unwrap();
+        assert_eq!(said.chars().count(), CHARACTERS + 1);
+        // Long words: as many as there is room for.
+        let said = first_words(&format!("{} ", "a".repeat(150)).repeat(10)).unwrap();
+        assert_eq!(said.chars().count(), 2 * 150 + 1 + 1);
+    }
+
+    #[test]
+    fn a_summary_that_is_printed_as_text_can_hold_no_tag() {
+        // What was written as text stays text: it is escaped where it is printed.
+        assert_eq!(
+            first_words("&lt;script&gt;alert(1)&lt;/script&gt;").as_deref(),
+            Some("<script>alert(1)</script>")
+        );
+        assert_eq!(first_words("<<b>script>x").as_deref(), Some("<script>x"));
+    }
+
+    #[test]
+    fn the_names_of_characters_are_in_order_and_known() {
+        assert!(NAMED.is_sorted_by(|one, next| one.0 < next.0));
+        for (written, expected) in [
+            ("&Agrave;&zwnj;&yen;", "\u{c0}\u{200c}\u{a5}"),
+            ("&#233;&#xe9;&#xE9;", "\u{e9}\u{e9}\u{e9}"),
+            ("&#0;&#xffffffff;&#xd800;", "&#0;&#xffffffff;&#xd800;"),
+            ("&;&&amp", "&;&&amp"),
+            ("&amp;amp;", "&amp;"),
+        ] {
+            assert_eq!(plain(written), expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn an_address_of_this_site_is_whole_for_whoever_reads_the_text_elsewhere() {
+        let html = "<a href=\"/about\">a</a><a href='//cdn.example/x'>b</a><a href=\"#top\">c</a><a href=\"https://x.example/\">d</a>\
+                    <img src=/media/1.jpg srcset=\"/media/1-300.jpg 300w, /media/1-600.jpg 600w,https://x.example/1.jpg 900w\">\
+                    <!-- <a href=\"/no\"> --><p title='href=\"/no\"'>/no</p>";
+
+        assert_eq!(
+            with_whole_addresses(html, "https://www.example.com"),
+            "<a href=\"https://www.example.com/about\">a</a><a href='//cdn.example/x'>b</a><a href=\"#top\">c</a>\
+             <a href=\"https://x.example/\">d</a><img src=https://www.example.com/media/1.jpg \
+             srcset=\"https://www.example.com/media/1-300.jpg 300w, https://www.example.com/media/1-600.jpg 600w,\
+             https://x.example/1.jpg 900w\"><!-- <a href=\"/no\"> --><p title='href=\"/no\"'>/no</p>"
+        );
+    }
+}

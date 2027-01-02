@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+
+{# One post. #}
+{% block content %}
+    <article>
+        <h1>{{ entry.title }}</h1>
+        <p class="quiet">
+            <time datetime="{{ entry.date.iso }}">{{ entry.date }}</time>
+            {% if entry.author %}· {{ entry.author }}{% endif %}
+            {# Only somebody who is signed in and may edit this post is given an `edit_url`. #}
+            {% if entry.edit_url %}· <a href="{{ entry.edit_url }}">{{ __("Edit") }}</a>{% endif %}
+        </p>
+        {{ image(entry.image, sizes="(min-width: 44rem) 42rem, 100vw", eager=true) }}
+
+        {# Packages add to these two places: a table of contents, comments. #}
+        {{ before_entry() }}
+        {{ entry.body }}
+        {{ after_entry() }}
+
+        <p class="quiet">
+            {% for term in entry.categories + entry.tags %}
+                <a href="{{ term.url }}">{{ term.name }}</a>
+            {% endfor %}
+        </p>
+    </article>
+
+    {% if entry.previous or entry.next %}
+        <nav class="pages" aria-label="{{ __("More posts") }}">
+            {% if entry.previous %}<a href="{{ entry.previous.url }}" rel="prev">{{ entry.previous.title }}</a>{% endif %}
+            {% if entry.next %}<a href="{{ entry.next.url }}" rel="next">{{ entry.next.title }}</a>{% endif %}
+        </nav>
+    {% endif %}
+{% endblock %}

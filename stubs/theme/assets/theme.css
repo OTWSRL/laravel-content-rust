@@ -1,0 +1,112 @@
+/* `--accent` is the setting in theme.json: each site chooses its own colour. */
+:root {
+    color-scheme: light dark;
+    --paper: light-dark(#ffffff, #151816);
+    --text: light-dark(#1d211f, #e6e9e7);
+    --quiet: light-dark(#5b625e, #a2aaa6);
+    --line: light-dark(#dde2df, #363d39);
+    --link: light-dark(var(--accent), color-mix(in oklab, var(--accent), white 50%));
+}
+
+body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--text);
+    font: 1.125rem/1.6 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+}
+
+/* One column in the middle. */
+body > header,
+body > main,
+body > footer {
+    max-width: 42rem;
+    margin-inline: auto;
+    padding: 1.5rem 1rem;
+}
+
+body > header,
+body > header nav,
+.pages {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+}
+
+.title {
+    margin-inline-end: auto;
+    color: inherit;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+body > footer {
+    border-block-start: 1px solid var(--line);
+    color: var(--quiet);
+}
+
+a {
+    color: var(--link);
+}
+
+a[aria-current="page"] {
+    color: inherit;
+}
+
+h1,
+h2,
+h3 {
+    line-height: 1.25;
+    text-wrap: balance;
+}
+
+.quiet {
+    color: var(--quiet);
+    font-size: 0.9375rem;
+}
+
+.in-list {
+    margin-block: 3rem;
+}
+
+.pages {
+    justify-content: space-between;
+    margin-block-start: 3rem;
+}
+
+/* What somebody writes into a text. Nothing of it is wider than the screen. */
+img,
+video,
+iframe {
+    max-width: 100%;
+}
+
+img,
+video {
+    height: auto;
+}
+
+pre {
+    overflow-x: auto;
+}
+
+.alignleft {
+    float: left;
+    margin: 0.5rem 1.5rem 0.5rem 0;
+}
+
+.alignright {
+    float: right;
+    margin: 0.5rem 0 0.5rem 1.5rem;
+}
+
+.aligncenter {
+    display: block;
+    margin-inline: auto;
+}
+
+/* Seen only by whoever goes through the page with the Tab key. */
+.skip:not(:focus) {
+    position: absolute;
+    clip-path: inset(50%);
+}

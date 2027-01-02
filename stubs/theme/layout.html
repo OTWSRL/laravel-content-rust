@@ -1,0 +1,36 @@
+<!doctype html>
+{# The frame around every page. Each template puts its own part where `block content` is. #}
+<html lang="{{ site.language }}" dir="{{ site.direction }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {# The title, the description, the icon, the feed, the colours of theme.json, and what packages add. #}
+    {{ head() }}
+    <link rel="stylesheet" href="{{ asset("theme.css") }}">
+</head>
+<body class="{{ here.classes }}">
+    <a class="skip" href="#content">{{ __("Skip to the text") }}</a>
+
+    <header>
+        <a class="title" href="{{ site.url }}">{{ site.title }}</a>
+        {% if menus.top %}
+            <nav aria-label="{{ __("Menu") }}">
+                {% for item in menus.top %}
+                    <a href="{{ item.url }}" {% if item.current %}aria-current="page"{% endif %}>{{ item.title }}</a>
+                {% endfor %}
+            </nav>
+        {% endif %}
+    </header>
+
+    <main id="content">
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer>
+        <p>© {{ site.year }} {{ site.title }}</p>
+    </footer>
+
+    {# The scripts of packages. #}
+    {{ foot() }}
+</body>
+</html>

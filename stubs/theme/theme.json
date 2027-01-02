@@ -1,0 +1,13 @@
+{
+    "name": "{{name}}",
+    "menus": {
+        "top": "Top of the page"
+    },
+    "settings": {
+        "accent": {
+            "type": "color",
+            "label": "Accent colour",
+            "default": "#2f6f4f"
+        }
+    }
+}

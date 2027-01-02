@@ -41,6 +41,7 @@ mod rules;
 mod screen;
 mod search_engines;
 mod settings;
+mod site;
 mod slug;
 mod suggest;
 mod term;
@@ -77,6 +78,7 @@ pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_t
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
+pub use site::Theme;
 pub use term::TermKind;
 pub use terms::Terms;
 
