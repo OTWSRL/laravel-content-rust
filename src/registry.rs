@@ -38,6 +38,8 @@ pub struct ContentType {
     pub(crate) address: Option<Cow<'static, str>>,
     /// What the site's page draws one with, for a type that was added. What was handed to the provider comes before it.
     pub(crate) page: Option<Page>,
+    /// Whether a program writes the entries, and nobody in the admin: see [`read_only`](Self::read_only).
+    pub(crate) read_only: bool,
 }
 
 static POSTS: ContentType = ContentType {
@@ -50,6 +52,7 @@ static POSTS: ContentType = ContentType {
     nested: false,
     address: None,
     page: None,
+    read_only: false,
 };
 
 static PAGES: ContentType = ContentType {
@@ -62,6 +65,7 @@ static PAGES: ContentType = ContentType {
     nested: true,
     address: None,
     page: None,
+    read_only: false,
 };
 
 impl fmt::Debug for ContentType {
@@ -119,6 +123,7 @@ impl ContentType {
             nested: false,
             address: None,
             page: None,
+            read_only: false,
         }
     }
 
@@ -179,6 +184,22 @@ impl ContentType {
         Answer: IntoResponse,
     {
         self.page = Some(Page::of(page));
+        self
+    }
+
+    /// The entries are written by a program and by nobody in the admin: a reference that is made from the source, texts that are
+    /// kept in files. They are listed there and opened as those of any type are, and nothing changes one: there is no "Add" and no
+    /// Trash, and the form shows each field as it is. What other packages have on that form, a note or a picture to go with the
+    /// text, is saved there still, and told of as a change of the entry ([`ContentChanged`](crate::ContentChanged)).
+    ///
+    /// The program writes through the model ([`create!`](laravel::model::create), [`update!`](laravel::model::update),
+    /// `entry.delete()`), which sees to an entry's address, to the one it had before and to the event.
+    ///
+    /// Two things that are about something else still write to such an entry. Whoever deletes a user can give what that user wrote
+    /// to somebody else, and a file that is given another address has it written anew in every text it stands in.
+    #[must_use]
+    pub const fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 

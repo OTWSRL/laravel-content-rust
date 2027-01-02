@@ -204,6 +204,9 @@ impl<U: AdminUser> ContentServiceProvider<U> {
                 .resource(Entries::<U>::of(added.clone()).seen(site))
                 .icon(&*added.icon)
                 .order(added.order);
+            if added.read_only {
+                return;
+            }
             // As under Posts. The admin puts "All Docs" above it by itself.
             let list = added.kind.screen();
             admin

@@ -620,6 +620,9 @@ impl<U: AdminUser> Resource for Entries<U> {
     /// on entries that are in the Trash, whichever view they were ticked in. Moving there is
     /// offered for one entry too, as in WordPress: under its row and on its form.
     fn bulk_actions(&self) -> Vec<BulkAction> {
+        if self.of.read_only {
+            return Vec::new();
+        }
         let (_, plural) = self.noun();
 
         vec![
@@ -632,7 +635,7 @@ impl<U: AdminUser> Resource for Entries<U> {
     }
 
     fn creatable(&self) -> bool {
-        true
+        !self.of.read_only
     }
 
     fn editable(&self) -> bool {
@@ -751,8 +754,9 @@ impl<U: AdminUser> Resource for Entries<U> {
         form::update::<U>(&self.of, request, id, values).await
     }
 
+    /// What a program writes has none: nobody types it here, and none of its words are put back.
     fn history(&self) -> Option<&dyn AnyHistory> {
-        Some(self)
+        (!self.of.read_only).then_some(self as &dyn AnyHistory)
     }
 
     fn on_site(&self) -> Option<&dyn AnyOnSite> {

@@ -20,7 +20,7 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::actor::{self, Actor, Door, Entered};
 use crate::author::{self, AUTHOR, AUTHOR_ID, NO_AUTHOR};
-use crate::bulk::rows_held_by_key;
+use crate::bulk::{held_by_key, rows_held_by_key};
 use crate::changes::{self, Change};
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, in_its_place, is_in_its_place, its_own_part, known_as,
@@ -357,11 +357,8 @@ async fn parents_on_offer(
         Some(typed) => offered & Entry::title.contains(typed),
         None => offered,
     };
-    let mut pages = db::table(TABLE)
-        .filter(of_kind(kind))
-        .select(["id", "title", "status", "trashed_status", "author_id", "published_at"])
-        .add_select([known_as()]);
-    pages = match under {
+    let pages = choices(kind);
+    let pages = match under {
         // Its own parent first, so that it is in the answer whatever else there is.
         Some(under) => pages.filter(Entry::id.eq(under) | offered).in_order_of("id", [under]),
         None => pages.filter(offered),
@@ -385,15 +382,37 @@ async fn parents_on_offer(
     Ok(Arc::new(pages))
 }
 
+/// The entries of `kind`, with what a picker asks of one.
+fn choices(kind: Kind) -> Builder {
+    db::table(TABLE)
+        .filter(of_kind(kind))
+        .select(["id", "title", "status", "trashed_status", "author_id", "published_at"])
+        .add_select([known_as()])
+}
+
+/// The parent of an entry that nobody moves here, by itself: there is nothing to choose.
+#[laravel::once]
+async fn its_parent(kind: Kind, under: Option<i64>) -> laravel::Result<Arc<Vec<Choice>>> {
+    let Some(under) = under else {
+        return Ok(Arc::default());
+    };
+
+    Ok(Arc::new(choices(kind).filter(Entry::id.eq(under)).get().await?))
+}
+
 /// The pages that a form's picker offers for this request: those whose titles hold what was typed in its search, which no index
 /// answers and which is read in its turn, or the first ones.
 async fn parents_offered(
-    kind: Kind,
+    of: &Type,
     sight: Sight,
     moved: Option<i64>,
     under: Option<i64>,
     request: &Request,
 ) -> laravel::Result<Arc<Vec<Choice>>> {
+    let kind = of.kind;
+    if of.read_only {
+        return its_parent(kind, under).await;
+    }
     let typed = searched(request, PARENT);
     if typed.is_some() {
         return look_in_turn(request, parents_on_offer(kind, sight, moved, under, typed)).await;
@@ -463,14 +482,13 @@ async fn shown_parent(of: &Type, request: &Request, sight: Sight, entry: &Stored
     let Some(under) = entry.parent_id.0.filter(|_| of.nested) else {
         return Ok(None);
     };
-    let kind = of.kind;
     let is_there = if asks_for_a_form(request) {
-        parents_offered(kind, sight, Some(entry.id), Some(under), request)
+        parents_offered(of, sight, Some(entry.id), Some(under), request)
             .await?
             .iter()
             .any(|page| page.id == under)
     } else {
-        page_there(kind, under).await?
+        page_there(of.kind, under).await?
     };
 
     Ok(is_there.then_some(under))
@@ -952,8 +970,26 @@ fn form_fields(
         );
     }
     fields.push(Field::text(AUTHOR, "Author").disabled());
+    if of.read_only {
+        return as_it_is(of, fields);
+    }
 
     fields
+}
+
+/// The `fields` of an entry that a program writes: each shows what there is, and the first one says why none of them can be
+/// changed. What the others say about filling them in is left out.
+fn as_it_is(of: &Type, fields: Vec<Field>) -> Vec<Field> {
+    let fields = fields.into_iter().map(|mut field| {
+        field.help = None;
+        field.optional().disabled()
+    });
+    let why = format!(
+        "This {} is written by a program. It can be read here and not changed.",
+        of.nouns[0]
+    );
+
+    with_field(fields.collect(), TITLE, |title| title.help(why))
 }
 
 /// What stands for the field `key` where a save looks whether its form shows the entry as it is: for the choice of an author
@@ -1118,7 +1154,7 @@ pub(crate) async fn fields<U: AdminUser>(
     let parents = if of.nested && asks_for_a_form(request) {
         let moved = entry.as_ref().map(|entry| entry.id);
         let under = entry.as_ref().and_then(|entry| entry.parent_id.0);
-        let pages = parents_offered(kind, editing.sight(), moved, under, request).await?;
+        let pages = parents_offered(of, editing.sight(), moved, under, request).await?;
 
         parent_options(of, &pages, &editing, laravel::now().timestamp(), moved, under)
     } else {
@@ -1144,7 +1180,7 @@ pub(crate) async fn fields<U: AdminUser>(
         Some(_) => None,
     };
     let author = match &entry {
-        _ if !editing.others => None,
+        _ if !editing.others || of.read_only => None,
         // A save is sent none, and a form that never had the box asks for no author.
         _ if !asks_for_a_form(request) => Some(author::field::<U>(kind, request, None).await?),
         Some(entry) => {
@@ -2275,6 +2311,9 @@ pub(crate) async fn update<U: AdminUser>(
     let Some(entry) = opened(kind, request, id).await? else {
         return Ok(None);
     };
+    if of.read_only {
+        return save_beside::<U>(of, request, entered, entry.id).await;
+    }
     let (id, editing) = (entry.id, Actor::of(request)?.editing(kind).await?);
     let showed = Showed {
         named: entry.parent_id.0.filter(|_| of.nested),
@@ -2357,6 +2396,53 @@ pub(crate) async fn update<U: AdminUser>(
         }
         Err(invalid) => Some(Err(invalid)),
     })
+}
+
+/// Saves what other packages have on the form of an entry that a program writes. Nothing of the entry itself is written, not even
+/// its date. Its row is held all the same: of two saves of one box the second finds what the first one stored, and nobody takes
+/// the entry away meanwhile.
+async fn save_beside<U: AdminUser>(
+    of: Type,
+    request: &Request,
+    entered: Entered,
+    id: i64,
+) -> laravel::Result<Option<Result<(), Invalid>>> {
+    let (kind, words) = (of.kind, format!("{} updated.", of.singular));
+    let is_there = actor::to_the_end(async move {
+        actor::change(Some(&entered), async |_| {
+            let Some(entry) = held_by_key(kind, vec![id]).await?.pop() else {
+                return Ok(false);
+            };
+            let editing = actor::now::<U>(&entered, kind, Door::Save).await?.editing(kind).await?;
+            let standing = entry.standing();
+            if !open_to(&editing, &standing, laravel::now().timestamp())? {
+                return Ok(false);
+            }
+            entered.boxes.save(id).await?;
+            changes::entries(kind, Change::Saved, [id], standing.status == Status::Publish).await?;
+
+            Ok(true)
+        })
+        .await?
+        .said(|is_there, kept| {
+            if *is_there {
+                tracing::info!(
+                    actor = %entered.actor_id(),
+                    entry = %id,
+                    kind = kind.name(),
+                    kept,
+                    "Content: what other packages keep of an entry was saved"
+                );
+            }
+        })
+    })
+    .await?;
+    if !is_there {
+        return Ok(None);
+    }
+    say_saved(request, words);
+
+    Ok(Some(Ok(())))
 }
 
 #[cfg(test)]
