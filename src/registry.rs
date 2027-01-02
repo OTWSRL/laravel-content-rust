@@ -183,6 +183,9 @@ impl ContentType {
     /// Hands over the function the site's page draws an entry of this type with, for the Preview on its form and on its row
     /// of the list. It is what [`previews`](crate::ContentServiceProvider::previews) is for posts and pages, which says all
     /// there is to know of it; what is handed over there for this type comes before it.
+    ///
+    /// On a site with a [theme](crate::ContentServiceProvider::theme) the theme draws that page, and so its preview: this is for
+    /// the sites without one.
     #[must_use]
     pub fn previews<F, Drawn, Answer>(mut self, page: F) -> Self
     where

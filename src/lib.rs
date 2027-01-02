@@ -169,6 +169,9 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     ///
     /// There are no previews until the address of such entries is set (`CONTENT_POST_ADDRESS`,
     /// `CONTENT_PAGE_ADDRESS`), and none where it is on another host than the admin.
+    ///
+    /// A site with a [`theme`](Self::theme) has its previews from the theme. It hands something over here for the entries that
+    /// it has a route of its own for, and draws itself.
     #[must_use]
     pub fn previews<F, Drawn, Answer>(mut self, kind: Kind, page: F) -> Self
     where
@@ -258,11 +261,12 @@ impl<U: AdminUser> ContentServiceProvider<U> {
                     .address
                     .as_deref()
                     .and_then(|address| SiteAddress::new(address).ok()),
+                // Where a theme draws the page, it draws the preview too, unless the application says that it does so itself.
                 page: pages
                     .get(&added.kind)
-                    .or(added.page.as_ref())
                     .cloned()
-                    .or_else(|| public.as_ref().map(|public| public.of(added.kind).1)),
+                    .or_else(|| public.as_ref().map(|public| public.of(added.kind).1))
+                    .or_else(|| added.page.clone()),
                 behind: behind.clone(),
             };
             app.content().registry().is_seen_at(added.kind, site.address.clone());

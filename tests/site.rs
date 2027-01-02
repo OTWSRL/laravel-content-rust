@@ -3,7 +3,7 @@
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
-use otwdesign_content::{ContentConfig, ContentServiceProvider, Kind, Status, service_provider};
+use otwdesign_content::{ContentConfig, ContentServiceProvider, ContentType, Kind, Status, service_provider};
 
 mod common;
 
@@ -457,6 +457,70 @@ async fn a_type_of_its_own_has_its_entries_and_its_list() -> laravel::Result<()>
             assert_eq!(leads_to(&app, gone).await, None, "{gone}");
         }
         assert_eq!(said(&html(&app, "/docs").await, "listed").len(), 2);
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+/// The documentation of a program: chapters, questions that stand alone, and a reference that a program writes.
+#[laravel::test]
+async fn types_at_one_address_are_one_part_of_the_site() -> laravel::Result<()> {
+    let [faqs, tools] = ["faqs", "tools"].map(Kind::own);
+    let app = shown(
+        service_provider()
+            .theme(probe())
+            .content_type(nested_docs())
+            .content_type(ContentType::new("faqs", "FAQs").at("/docs/{slug}"))
+            .content_type(
+                ContentType::new("tools", "Tools")
+                    .nested()
+                    .at("/docs/{path}")
+                    .read_only(),
+            ),
+    )
+    .create();
+    app.scope(async || {
+        let people = people().await?;
+        let guides = under(doc(), &people.author, "Guides", None).await?;
+        under(doc(), &people.author, "Install", Some(guides.id)).await?;
+        under(faqs, &people.author, "Is it free", None).await?;
+        let parts = under(tools, &people.author, "Parts", None).await?;
+        under(tools, &people.author, "Saw", Some(parts.id)).await?;
+
+        let the_list = "Docs > /docs".to_owned();
+        for (path, template, above) in [
+            ("/docs/guides/install", "single-docs", vec!["Guides > /docs/guides"]),
+            ("/docs/is-it-free", "single", vec![]),
+            ("/docs/parts/saw", "single", vec!["Parts > /docs/parts"]),
+        ] {
+            let page = html(&app, path).await;
+            assert_eq!(line(&page, "taken"), template, "{path}");
+            // What stands above all of them is the one list that is at the address.
+            let crumbs: Vec<&str> = [the_list.as_str()].into_iter().chain(above).collect();
+            assert_eq!(said(&page, "crumb"), crumbs, "{path}");
+        }
+        // It is that of the type that was added first.
+        let list = html(&app, "/docs").await;
+        assert_eq!(line(&list, "here"), "archive | Docs | /docs");
+        assert_eq!(said(&list, "listed").len(), 2);
+
+        let map = html(&app, "/sitemap.xml").await;
+        let addresses: Vec<&str> = map
+            .split("<loc>")
+            .skip(1)
+            .filter_map(|rest| rest.split("</loc>").next()?.strip_prefix(SITE))
+            .collect();
+        let expected = [
+            "/",
+            "/docs",
+            "/docs/guides",
+            "/docs/guides/install",
+            "/docs/is-it-free",
+            "/docs/parts",
+            "/docs/parts/saw",
+        ];
+        assert_eq!(addresses, expected, "{map}");
 
         Ok::<_, laravel::Error>(())
     })

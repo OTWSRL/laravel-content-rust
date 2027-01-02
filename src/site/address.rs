@@ -267,13 +267,24 @@ impl Addresses {
         self.terms.iter().find(|(there, _)| *there == kind)?.1.address.of(slug)
     }
 
-    /// The address of the list of a type's entries, which a type under a name of its own has: `/docs`.
+    /// The address of the list of a type's entries, which a type under a name of its own has: `/docs`. Where several types share
+    /// one, the list there is that of the first.
     pub(crate) fn list(&self, kind: Kind) -> Option<&str> {
-        if matches!(kind, Kind::Post | Kind::Page) {
-            return None;
-        }
+        let (of, list) = self.list_above(kind)?;
 
-        self.of_kind(kind)?.list()
+        (of == kind).then_some(list)
+    }
+
+    /// The list that stands above the entries of `kind` in their addresses, and the type it is of.
+    pub(crate) fn list_above(&self, kind: Kind) -> Option<(Kind, &str)> {
+        let mut lists = self.entries.iter().filter_map(|(of, at)| {
+            let has_one = !matches!(of, Kind::Post | Kind::Page);
+
+            has_one.then(|| Some((*of, at.list()?))).flatten()
+        });
+        let (_, above) = lists.clone().find(|(of, _)| *of == kind)?;
+
+        lists.find(|(_, list)| *list == above)
     }
 
     /// `address` with the name of the site in front of it: what a search engine and a feed are given.
@@ -460,6 +471,36 @@ mod tests {
             ]
         );
         assert_eq!(site.named("/note-one")[0], Named::Entry(vec![notes], "one".to_owned()));
+    }
+
+    #[test]
+    fn types_that_share_an_address_have_one_list_there() {
+        let [docs, faqs, tools, notes] = ["docs", "faqs", "tools", "notes"].map(Kind::own);
+        let types = [
+            (docs, "/docs/{path}"),
+            (faqs, "/docs/{slug}"),
+            (tools, "/tools/{slug}"),
+            (notes, "/{slug}"),
+        ];
+        let types = types.map(|(kind, address)| (kind, address.to_owned()));
+        let site = Addresses::new(&settings(None, None), &types, "https://www.example.com").unwrap();
+
+        assert_eq!(
+            [docs, faqs, tools, notes].map(|kind| site.list(kind)),
+            [Some("/docs"), None, Some("/tools"), None]
+        );
+        assert_eq!(
+            [docs, faqs, tools, notes, Kind::Post].map(|kind| site.list_above(kind)),
+            [
+                Some((docs, "/docs")),
+                Some((docs, "/docs")),
+                Some((tools, "/tools")),
+                None,
+                None
+            ]
+        );
+        assert_eq!(site.named("/docs")[1], Named::List(docs));
+        assert_eq!(site.patterns().iter().filter(|address| *address == "/docs").count(), 1);
     }
 
     #[test]

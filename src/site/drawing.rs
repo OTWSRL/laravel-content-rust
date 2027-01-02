@@ -324,7 +324,7 @@ impl Drawing {
                 if kind == Kind::Post {
                     above.extend(the_posts());
                 } else {
-                    above.extend(self.list_of(kind));
+                    above.extend(self.list_above(kind));
                 }
                 if self.facts.stands_under_others(kind) {
                     let tree = self.tree(kind);
@@ -345,9 +345,9 @@ impl Drawing {
         above
     }
 
-    /// The list of all entries of `kind`, where the site has one.
-    fn list_of(&self, kind: Kind) -> Option<(String, String)> {
-        let list = self.facts.engine.addresses.list(kind)?;
+    /// The list that entries of `kind` stand under, where the site has one.
+    fn list_above(&self, kind: Kind) -> Option<(String, String)> {
+        let (kind, list) = self.facts.engine.addresses.list_above(kind)?;
         let of = self.facts.engine.types.iter().find(|of| of.kind == kind)?;
 
         Some((of.label.to_string(), list.to_owned()))

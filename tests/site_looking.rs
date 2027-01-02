@@ -18,13 +18,14 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::Html;
 use otwdesign_admin::{Checked, Person, RegistersAdmin, SignInStep, Visit, Way, Ways};
-use otwdesign_content::{Kind, PageKind, Place, RegistersContent, ShownPage, Status};
+use otwdesign_content::{ContentType, Entry, Kind, PageKind, Place, RegistersContent, ShownPage, Status};
 use serde_json::json;
 use spatie_permission::HasRoles;
 
 mod common;
 
-use common::site::{Statements, drawn_by, html, line, probe, said};
+use common::site::{Statements, drawn_by, html, line, probe, said, shown};
+use common::types::{doc, docs};
 use common::{Account, PASSWORD, add_category, enter, moment, page, people, plant, typed};
 
 const THEN: &str = "2026-12-01T10:00:00Z";
@@ -551,6 +552,50 @@ async fn the_admin_leads_to_the_page_and_shows_a_draft_in_the_theme(app: Applica
         .await
         .assert_redirect();
     assert_eq!(json!(said(&html(&app, "/").await, "listed").len()), 1);
+
+    Ok(())
+}
+
+/// The page that draws an entry where no theme does.
+async fn drawn_by_its_package(entry: Entry) -> laravel::Result<Html> {
+    Ok(Html::raw(format!("<h1>A page of its own: {}</h1>", entry.title)))
+}
+
+/// A package brings a type with a page for the sites that have no theme. Of the other one the application itself says that it has
+/// a page of its own for it.
+fn with_types_of_a_package() -> Application {
+    let events = ContentType::new("events", "Events").at("/events/{slug}");
+
+    shown(
+        otwdesign_content::service_provider()
+            .theme(probe())
+            .content_type(docs().previews(drawn_by_its_package))
+            .content_type(events)
+            .previews(Kind::own("events"), drawn_by_its_package),
+    )
+    .create()
+}
+
+/// Whoever looks at a preview sees the page that its visitors will.
+#[laravel::test(app = with_types_of_a_package)]
+async fn a_preview_is_drawn_by_what_draws_the_page(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let session = enter(&app, "Ada").await;
+    for (kind, by_the_theme) in [(doc(), true), (Kind::own("events"), false)] {
+        let draft = plant(kind, &people.author, "Draft", Status::Draft, moment(THEN)).await?;
+        let preview = app
+            .get(format!("/admin/{}/{}/preview", kind.name(), draft.id))
+            .with_cookies_from(&session)
+            .await;
+        preview.assert_ok();
+        let preview = preview.text();
+        assert_eq!(
+            preview.contains("<article><p>Draft</p></article>"),
+            by_the_theme,
+            "{preview}"
+        );
+        assert_eq!(preview.contains("A page of its own: Draft"), !by_the_theme, "{preview}");
+    }
 
     Ok(())
 }
