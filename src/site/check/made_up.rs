@@ -11,11 +11,12 @@ use otwdesign_admin::Attachment;
 
 use crate::brief::Brief;
 use crate::entry::Kind;
-use crate::menus::Menus;
+use crate::menus::{Item, Menus};
 use crate::reading::Term;
 use crate::registry::Type;
 use crate::term::TermKind;
 
+use super::super::address::FRONT;
 use super::super::drawing::Filing;
 use super::super::facts::Facts;
 use super::super::html::first_words;
@@ -39,7 +40,7 @@ const fn mark(element: &'static str, part: &'static str, called: &'static str) -
     Mark { element, part, called }
 }
 
-pub(super) const MARKS: [Mark; 10] = [
+pub(super) const MARKS: [Mark; 11] = [
     mark("x-title", "title", "the title of an entry"),
     mark("x-excerpt", "excerpt", "the excerpt of an entry"),
     mark("x-author", "author", "the name of an author"),
@@ -50,7 +51,11 @@ pub(super) const MARKS: [Mark; 10] = [
     mark("x-site", "title", "the title of the site"),
     mark("x-tagline", "tagline", "the tagline of the site"),
     mark("x-setting", "theme", "what somebody typed for a setting"),
+    mark("x-menu", "title", "the words of an item of a menu"),
 ];
+
+/// What an item of a menu is called that has no address: a word for what stands below it.
+pub(super) const A_WORD: &str = "Fish & \u{201c}chips\u{201d} <x-menu>";
 
 /// The element that the text of the page's own entry begins with. It is there where the text is, and as HTML.
 pub(super) const BODY: &str = "x-body";
@@ -201,6 +206,47 @@ impl MadeUp {
             .values()
             .flatten()
             .filter(move |made| ids.contains(&made.brief.id))
+    }
+
+    /// What somebody has put together: pages on three levels, a word without an address on two of them, a category, and a link
+    /// to another site in a new tab.
+    fn a_menu(&self, facts: &Facts) -> Vec<Item> {
+        const ELSEWHERE: &str = "https://www.example.org/?one=1&two=2";
+
+        let item = |level: usize, title: &str, url: String| Item {
+            title: title.to_owned(),
+            new_tab: url == ELSEWHERE,
+            level,
+            at: facts.engine.addresses.at(&url),
+            url,
+            is_a_category: false,
+        };
+        let ways = facts.ways();
+        let mut menu = vec![item(0, &ways.home, FRONT.to_owned())];
+        for (level, has) in [
+            (0, Has::Everything),
+            (1, Has::TooMuch),
+            (2, Has::FromTheRight),
+            (1, Has::Nothing),
+        ] {
+            let page = self.of_kind(Kind::Page).iter().find(|made| made.has == has);
+            menu.extend(page.map(|page| item(level, &ways.titled(&page.brief.title), page.listed(facts).url)));
+        }
+        menu.extend([
+            item(0, A_WORD, String::new()),
+            item(1, "Elsewhere", ELSEWHERE.to_owned()),
+            item(1, A_WORD, String::new()),
+            item(2, "Further below", "/further".to_owned()),
+        ]);
+        let category = self.categories.first().map(|(term, _)| term);
+        menu.extend(category.and_then(|term| {
+            Some(Item {
+                is_a_category: true,
+                ..item(0, &term.name, ways.term(term.kind, &term.slug)?)
+            })
+        }));
+
+        menu
     }
 
     fn as_a_tree(&self, facts: &Facts, kind: Kind) -> Tree {
@@ -459,9 +505,17 @@ impl Source for MadeUp {
         ready(self.tags.iter().take(up_to(most)).cloned().collect())
     }
 
-    /// Nobody has made one.
-    fn menus<'a>(&'a self, _: &'a Facts) -> Reading<'a, Menus> {
-        ready(Menus::new())
+    /// Each place has the same one.
+    fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus> {
+        let menu = self.a_menu(facts);
+
+        ready(
+            facts
+                .menu_places()
+                .into_iter()
+                .map(|place| (place, menu.clone()))
+                .collect(),
+        )
     }
 }
 

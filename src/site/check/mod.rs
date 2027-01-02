@@ -494,6 +494,7 @@ impl Check {
             At::WithoutQuotes(part) => {
                 all().find_map(|file| Some((file.path.clone(), Some(file.line_without_quotes(part)?))))
             }
+            At::LinkingAnItem => all().find_map(|file| Some((file.path.clone(), Some(file.line_linking_an_item()?)))),
         };
 
         found.unwrap_or_else(|| {
