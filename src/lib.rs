@@ -1,4 +1,4 @@
-//! Posts and Pages for the WordPress-style admin panel for Laravel Rust.
+//! The content of a site, for the WordPress-style admin panel for Laravel Rust: posts, pages, and types of one's own.
 //!
 //! Add the provider beside the admin's own in `src/app.rs`, naming the application's user type:
 //!
@@ -9,9 +9,9 @@
 //! })
 //! ```
 //!
-//! The admin then has a Posts screen and a Pages screen. This package registers no page of the
-//! site's own: the application reads what is published through [`published`] and
-//! [`find_published`], and shows it however it likes.
+//! The admin then has a Posts screen and a Pages screen, and one for each [`ContentType`] that the application or a package adds
+//! through [`app.content()`](RegistersContent). This package registers no page of the site's own: the application reads what is
+//! published through [`published`], [`find_published`] and [`find_by_path`], and shows it however it likes.
 
 mod actor;
 mod author;

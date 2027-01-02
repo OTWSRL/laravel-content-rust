@@ -2,7 +2,7 @@
     "name": "content-browser-tests",
     "private": true,
     "license": "GPL-2.0-or-later",
-    "description": "The browser tests of Posts and Pages. Nothing here is shipped.",
+    "description": "The browser tests of Content. Nothing here is shipped.",
     "scripts": {
         "test:e2e": "playwright test"
     },
