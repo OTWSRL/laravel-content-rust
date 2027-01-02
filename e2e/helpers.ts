@@ -10,3 +10,9 @@ export async function signIn(page: Page, email: string) {
     await page.getByRole('button', { name: 'Log In' }).click();
     await expect(page).not.toHaveURL('/admin/login');
 }
+
+/** Where the head, the text and the foot of a page of the theme begin, in pixels from the left. */
+export const beginnings = (page: Page) =>
+    page.evaluate(() =>
+        ['header', 'main', 'footer'].map((part) => document.querySelector(`body > ${part}`)!.getBoundingClientRect().left),
+    );

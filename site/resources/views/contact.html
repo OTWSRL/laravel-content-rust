@@ -7,6 +7,17 @@
         {{ csrf_field() }}
         {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
         <p>
+            <label for="name">Your name</label><br>
+            <input id="name" name="name" autocomplete="name">
+        </p>
+        <p>
+            <label for="about">What is it about?</label><br>
+            <select id="about" name="about">
+                <option>An order</option>
+                <option>A cake for a birthday, a wedding or another day to remember</option>
+            </select>
+        </p>
+        <p>
             <label for="message">Your message</label><br>
             <textarea id="message" name="message" rows="6" cols="30"></textarea>
         </p>

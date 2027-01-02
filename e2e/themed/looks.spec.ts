@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { beginnings } from '../helpers';
 
 /** One of every kind of page that the theme draws. What is on them is in `site/src/written.rs`. */
 const PAGES = [
@@ -32,6 +33,40 @@ function complaints(page: Page): string[] {
 /** How much wider than the window the page is. */
 const wider = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
+/** What stands in the way of somebody on the page that is open. */
+async function inTheWay(page: Page): Promise<string[]> {
+    const { violations } = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
+        .analyze();
+
+    return violations.map((rule) => `${rule.id}: ${rule.nodes.map((node) => node.target.join(' ')).join(', ')}`);
+}
+
+/** Which buttons and fields of the page don't have its letters and colours. */
+const strangers = (page: Page) =>
+    page.evaluate(() => {
+        const looks = (of: Element) => {
+            const { color, backgroundColor, fontFamily, fontSize } = getComputedStyle(of);
+
+            return [color, backgroundColor, fontFamily, fontSize].join(' ');
+        };
+
+        return [...document.querySelectorAll('button, input:not([type="hidden"]), select, textarea')]
+            .filter((field) => looks(field) !== looks(document.body))
+            .map((field) => `${field.localName}: ${looks(field)}`);
+    });
+
+/** Opens the page at `address` in the looks that a new theme begins with, in place of those of this one. */
+async function openAsNew(page: Page, address: string) {
+    let given = 0;
+    await page.route('**/vendor/theme/theme.css*', async (route) => {
+        given += 1;
+        await route.fulfill({ path: 'stubs/theme/assets/theme.css' });
+    });
+    await page.goto(address);
+    expect(given).toBe(1);
+}
+
 for (const colorScheme of ['light', 'dark'] as const) {
     for (const [device, viewport] of [
         ['a desktop', { width: 1280, height: 900 }],
@@ -44,15 +79,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
                 const said = complaints(page);
                 for (const address of PAGES) {
                     await page.goto(address);
-                    const { violations } = await new AxeBuilder({ page })
-                        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
-                        .analyze();
-                    const found = violations.map(
-                        (rule) => `${rule.id}: ${rule.nodes.map((node) => node.target.join(' ')).join(', ')}`,
-                    );
-                    expect(found, address).toEqual([]);
+                    expect(await inTheWay(page), address).toEqual([]);
+                    expect(await strangers(page), address).toEqual([]);
                 }
                 expect(said).toEqual([]);
+            });
+
+            test('so can a form in a new theme', async ({ page }) => {
+                await openAsNew(page, '/contact');
+                expect(await inTheWay(page)).toEqual([]);
+                expect(await strangers(page)).toEqual([]);
             });
         });
     }
@@ -64,6 +100,19 @@ for (const width of [320, 360, 600, 768, 1024, 1440]) {
         for (const address of PAGES) {
             await page.goto(address);
             expect(await wider(page), address).toBeLessThanOrEqual(0);
+        }
+        await openAsNew(page, '/contact');
+        expect(await wider(page), 'a form in a new theme').toBeLessThanOrEqual(0);
+    });
+}
+
+for (const width of [1280, 1440]) {
+    test(`the head, the text and the foot of a page begin in one line in a window of ${width}`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        for (const address of PAGES) {
+            await page.goto(address);
+            const [head, text, foot] = await beginnings(page);
+            expect([head, foot], address).toEqual([text, text]);
         }
     });
 }
