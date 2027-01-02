@@ -1,14 +1,17 @@
 //! What was chosen for the site, as the database has it: one row, and a column for each.
 
-use laravel::db::{self, col};
+use std::collections::BTreeMap;
+
+use laravel::db::{self, col, values};
 
 use super::facts::{PER_PAGE, Settings};
+use super::mark;
 
 const TABLE: &str = "content_settings";
 const ROW: i64 = 1;
 
 /// The most posts that a page of a list shows.
-pub(crate) const MOST_PER_PAGE: u64 = 100;
+pub(crate) const MOST_PER_PAGE: u32 = 100;
 
 #[derive(db::FromRow)]
 struct Row {
@@ -53,17 +56,115 @@ impl From<Row> for Settings {
         Self {
             front_page: row.front_page_id,
             posts_page: row.posts_page_id,
-            per_page: per_page.unwrap_or(PER_PAGE).clamp(1, MOST_PER_PAGE),
+            per_page: per_page.unwrap_or(PER_PAGE).clamp(1, u64::from(MOST_PER_PAGE)),
             title: row.site_title.filter(|title| !title.trim().is_empty()),
             tagline: row.tagline.unwrap_or_default(),
             logo: row.logo_id,
             icon: row.icon_id,
-            // What nobody can read any more counts as nothing chosen: a site is shown all the same.
-            theme: row
-                .theme
-                .and_then(|theme| serde_json::from_str(&theme).ok())
-                .unwrap_or_default(),
+            theme: row.theme.as_deref().map(read).unwrap_or_default(),
             discouraged: row.discourages_search_engines,
         }
     }
+}
+
+/// What is chosen under Settings > Reading for the pages of the site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Front {
+    /// The page that is the front page. Without one it has the latest posts.
+    pub(crate) page: Option<i64>,
+    /// The page that has the latest posts then.
+    pub(crate) posts_page: Option<i64>,
+    /// How many posts a page of a list has.
+    pub(crate) per_page: u64,
+}
+
+/// What is chosen now. It is asked where the application writes: a form shows what was saved a moment ago.
+pub(crate) async fn front() -> laravel::Result<Front> {
+    let row: Option<(Option<i64>, Option<i64>, Option<i32>)> = db::table(TABLE)
+        .use_write_connection()
+        .filter(col("id").eq(ROW))
+        .select(["front_page_id", "posts_page_id", "posts_per_page"])
+        .get()
+        .await?
+        .into_iter()
+        .next();
+    let (page, posts_page, per_page) = row.unwrap_or_default();
+
+    Ok(Front {
+        page,
+        posts_page,
+        per_page: per_page.and_then(|each| u64::try_from(each).ok()).unwrap_or(PER_PAGE),
+    })
+}
+
+/// Keeps what is chosen under Settings > Reading, and has the site drawn by it.
+pub(crate) async fn keep_front(front: &Front) -> laravel::Result<()> {
+    let row = values! {
+        id: ROW,
+        front_page_id: front.page,
+        posts_page_id: front.posts_page,
+        posts_per_page: i32::try_from(front.per_page).unwrap_or(i32::MAX),
+    };
+    db::table(TABLE)
+        .upsert(row, ["id"], ["front_page_id", "posts_page_id", "posts_per_page"])
+        .await?;
+
+    mark::changed().await
+}
+
+/// What is chosen under Appearance > Theme. What is said of the site itself is there whatever theme draws it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Looks {
+    pub(crate) title: String,
+    pub(crate) tagline: String,
+    pub(crate) logo: Option<i64>,
+    pub(crate) icon: Option<i64>,
+    /// What was chosen for each setting, by its name: also for those of a theme that the site had before.
+    pub(crate) theme: BTreeMap<String, String>,
+}
+
+type LooksRow = (Option<String>, Option<String>, Option<i64>, Option<i64>, Option<String>);
+
+/// What is chosen now, asked where the application writes.
+pub(crate) async fn looks() -> laravel::Result<Looks> {
+    let row: Option<LooksRow> = db::table(TABLE)
+        .use_write_connection()
+        .filter(col("id").eq(ROW))
+        .select(["site_title", "tagline", "logo_id", "icon_id", "theme"])
+        .get()
+        .await?
+        .into_iter()
+        .next();
+    let (title, tagline, logo, icon, theme) = row.unwrap_or_default();
+
+    Ok(Looks {
+        title: title.unwrap_or_default(),
+        tagline: tagline.unwrap_or_default(),
+        logo,
+        icon,
+        theme: theme.as_deref().map(read).unwrap_or_default(),
+    })
+}
+
+/// Keeps what is chosen under Appearance > Theme, and has the site drawn by it.
+pub(crate) async fn keep_looks(looks: &Looks) -> laravel::Result<()> {
+    let row = values! {
+        id: ROW,
+        site_title: looks.title.as_str(),
+        tagline: looks.tagline.as_str(),
+        logo_id: looks.logo,
+        icon_id: looks.icon,
+        theme: serde_json::to_string(&looks.theme)?,
+    };
+    db::table(TABLE)
+        .upsert(row, ["id"], ["site_title", "tagline", "logo_id", "icon_id", "theme"])
+        .await?;
+
+    mark::changed().await
+}
+
+/// What is stored for the settings of a theme. What nobody can read any more counts as nothing chosen: a site is shown all the
+/// same.
+fn read(theme: &str) -> BTreeMap<String, String> {
+    serde_json::from_str(theme).unwrap_or_default()
 }

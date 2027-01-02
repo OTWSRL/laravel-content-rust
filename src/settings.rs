@@ -10,7 +10,30 @@ use crate::search_engines;
 pub(crate) const SLUG: &str = "reading";
 const DISCOURAGED: &str = "discourage_search_engines";
 
+/// The screen of a site whose pages this package doesn't draw. Where it does, [`site::Reading`](crate::site) is there in its place.
 pub(crate) struct Reading;
+
+/// What search engines are asked for, as a group of the screen.
+pub(crate) fn visibility() -> Group {
+    Group::new("Search engine visibility").field(
+        Field::checkbox(DISCOURAGED, "Discourage search engines from indexing this site")
+            .help("It is up to search engines to honor this request."),
+    )
+}
+
+/// What is ticked there.
+pub(crate) async fn stored_visibility() -> laravel::Result<Values> {
+    let ticked = if search_engines::load().await? { "1" } else { "" };
+
+    Ok(Values::from([(DISCOURAGED.to_owned(), ticked.to_owned())]))
+}
+
+/// Keeps what is ticked there.
+pub(crate) async fn keep_visibility(values: &Values) -> laravel::Result<()> {
+    let ticked = values.get(DISCOURAGED).is_some_and(|value| value == "1");
+
+    search_engines::store(ticked).await
+}
 
 impl SettingsScreen for Reading {
     fn slug(&self) -> &str {
@@ -26,23 +49,15 @@ impl SettingsScreen for Reading {
     }
 
     async fn groups(&self, _: &Request) -> laravel::Result<Vec<Group>> {
-        Ok(vec![
-            Group::new("Search engine visibility").field(
-                Field::checkbox(DISCOURAGED, "Discourage search engines from indexing this site")
-                    .help("It is up to search engines to honor this request."),
-            ),
-        ])
+        Ok(vec![visibility()])
     }
 
     async fn load(&self) -> laravel::Result<Values> {
-        let ticked = if search_engines::load().await? { "1" } else { "" };
-
-        Ok(Values::from([(DISCOURAGED.to_owned(), ticked.to_owned())]))
+        stored_visibility().await
     }
 
     async fn save(&self, values: Values, _: &Person) -> laravel::Result<Result<(), Invalid>> {
-        let ticked = values.get(DISCOURAGED).is_some_and(|value| value == "1");
-        search_engines::store(ticked).await?;
+        keep_visibility(&values).await?;
 
         Ok(Ok(()))
     }

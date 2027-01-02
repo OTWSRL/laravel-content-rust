@@ -333,26 +333,45 @@ pub(crate) enum Chosen {
 }
 
 impl Setting {
+    /// What it is until somebody has chosen, as its field on the settings screen has it.
+    pub(crate) fn initial(&self) -> String {
+        match &self.kind {
+            SettingKind::Text(default) | SettingKind::Textarea(default) | SettingKind::Color(default) => {
+                default.clone()
+            }
+            SettingKind::Select { default, .. } => default.clone(),
+            SettingKind::Checkbox(ticked) => if *ticked { "1" } else { "" }.to_owned(),
+            SettingKind::Image => String::new(),
+        }
+    }
+
+    /// `stored`, where it is one of what this setting can be: it may have been chosen for another theme's setting of the name.
+    pub(crate) fn fitting(&self, stored: &str) -> Option<String> {
+        match &self.kind {
+            SettingKind::Text(_) | SettingKind::Textarea(_) => Some(stored.to_owned()),
+            SettingKind::Select { choices, .. } => choices.has(stored).then(|| stored.to_owned()),
+            SettingKind::Checkbox(_) => ["", "1"].contains(&stored).then(|| stored.to_owned()),
+            SettingKind::Color(_) => a_color(stored),
+            // None at all is a choice too.
+            SettingKind::Image if stored.is_empty() => Some(String::new()),
+            SettingKind::Image => stored.parse::<i64>().ok().map(|id| id.to_string()),
+        }
+    }
+
     /// What this setting is, where `stored` was chosen for it. What doesn't fit it, such as a choice that is no longer there,
     /// counts as not chosen.
     pub(crate) fn chosen(&self, stored: Option<&String>) -> Chosen {
+        let chosen = stored
+            .and_then(|stored| self.fitting(stored))
+            .unwrap_or_else(|| self.initial());
+
         match &self.kind {
-            SettingKind::Text(default) => Chosen::Text(stored.unwrap_or(default).clone()),
-            SettingKind::Textarea(default) => Chosen::Lines(stored.unwrap_or(default).clone()),
-            SettingKind::Select { choices, default } => {
-                Chosen::Word(stored.filter(|word| choices.has(word)).unwrap_or(default).clone())
-            }
-            SettingKind::Checkbox(default) => Chosen::Ticked(match stored.map(String::as_str) {
-                Some("1") => true,
-                Some("") => false,
-                _ => *default,
-            }),
-            SettingKind::Color(default) => Chosen::Color(
-                stored
-                    .and_then(|color| a_color(color))
-                    .unwrap_or_else(|| default.clone()),
-            ),
-            SettingKind::Image => Chosen::Picture(stored.and_then(|id| id.parse().ok())),
+            SettingKind::Text(_) => Chosen::Text(chosen),
+            SettingKind::Textarea(_) => Chosen::Lines(chosen),
+            SettingKind::Select { .. } => Chosen::Word(chosen),
+            SettingKind::Checkbox(_) => Chosen::Ticked(!chosen.is_empty()),
+            SettingKind::Color(_) => Chosen::Color(chosen),
+            SettingKind::Image => Chosen::Picture(chosen.parse().ok()),
         }
     }
 }

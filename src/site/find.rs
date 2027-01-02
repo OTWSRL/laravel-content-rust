@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use laravel::db::{self, col};
 use laravel::time::ToSpan;
 
 use crate::entry::{Entry, Kind, Published, published};
@@ -21,6 +20,7 @@ use super::page::{Listed, Page, Shown, What};
 use super::sitemap::{TEXT, XML, robots, sitemap};
 use super::source::{Source, by_its_slug, in_their_order};
 use super::stored;
+use super::template_box::chosen_for;
 use super::tree::Node;
 use super::words::Words;
 
@@ -272,10 +272,7 @@ pub(crate) async fn template_of(facts: &Facts, entry: &Entry) -> laravel::Result
     if entry.kind != Kind::Page || facts.definition.templates.is_empty() {
         return Ok(None);
     }
-    let chosen: Option<String> = db::table("content_templates")
-        .filter(col("entry_id").eq(entry.id))
-        .value("template")
-        .await?;
+    let chosen = chosen_for(entry.id).await?;
 
     Ok(chosen.filter(|template| facts.definition.templates.has(template)))
 }

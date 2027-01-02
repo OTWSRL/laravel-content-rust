@@ -320,11 +320,11 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.texts(texts::Written);
         admin.dashboard(dashboard::AtAGlance).dashboard(activity);
         // Where WordPress has it among its settings.
-        admin.settings(settings::Reading).under("settings").order(20);
-        if let Some(public) = &self.public {
-            app.content().registry().site.themed = true;
-            public.register(app, self.scripts);
-            app.events().listen_at_dispatch(site::content_changed);
+        match &self.public {
+            Some(public) => public.register(app, self.scripts),
+            None => {
+                admin.settings(settings::Reading).under("settings").order(20);
+            }
         }
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();

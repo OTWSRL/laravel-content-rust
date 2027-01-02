@@ -59,6 +59,10 @@ pub const MANAGE_CATEGORIES: &str = "manage_categories";
 /// each package has one for its own.
 pub const MANAGE_READING: &str = "manage_reading_settings";
 
+/// Open and save Appearance → Theme: what the site is called, its logo, and what can be set for its theme. It is there where
+/// the site has a [theme](crate::Theme). As in WordPress an administrator has it, and an editor doesn't.
+pub const EDIT_THEME_OPTIONS: &str = "edit_theme_options";
+
 /// Registers the sixteen capabilities with the admin, each with the roles WordPress gives it
 /// to. The Administrator role gets every one, as it gets every capability registered with the
 /// admin. A subscriber gets none.

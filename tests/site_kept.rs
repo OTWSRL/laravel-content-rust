@@ -573,49 +573,59 @@ async fn a_change_that_is_kept_late_is_missed_by_no_page() -> laravel::Result<()
     .await
 }
 
-/// The statements that a change runs without a theme, and with one.
-async fn with_and_without_a_theme(
+/// How many statements more a change runs with a theme than without one. It fails where it runs others than it does without, or
+/// where one of those more isn't about what the site has seen.
+async fn more_with_a_theme(
     change: impl AsyncFn(&Application, &common::People, &Statements) -> laravel::Result<()>,
-) -> laravel::Result<(usize, usize)> {
-    let mut counted = [0, 0];
-    for (app, counted) in [common::bare().create(), create()].into_iter().zip(&mut counted) {
-        let asked: laravel::Result<usize> = app
+) -> laravel::Result<usize> {
+    let mut ran = [Vec::new(), Vec::new()];
+    for (app, ran) in [common::bare(), drawn_by(probe())].into_iter().zip(&mut ran) {
+        // Earlier versions that are one too many are taken away beside a save, and so at no fixed moment.
+        let app = app.with_env("CONTENT_REVISIONS", "all").create();
+        let asked: laravel::Result<Vec<String>> = app
             .scope(async || {
                 let people = people().await?;
                 let statements = Statements::listen();
                 change(&app, &people, &statements).await?;
 
-                Ok(statements.take().len())
+                Ok(statements.take())
             })
             .await;
-        *counted = asked?;
+        *ran = asked?;
     }
+    let [without, with] = ran;
+    let (marks, others): (Vec<String>, Vec<String>) = with
+        .into_iter()
+        .partition(|statement| statement.contains("content_changes"));
+    assert_eq!(others, without, "all else is the same");
 
-    Ok((counted[0], counted[1]))
+    Ok(marks.len())
 }
 
 #[laravel::test]
 async fn a_save_runs_one_statement_more_for_the_site() -> laravel::Result<()> {
-    let (without, with) = with_and_without_a_theme(async |app, _, statements| {
+    let more = more_with_a_theme(async |app, _, statements| {
         let session = enter(app, "Ada").await;
         let values = [("title", "One"), ("body", "<p>x</p>"), ("status", "publish")];
         add(app, &session, "posts", &values).await.assert_redirect();
         let one = titled("One").await?.id;
+        let with = |body| [("title", "One"), ("body", body), ("status", "publish"), ("slug", "one")];
+        // The first change of a text has each process look once for versions that are too many, beside the save.
+        save(app, &session, "posts", one, &with("<p>y</p>"))
+            .await
+            .assert_redirect();
+        statements.wait_for("revisions_kept").await;
         statements.take();
-        let values = [
-            ("title", "One"),
-            ("body", "<p>y</p>"),
-            ("status", "publish"),
-            ("slug", "one"),
-        ];
-        save(app, &session, "posts", one, &values).await.assert_redirect();
+        save(app, &session, "posts", one, &with("<p>z</p>"))
+            .await
+            .assert_redirect();
 
         Ok(())
     })
     .await?;
-    assert_eq!(with, without + 1);
+    assert_eq!(more, 1);
     // A draft runs none.
-    let (without, with) = with_and_without_a_theme(async |app, _, statements| {
+    let more = more_with_a_theme(async |app, _, statements| {
         let session = enter(app, "Ada").await;
         let values = [("title", "One"), ("body", "<p>x</p>"), ("status", "draft")];
         add(app, &session, "posts", &values).await.assert_redirect();
@@ -626,7 +636,7 @@ async fn a_save_runs_one_statement_more_for_the_site() -> laravel::Result<()> {
         Ok(())
     })
     .await?;
-    assert_eq!(with, without);
+    assert_eq!(more, 0);
 
     Ok(())
 }
@@ -634,7 +644,7 @@ async fn a_save_runs_one_statement_more_for_the_site() -> laravel::Result<()> {
 #[laravel::test]
 async fn many_entries_at_once_are_one_change() -> laravel::Result<()> {
     // As many as the list shows on its longest page.
-    let (without, with) = with_and_without_a_theme(async |app, people, statements| {
+    let more = more_with_a_theme(async |app, people, statements| {
         let session = enter(app, "Ada").await;
         for number in 0..100 {
             plant(
@@ -658,10 +668,10 @@ async fn many_entries_at_once_are_one_change() -> laravel::Result<()> {
     })
     .await?;
     // The check that they are in the Trash is one in both.
-    assert_eq!(with, without + 1);
+    assert_eq!(more, 1);
 
     // What a thousand posts of a person who is deleted are given to somebody else with.
-    let (without, with) = with_and_without_a_theme(async |app, people, statements| {
+    let more = more_with_a_theme(async |app, people, statements| {
         let session = enter(app, "Ada").await;
         for number in 0..1_000 {
             plant(
@@ -686,7 +696,7 @@ async fn many_entries_at_once_are_one_change() -> laravel::Result<()> {
         Ok(())
     })
     .await?;
-    assert_eq!(with, without + 1);
+    assert_eq!(more, 1);
 
     Ok(())
 }

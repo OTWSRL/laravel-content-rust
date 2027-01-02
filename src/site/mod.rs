@@ -2,6 +2,7 @@
 
 mod address;
 mod answers;
+mod appearance;
 mod assets;
 mod date;
 mod definition;
@@ -21,19 +22,20 @@ mod page;
 mod picture;
 mod places;
 mod public;
+mod reading;
 mod record;
 mod serve;
 mod shelf;
 mod sitemap;
 mod source;
 mod stored;
+mod template_box;
 mod theme;
 mod tree;
 mod visitor;
 mod words;
 mod xml;
 
-pub(crate) use mark::content_changed;
 pub use mark::redraw_pages;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};

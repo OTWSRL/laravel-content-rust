@@ -12,21 +12,26 @@ use laravel::container::{Container, Registrar};
 use laravel::cookie::EncryptCookies;
 use laravel::session::StartSession;
 use laravel::view::minijinja::Environment;
-use otwdesign_admin::{AdminConfig, AdminUser, SiteAddress};
+use otwdesign_admin::{AdminConfig, AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
+use crate::capability::EDIT_THEME_OPTIONS;
 use crate::config::ContentConfig;
 use crate::entry::Kind;
 use crate::on_each;
 use crate::on_site::Page;
-use crate::registry::Registry;
+use crate::registry::{RegistersContent as _, Registry};
 
 use super::address::{Addresses, usual};
+use super::appearance::Appearance;
 use super::assets::Assets;
 use super::draw::THEME;
 use super::engine::Engine;
+use super::mark::content_changed;
+use super::reading::Reading;
 use super::serve::{self, Answers};
 use super::shelf::Shelf;
+use super::template_box::TemplateBox;
 use super::theme::Theme;
 use super::visitor::hand_back;
 
@@ -61,6 +66,15 @@ impl<U> Site<U> {
 
 impl<U: AdminUser> Public for Site<U> {
     fn register(&self, app: &mut Registrar, scripts: bool) {
+        app.content().registry().site.themed = true;
+        let admin = app.admin();
+        admin.settings(Reading).under("settings").order(20);
+        // As in WordPress it is nobody's but an administrator's.
+        admin.capability(EDIT_THEME_OPTIONS, "Change what the site looks like");
+        admin.settings(Appearance).under("appearance");
+        admin.extend(Kind::Page.screen(), TemplateBox);
+        // Inside the change, so that no page is kept that doesn't have it.
+        app.events().listen_at_dispatch(content_changed);
         app.views().namespace(THEME, self.theme.embedded());
         app.views().minijinja(names_within_the_theme);
         let theme = self.theme.clone();

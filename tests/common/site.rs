@@ -1,14 +1,18 @@
 //! A host whose site is drawn by a theme.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use otwdesign_admin::capability::{ADMINISTRATOR, AUTHOR, EDITOR};
+use otwdesign_admin::{Action, Attachment, Column, ListQuery, Listing, RegistersAdmin, Resource, Row};
 use otwdesign_content::{ContentServiceProvider, Theme, theme};
 
-use super::{Account, with};
+use super::{Account, page, with};
 
 /// The host's address in the tests.
 pub const SITE: &str = "https://www.example.com";
@@ -99,6 +103,16 @@ impl Statements {
     pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    /// Waits until one that has `words` in it was run since this was last asked: what runs beside a request.
+    pub async fn wait_for(&self, words: &str) {
+        let begun = Instant::now();
+        let has_it = |heard: &Vec<String>| heard.iter().any(|statement| statement.contains(words));
+        while !has_it(&self.0.lock().unwrap_or_else(PoisonError::into_inner)) {
+            assert!(begun.elapsed() < Duration::from_secs(4), "nothing asked for {words}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
 
 /// How many changes the site has seen.
@@ -106,4 +120,93 @@ pub async fn changes() -> laravel::Result<i64> {
     let rows: Vec<i64> = db::table("content_changes").pluck("changes").await?;
 
     Ok(rows.iter().sum())
+}
+
+/// A picture of the library that has its alternative text and its sizes, one without either, a file that is no picture, and a
+/// picture that isn't for visitors.
+pub const SEA: i64 = 12;
+pub const HILLS: i64 = 11;
+pub const PAPER: i64 = 13;
+pub const SECRET: i64 = 14;
+
+/// A library of files, as any package may bring one.
+struct Files;
+
+impl Files {
+    fn of(id: i64) -> Option<Attachment> {
+        let png = |name: &str| Attachment::new(format!("/kept/{name}.png"), format!("{name}.png"), "image/png");
+
+        Some(match id {
+            SEA => png("sea")
+                .picture(2_400, 1_600)
+                .alt("The sea at \"Brighton\"")
+                .size("small", "Small", "/kept/sea-400.png", 400, 267)
+                .size("large", "Large", "/kept/sea-1200.png", 1_200, 800),
+            HILLS => png("hills").picture(640, 480),
+            PAPER => Attachment::new("/kept/terms.pdf", "terms.pdf", "application/pdf"),
+            SECRET => png("secret").picture(10, 10),
+            _ => return None,
+        })
+    }
+}
+
+impl Resource for Files {
+    fn slug(&self) -> &str {
+        "files"
+    }
+
+    fn label(&self) -> &str {
+        "Files"
+    }
+
+    fn capability(&self, _: Action<'_>) -> &str {
+        "upload_files"
+    }
+
+    fn columns(&self) -> Vec<Column> {
+        vec![Column::new("name", "Name")]
+    }
+
+    fn grid(&self) -> bool {
+        true
+    }
+
+    async fn attachment(&self, _: &Request, id: &str) -> laravel::Result<Option<Attachment>> {
+        Ok(id.parse().ok().and_then(Self::of))
+    }
+
+    async fn for_visitors(&self, ids: &[String]) -> laravel::Result<Vec<(String, Attachment)>> {
+        let file = |id: &String| Some((id.clone(), Self::of(id.parse().ok().filter(|id| *id != SECRET)?)?));
+
+        Ok(ids.iter().filter_map(file).collect())
+    }
+
+    async fn list(&self, _: &Request, _: &ListQuery) -> laravel::Result<Listing> {
+        Ok(Listing {
+            rows: [HILLS, SEA, PAPER, SECRET].map(Row::new).into(),
+            total: 4,
+        })
+    }
+}
+
+/// `app` with a library of files: [`SEA`] and the others.
+pub fn with_files(app: ApplicationBuilder) -> ApplicationBuilder {
+    app.with_services(|app| {
+        let admin = app.admin();
+        admin
+            .capability("upload_files", "Upload files")
+            .roles([ADMINISTRATOR, EDITOR, AUTHOR]);
+        admin.resource(Files);
+        admin.library("files");
+    })
+}
+
+/// Saves a settings screen with `values`, each as `(key, value)`, as its page does.
+pub async fn set(app: &Application, session: &TestResponse, screen: &str, values: &[(&str, &str)]) -> TestResponse {
+    let form = page(app, session, screen).await;
+    let seen = form["options"]["seen"].as_str().expect("the form's mark").to_owned();
+    let mut sent = vec![("seen".to_owned(), seen)];
+    sent.extend(super::form(values));
+
+    app.put(screen).with_cookies_from(session).form(sent).await
 }
