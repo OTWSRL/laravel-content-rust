@@ -458,12 +458,12 @@ async fn a_result_shows_the_words_where_they_stand() -> laravel::Result<()> {
         assert!(
             piece
                 .marked
-                .contains("How to <mark>water</mark> Give the <mark>roses</mark> &lt;some&gt; <mark>water</mark>."),
+                .contains("How to <mark>water</mark> · Give the <mark>roses</mark> &lt;some&gt; <mark>water</mark>."),
             "{}",
             piece.marked
         );
         assert!(
-            piece.text.contains("How to water Give the roses <some> water."),
+            piece.text.contains("How to water · Give the roses <some> water."),
             "{}",
             piece.text
         );
