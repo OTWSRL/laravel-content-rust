@@ -287,24 +287,14 @@ pub(crate) fn with_whole_addresses(html: &str, origin: &str) -> String {
     for piece in read_html(html) {
         let HtmlPiece::Start(tag) = piece else { continue };
         for (name, value) in tag.attributes() {
-            let at = place(html, value);
-            if ["href", "src", "poster"]
-                .iter()
-                .any(|known| name.eq_ignore_ascii_case(known))
-            {
-                if begins_at_the_top(value) {
-                    places.push(at);
-                }
-            } else if name.eq_ignore_ascii_case("srcset") {
+            let is = |known: &str| name.eq_ignore_ascii_case(known);
+            if ["href", "src", "poster"].into_iter().any(is) {
+                places.extend(begins_at_the_top(value).then(|| place(html, value)));
+            } else if is("srcset") {
                 // Addresses with a width each, and a `,` in between.
-                let mut from = 0;
-                for candidate in value.split(',') {
-                    let spaces = candidate.len() - candidate.trim_start().len();
-                    if begins_at_the_top(candidate.trim_start()) {
-                        places.push(at + from + spaces);
-                    }
-                    from += candidate.len() + 1;
-                }
+                let addresses = value.split(',').map(str::trim_start);
+                let of_this_site = addresses.filter(|address| begins_at_the_top(address));
+                places.extend(of_this_site.map(|address| place(html, address)));
             }
         }
     }
@@ -763,6 +753,24 @@ mod tests {
              <a href=\"https://x.example/\">d</a><img src=https://www.example.com/media/1.jpg \
              srcset=\"https://www.example.com/media/1-300.jpg 300w, https://www.example.com/media/1-600.jpg 600w,\
              https://x.example/1.jpg 900w\"><!-- <a href=\"/no\"> --><p title='href=\"/no\"'>/no</p>"
+        );
+    }
+
+    #[test]
+    fn an_attribute_without_a_value_has_no_address_in_it() {
+        let whole = |html| with_whole_addresses(html, "https://www.example.com");
+        for html in [
+            "<ol reversed><li>One</li></ol>",
+            "<video controls src poster></video>",
+            "<img alt=\"\" src= srcset>",
+            "<a href>One</a> <a href=\"\">Two</a>",
+            "<img srcset=\"\"><img srcset=\", ,\">",
+        ] {
+            assert_eq!(whole(html), html);
+        }
+        assert_eq!(
+            whole("<video controls src=\"/film.mp4\" muted></video>"),
+            "<video controls src=\"https://www.example.com/film.mp4\" muted></video>"
         );
     }
 
