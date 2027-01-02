@@ -17,14 +17,15 @@ use laravel::db::{self, AssertSqlSafe, Builder, Driver};
 use laravel::model::update;
 use laravel::prelude::Request;
 use laravel::time::Timestamp;
-use otwdesign_admin::{AdminUser, Boxes, Notice};
+use otwdesign_admin::{AdminUser, BeginAgain, Boxes, Notice};
 
 use crate::actor::{self, Actor, Door, Entered};
 use crate::changes::{self, Change};
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, driver, earliest, known_as, latest, of_kind};
 use crate::filing;
-use crate::form::entry_id;
-use crate::registry::Type;
+use crate::form::{LOOKS, entry_id};
+use crate::handed_up;
+use crate::registry::{Registry, Type};
 use crate::rules::{Deleting, Standing};
 use crate::when::Zone;
 
@@ -352,12 +353,13 @@ fn ticked(rows: Builder) -> Builder {
 ///
 /// One entry the person is shown and may not delete refuses the whole request here, before
 /// anything is held.
-async fn theirs_to_hold(kind: Kind, asking: &Deleting, ids: &[i64]) -> laravel::Result<BTreeSet<i64>> {
-    let rows: Vec<Held> = ticked(db::table(TABLE).filter(of_kind(kind) & Entry::id.is_in(ids.to_vec())))
+async fn theirs_to_hold(of: &Type, act: Act, asking: &Deleting, ids: &[i64]) -> laravel::Result<ToHold> {
+    let rows: Vec<Held> = ticked(db::table(TABLE).filter(of_kind(of.kind) & Entry::id.is_in(ids.to_vec())))
         .get()
         .await?;
     let now = laravel::now().timestamp();
     let mut theirs = BTreeSet::new();
+    let mut deleted = BTreeMap::new();
     for row in &rows {
         let standing = row.standing();
         if !asking.sees(&standing, now) {
@@ -367,9 +369,34 @@ async fn theirs_to_hold(kind: Kind, asking: &Deleting, ids: &[i64]) -> laravel::
             laravel::abort!(403);
         }
         theirs.insert(row.id);
+        if act == Act::Delete && act.takes(&standing) {
+            deleted.insert(row.id, row.parent_id.0);
+        }
     }
 
-    Ok(theirs)
+    Ok(ToHold {
+        heirs: heirs(of, &deleted),
+        theirs,
+    })
+}
+
+/// What a bulk action holds.
+struct ToHold {
+    /// The ticked entries that are the person's to act on.
+    theirs: BTreeSet<i64>,
+    /// Those that take what stands under deleted entries of an added type. What stands under one that is gone isn't on the site,
+    /// so nobody deletes them in the same moment. (A page under one that is gone is a top page.)
+    heirs: BTreeSet<i64>,
+}
+
+/// The ones above the entries `deleted`, each by its key with the key of its parent, that take what stands under those, where
+/// they are of an added type.
+fn heirs(of: &Type, deleted: &BTreeMap<i64, Option<i64>>) -> BTreeSet<i64> {
+    if !of.is_placed() {
+        return BTreeSet::new();
+    }
+
+    deleted.keys().filter_map(|id| heir(*id, deleted)).collect()
 }
 
 /// The child pages that deleted pages had, and the page they went to.
@@ -420,7 +447,7 @@ impl Done {
                 parent = %moved.to.map_or_else(|| "none".to_owned(), |parent| parent.to_string()),
                 children = %moved.pages,
                 kept,
-                "Content: the child pages of deleted pages were given those pages' parent"
+                "Content: what stood under deleted entries was given to the one above them"
             );
         }
     }
@@ -460,11 +487,18 @@ pub(crate) fn heir(page: i64, parents: &BTreeMap<i64, Option<i64>>) -> Option<i6
 /// It first asks which of the deleted pages have a child page that stays, which is one row for
 /// each at most, and then writes once for each page that takes children: for pages deleted
 /// from one place in the tree that is once. Neither statement names a child, so neither grows
-/// with their number.
+/// with their number. An entry of an added type gets another address with its parent:
+/// [`handed_up::give`] says what that takes.
 ///
 /// A page put under one of these in the moment after keeps a parent that is gone, and is read
 /// from then on as a top page.
-async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> laravel::Result<Vec<Moved>> {
+///
+/// `there` are those of an added type that take any, as far as they are there.
+async fn hand_up_children(
+    kind: Kind,
+    parents: &BTreeMap<i64, Option<i64>>,
+    there: &BTreeSet<i64>,
+) -> laravel::Result<Vec<Moved>> {
     let deleted: Vec<i64> = parents.keys().copied().collect();
     let with_children: Vec<Under> = db::table(TABLE)
         .filter(of_kind(kind) & Entry::parent_id.is_in(deleted.clone()) & Entry::id.is_not_in(deleted.clone()))
@@ -473,21 +507,53 @@ async fn hand_up_children(kind: Kind, parents: &BTreeMap<i64, Option<i64>>) -> l
         .order_by(Entry::parent_id.asc())
         .get()
         .await?;
+    let named = matches!(kind, Kind::Own(_));
     let mut taken_by: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
     for page in with_children {
         taken_by
-            .entry(heir(page.parent_id, parents))
+            .entry(heir(page.parent_id, parents).filter(|heir| !named || there.contains(heir)))
             .or_default()
             .push(page.parent_id);
     }
     let now = laravel::now().timestamp();
     let mut moved = Vec::new();
     for (to, from) in taken_by {
-        let pages = give_children(kind, from.clone(), deleted.clone(), to, now).await?;
+        let pages = if named {
+            handed_up::give(kind, &from, &deleted, to, now).await?
+        } else {
+            give_children(kind, from.clone(), deleted.clone(), to, now).await?
+        };
         moved.push(Moved { to, from, pages });
     }
 
     Ok(moved)
+}
+
+/// Gives what stood under `entry`, which a program has deleted through the model, to the one above it, where it is of a nested
+/// type that was added: all of it, or nothing. Returns whether anything stood there. Pages are left as they are: one whose
+/// parent is gone is a top page.
+pub(crate) async fn hand_up_after(entry: &Entry) -> laravel::Result<bool> {
+    let registry = laravel::resolve::<Registry>().await?;
+    if !registry.of(entry.kind).is_some_and(Type::is_placed) {
+        return Ok(false);
+    }
+
+    // The program's own change, where it has one open, and one of ours otherwise.
+    db::transaction(async |_| {
+        // Held together with others who put something under it, so that it isn't gone in the moment after.
+        let above: Option<i64> = match entry.parent_id {
+            Some(parent) => {
+                let its = db::table(TABLE).filter(of_kind(entry.kind) & Entry::id.eq(parent));
+                its.shared_lock().value("id").await?
+            }
+            None => None,
+        };
+        let parents = BTreeMap::from([(entry.id, entry.parent_id)]);
+        let moved = hand_up_children(entry.kind, &parents, &above.into_iter().collect()).await?;
+
+        Ok(!moved.is_empty())
+    })
+    .await
 }
 
 /// `read` when it is a date an entry carries, and `now` in the place of one that isn't.
@@ -516,18 +582,21 @@ async fn trash_unknown(entry: &Held, now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Runs `act` inside a transaction, on the entries `hold` names.
+/// Runs `act` inside a transaction, on the entries `to_hold` names.
 ///
 /// The rows it holds are the ticked entries that were the person's to act on when the request
 /// arrived. Each is asked the rule again here, held, by what the person holds now.
+///
+/// `None` where a deleted entry of an added type stands somewhere else by now, and the one that takes what is under it isn't held.
+/// Nothing was written then, and [`run`] looks again.
 async fn run_held<U: AdminUser>(
     of: &Type,
     act: Act,
     entered: &Entered,
-    theirs_to_hold: &BTreeSet<i64>,
-) -> laravel::Result<Done> {
+    to_hold: &ToHold,
+) -> laravel::Result<Option<Done>> {
     let kind = of.kind;
-    let held = held_by_key(kind, theirs_to_hold.iter().copied().collect()).await?;
+    let held = held_by_key(kind, to_hold.theirs.union(&to_hold.heirs).copied().collect()).await?;
     // Who is asking, read again now that the entries are held.
     let actor = actor::now::<U>(entered, kind, Door::Bulk(act.key())).await?;
     let deleting = actor.deleting(kind).await?;
@@ -541,7 +610,7 @@ async fn run_held<U: AdminUser>(
     let mut unknown: Vec<&Held> = Vec::new();
     let mut parents: BTreeMap<i64, Option<i64>> = BTreeMap::new();
     let mut published = false;
-    for entry in &held {
+    for entry in held.iter().filter(|entry| to_hold.theirs.contains(&entry.id)) {
         let standing = entry.standing();
         // What the person isn't shown is, to them, not there.
         if !deleting.sees(&standing, now) {
@@ -565,7 +634,7 @@ async fn run_held<U: AdminUser>(
     }
     let all: Vec<i64> = parents.keys().copied().collect();
     if all.is_empty() {
-        return Ok(done);
+        return Ok(Some(done));
     }
     match act {
         // Each entry remembers the status it had: one statement for each status there is,
@@ -587,7 +656,12 @@ async fn run_held<U: AdminUser>(
         }
         Act::Delete => {
             if of.nested {
-                done.children = hand_up_children(kind, &parents).await?;
+                if !heirs(of, &parents).is_subset(&to_hold.heirs) {
+                    return Ok(None);
+                }
+                // One that was asked for and isn't held is gone, or of another type by now.
+                let there = held.iter().map(|entry| entry.id).collect();
+                done.children = hand_up_children(kind, &parents, &there).await.map_err(or_begin_again)?;
             }
             if kind == Kind::Post {
                 filing::hold_what_they_carry(&all).await?;
@@ -604,7 +678,16 @@ async fn run_held<U: AdminUser>(
     changes::entries(kind, act.change(), all.iter().copied(), public).await?;
     done.changed = all;
 
-    Ok(done)
+    Ok(Some(done))
+}
+
+/// "Something else has just taken that name" as a reason to begin again: the next try finds it taken.
+fn or_begin_again(error: laravel::Error) -> laravel::Error {
+    if db::is_unique_violation(&error) {
+        BeginAgain.into()
+    } else {
+        error
+    }
 }
 
 /// The keys `pages`, as a line of the log names them.
@@ -659,18 +742,29 @@ pub(crate) async fn run<U: AdminUser>(
 
     let done = actor::to_the_end(async move {
         let ids: Vec<i64> = ids.into_iter().collect();
-        // Outside the transaction, so that what the transaction reads of the person and of the
-        // entries is read after it holds them, on every database.
-        let theirs = theirs_to_hold(kind, &asking, &ids).await?;
-        if theirs.is_empty() {
-            return Ok(Ok(Done::default()));
-        }
-        let done = actor::change(Some(&entered), async |_| {
-            Box::pin(run_held::<U>(&its, act, &entered, &theirs)).await
-        })
-        .await;
+        let mut looks = 0;
+        let done = loop {
+            looks += 1;
+            // Outside the transaction, so that what the transaction reads of the person and of the
+            // entries is read after it holds them, on every database.
+            let to_hold = theirs_to_hold(&its, act, &asking, &ids).await?;
+            if to_hold.theirs.is_empty() {
+                return Ok(Ok(Done::default()));
+            }
+            let done = actor::change(Some(&entered), async |_| {
+                Box::pin(run_held::<U>(&its, act, &entered, &to_hold)).await
+            })
+            .await
+            .and_then(|made| made.said(|done, kept| done.iter().for_each(|done| done.told(kind, act, kept))));
+            match done {
+                Ok(Some(done)) => break Ok(done),
+                Ok(None) if looks < LOOKS => {}
+                Ok(None) => break Err(BeginAgain.into()),
+                Err(error) => break Err(error),
+            }
+        };
 
-        match done.and_then(|made| made.said(|done, kept| done.told(kind, act, kept))) {
+        match done {
             Ok(done) => Ok(Ok(done)),
             Err(error) => actor::on_the_list(error, entered.actor_id(), &ids).map(Err),
         }

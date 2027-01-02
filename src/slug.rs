@@ -15,9 +15,19 @@ use laravel::db::{self, Builder};
 use spatie_sluggable::{Generation, Rules};
 
 use crate::entry::Entry;
+use crate::kind::Kind;
 
 /// The longest slug, in characters. The column holds as many.
 pub(crate) const MAX: usize = 200;
+
+/// The longest slug of an entry of `kind`. The column that an entry is found by holds the key of the one above it too, for one
+/// of an added type: nineteen digits at most, and a `/`.
+pub(crate) const fn longest(kind: Kind) -> usize {
+    match kind {
+        Kind::Post | Kind::Page => MAX,
+        Kind::Own(_) => MAX - 20,
+    }
+}
 
 /// The room kept at the end of a slug for what makes it unique: a hyphen and a number, or something longer where the
 /// numbers are used up.
@@ -64,8 +74,17 @@ impl Slug {
 /// A slug made from a title, cut to leave room for the number that may have to make it unique.
 /// A slug that a person typed is never cut: one that is too long is refused.
 pub(crate) fn cut(slug: &str) -> String {
+    cut_to(slug, MAX - ROOM)
+}
+
+/// The same of an entry of `kind`.
+pub(crate) fn cut_for(kind: Kind, slug: &str) -> String {
+    cut_to(slug, longest(kind) - ROOM)
+}
+
+pub(crate) fn cut_to(slug: &str, most: usize) -> String {
     // A slug is ASCII, so a character is a byte.
-    let end = slug.len().min(MAX - ROOM);
+    let end = slug.len().min(most);
 
     slug[..end].trim_end_matches('-').to_owned()
 }

@@ -111,13 +111,14 @@ async fn a_page_that_is_kept_is_one_small_question(app: Application) -> laravel:
     }
 
     // An address where nothing is isn't kept: there are as many as somebody can think of. What they are shown is, once for all.
+    // Where an entry could be, one question is what is there and another one what was there once.
     let nothing = app.get("/nowhere").await;
     statements.take();
     for (path, looks) in [
-        ("/nowhere", 1),
-        ("/blog/nowhere", 2),
-        ("/category/nowhere", 2),
-        ("/nowhere/at/all", 1),
+        ("/nowhere", 2),
+        ("/blog/nowhere", 4),
+        ("/category/nowhere", 3),
+        ("/nowhere/at/all", 2),
     ] {
         let answered = app.get(path).await;
         answered.assert_not_found();
@@ -171,7 +172,7 @@ async fn the_first_visit_asks_as_many_questions_however_much_there_is(app: Appli
         ("/feed", 6),
         ("/sitemap.xml", 9),
         ("/robots.txt", 3),
-        ("/nowhere", 5),
+        ("/nowhere", 6),
     ];
     of_each(&pages).await?;
     // What is of the whole site is asked once, whatever page is drawn after that.
@@ -339,7 +340,7 @@ async fn a_planned_post_is_there_at_its_minute(app: Application) -> laravel::Res
     app.get("/blog/soon").await.assert_not_found();
     assert_eq!(
         statements.take().len(),
-        4,
+        6,
         "the page was kept until now, and the address was looked for"
     );
     app.travel_to(moment("2026-12-20T09:05:00Z"));

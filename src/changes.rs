@@ -12,8 +12,10 @@ use laravel::model::{Created, Deleted, Updated};
 use laravel::queue::Queueable;
 use serde::{Deserialize, Serialize};
 
+use crate::bulk;
 use crate::entry::{Entry, Kind, Status};
 use crate::filing::Made;
+use crate::old_addresses;
 use crate::term::TermKind;
 
 /// Some content has changed: entries were added, saved, moved to the Trash, restored or deleted, or categories or tags were.
@@ -209,6 +211,7 @@ async fn entry_added(event: Event<Created<Entry>>) -> laravel::Result<()> {
 
 async fn entry_saved(event: Event<Updated<Entry>>) -> laravel::Result<()> {
     let (entry, changes) = (&event.model, &event.changes);
+    old_addresses::keep_after(entry, changes).await?;
     let (was, is) = (*changes.old(Entry::status), entry.status);
     let (kind_was, public) = (*changes.old(Entry::kind), [was, is].contains(&Status::Publish));
     // Of another type now: for whoever keeps something of the one type it is gone, and for the other it is new.
@@ -229,8 +232,11 @@ async fn entry_saved(event: Event<Updated<Entry>>) -> laravel::Result<()> {
 
 async fn entry_deleted(event: Event<Deleted<Entry>>) -> laravel::Result<()> {
     let entry = &event.model;
+    // Before anybody hears of it: whoever reads what is there then finds what stood under it where it stands now.
+    let handed_up = bulk::hand_up_after(entry).await?;
+    let public = handed_up || entry.status == Status::Publish;
 
-    entries(entry.kind, Change::Deleted, [entry.id], entry.status == Status::Publish).await
+    entries(entry.kind, Change::Deleted, [entry.id], public).await
 }
 
 #[cfg(test)]

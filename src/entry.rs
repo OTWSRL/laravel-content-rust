@@ -218,6 +218,14 @@ pub(crate) fn its_own_part(kind: Kind, public_slug: &str) -> &str {
     }
 }
 
+/// Whether `public_slug` is one that leads to an entry of an added type under `parent`. Something else may have stored one of
+/// another place, or one that no address can have.
+pub(crate) fn is_in_its_place(kind: Kind, parent: Option<i64>, public_slug: &str) -> bool {
+    let own = its_own_part(kind, public_slug);
+
+    is_a_part(own) && in_its_place(kind, parent, own) == public_slug
+}
+
 /// [`public_slug`] for what a program writes. An entry of an added type is found part by part, so one that is to be public
 /// has a slug that can be a part of an address. What posts and pages are written with was never asked for that.
 fn a_public_slug(kind: Kind, parent: Option<i64>, status: Status, slug: &str) -> laravel::Result<Option<String>> {

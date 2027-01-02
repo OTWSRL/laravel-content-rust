@@ -1,6 +1,7 @@
 //! The types of content an application has: posts and pages, and those that it or a package adds while it starts.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -256,6 +257,12 @@ impl Type {
             said: Said::Here(&PAGES),
         }
     }
+
+    /// Whether an entry's address has its place in it, all the way up: that of a nested type that was added. A page stands under
+    /// others too, and is found by its slug alone.
+    pub(crate) fn is_placed(&self) -> bool {
+        self.nested && matches!(self.kind, Kind::Own(_))
+    }
 }
 
 impl Deref for Type {
@@ -276,6 +283,8 @@ pub(crate) struct Registry {
     types: Vec<Type>,
     /// What is wrong with the types that were added and aren't among these, in words for the developer.
     problems: Vec<String>,
+    /// Where visitors find the entries of each type that has an address.
+    seen_at: BTreeMap<Kind, SiteAddress>,
     /// What gives an added type its screens, once this package's provider has run: it alone knows the application's users.
     screens: Option<Screens>,
     /// What was said of the pages that a theme draws.
@@ -299,6 +308,7 @@ impl Default for Registry {
         Self {
             types: vec![Type::posts(), Type::pages()],
             problems: Vec::new(),
+            seen_at: BTreeMap::new(),
             screens: None,
             site: site::Said::default(),
         }
@@ -324,6 +334,30 @@ impl Registry {
     /// What stops the application's start.
     pub(crate) fn problem(&self) -> Option<&str> {
         self.problems.first().map(String::as_str)
+    }
+
+    /// Keeps where visitors find the entries of `kind`.
+    pub(crate) fn is_seen_at(&mut self, kind: Kind, address: Option<SiteAddress>) {
+        self.seen_at.extend(address.map(|address| (kind, address)));
+    }
+
+    /// The types whose entries have one address for the same slug, `kind` among them: a page and a document that are both at
+    /// `/{path}` can't both be `/about`. Posts and pages alone are left as they are, as in WordPress: nobody holds them apart.
+    pub(crate) fn at_one_address(&self, kind: Kind) -> Vec<Kind> {
+        let at = |kind: Kind| self.seen_at.get(&kind).and_then(|address| address.of("a"));
+        let here = at(kind);
+        let all: Vec<Kind> = self
+            .types
+            .iter()
+            .map(|one| one.kind)
+            .filter(|other| *other == kind || (here.is_some() && at(*other) == here))
+            .collect();
+
+        if all.iter().any(|kind| matches!(kind, Kind::Own(_))) {
+            all
+        } else {
+            vec![kind]
+        }
     }
 
     /// Adds `said`, or notes what is wrong with it.

@@ -19,6 +19,7 @@ use crate::entry::{
     stands,
 };
 use crate::filing::{CATEGORIES, TAG_NAMES};
+use crate::hidden::{self, Place};
 use crate::on_site::Site;
 use crate::path::{self, Step};
 use crate::registry::Type;
@@ -363,8 +364,9 @@ fn columns(entries: Builder) -> Builder {
         .add_select([known_as()])
 }
 
-/// The paths of those among `rows` that a visitor finds.
-async fn paths_of(kind: Kind, rows: &[Listed], now: Timestamp) -> laravel::Result<BTreeMap<i64, String>> {
+/// Where a visitor finds each of `rows` that is public, by their keys: by its slug, or with `by_path` by its path. An entry of an
+/// added type that stands under one that isn't public says why no visitor does.
+async fn places_of(of: &Type, rows: &[Listed], by_path: bool, now: Timestamp) -> laravel::Result<BTreeMap<i64, Place>> {
     let public: Vec<Step> = rows
         .iter()
         .filter(|row| row.standing().is_public(now))
@@ -376,8 +378,16 @@ async fn paths_of(kind: Kind, rows: &[Listed], now: Timestamp) -> laravel::Resul
             })
         })
         .collect();
+    if of.is_placed() {
+        return hidden::places(of.kind, &public, now).await;
+    }
+    let found_by: BTreeMap<i64, String> = if by_path {
+        path::paths(of.kind, &public, now).await?
+    } else {
+        public.into_iter().map(|entry| (entry.id, entry.public_slug)).collect()
+    };
 
-    path::paths(kind, &public, now).await
+    Ok(found_by.into_iter().map(|(id, found_by)| (id, Ok(found_by))).collect())
 }
 
 impl Listed {
@@ -485,11 +495,7 @@ async fn listed<U: AdminUser>(
         }
         None => (None, in_a_line(entries, &query).await?),
     };
-    let mut paths = if by_path {
-        paths_of(kind, &page, now).await?
-    } else {
-        BTreeMap::new()
-    };
+    let mut places = places_of(&of, &page, by_path, now).await?;
     let authors: BTreeSet<i64> = page.iter().map(|listed| listed.author_id.0).collect();
     let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
     let filed = match kind {
@@ -507,10 +513,15 @@ async fn listed<U: AdminUser>(
     let mut row_of = |listed: Listed| {
         let standing = listed.standing();
         let author = authors.get(&listed.author_id.0).map_or("—", String::as_str);
+        let place = places.remove(&listed.id);
+        let mut date = listed.date(&standing, now, &zone);
+        if let Some(Err(why)) = &place {
+            date = format!("{date}. Not on the site: {}", why.said(&editing, now));
+        }
         let mut row = Row::new(listed.id)
             .cell("title", form::called(&listed.title.0))
             .cell("author", author)
-            .cell("date", listed.date(&standing, now, &zone));
+            .cell("date", date);
         if kind == Kind::Post {
             let filed = filed.get(&listed.id).unwrap_or(&UNFILED);
             row = row
@@ -519,18 +530,11 @@ async fn listed<U: AdminUser>(
         }
         // What a visitor finds is linked to, and what they don't find yet is previewed. A row this version
         // doesn't know is neither until it is saved.
-        if standing.is_public(now) {
-            let found_by = if by_path {
-                paths.remove(&listed.id)
-            } else {
-                listed.public_slug.0
-            };
-            if let Some(found_by) = found_by {
-                row = row.public_at(found_by);
-            }
-        } else if !standing.is_odd() {
-            row = row.previews();
-        }
+        row = match place {
+            Some(Ok(found_by)) => row.public_at(found_by),
+            None if standing.is_public(now) || standing.is_odd() => row,
+            Some(Err(_)) | None => row.previews(),
+        };
         // Every action of the list is one of `deleting`'s: whoever may do none of them on an entry can't tick it.
         // An entry in the Trash is restored before it is edited, as in WordPress.
         match (

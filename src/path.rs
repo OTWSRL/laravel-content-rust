@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use laravel::db::{self, AssertSqlSafe, Builder, Condition, Driver};
+use laravel::db::{self, AssertSqlSafe, Builder, Condition, Driver, IntoExpr};
 use laravel::time::Timestamp;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
@@ -23,6 +23,7 @@ use crate::entry::{
     public_at, public_now, whole,
 };
 use crate::form::MAX_DEPTH;
+use crate::old_addresses;
 use crate::term::in_order;
 
 /// An entry, and what of it a path is made of.
@@ -145,7 +146,7 @@ fn its_part(kind: Kind, step: Step) -> Step {
 
 /// Those that are `public` among the entries that `first` holds for and the ones above each, `steps` of them at most, the
 /// first included: one statement, however many entries.
-fn upwards(first: db::Raw, steps: usize, public: Condition) -> laravel::Result<Builder> {
+pub(crate) fn upwards(first: db::Raw, steps: usize, public: Condition) -> laravel::Result<Builder> {
     let steps = i64::try_from(steps)?;
     let line = db::raw!(
         "(with recursive line (id, above, step) as (\
@@ -421,7 +422,11 @@ fn parts(path: &str) -> Option<Vec<Cow<'_, str>>> {
 /// What stood before it is not judged: whether it named a page that isn't public, or one that never was, the answer is
 /// the same.
 ///
-/// It is one statement for a page asked for at its path. One under others that is asked for by its slug alone takes one more.
+/// Where there is none, it is the page that was public under that slug last, which is `moved` too: a page that has another
+/// slug by now is found at every address it had.
+///
+/// It is one statement for a page asked for at its path. One under others that is asked for by its slug alone takes one more,
+/// and so does an address that leads nowhere.
 ///
 /// # Errors
 ///
@@ -431,11 +436,21 @@ pub async fn find_page(path: &str) -> laravel::Result<Option<FoundPage>> {
         return Ok(None);
     };
 
-    Ok(page_at(&parts).await?.map(|found| FoundPage {
+    let found = or_who_had_it(&[Kind::Page], &parts, page_at(&parts).await?).await?;
+
+    Ok(found.map(|found| FoundPage {
         page: found.entry,
         path: found.path,
         moved: found.moved,
     }))
+}
+
+/// What was `found` at `parts`, or else where the one of `kinds` is now that was there last.
+async fn or_who_had_it(kinds: &[Kind], parts: &[Cow<'_, str>], found: Option<Found>) -> laravel::Result<Option<Found>> {
+    match found {
+        None => old_addresses::whose_it_was(kinds, parts).await,
+        found => Ok(found),
+    }
 }
 
 /// The public page whose slug is the last of `parts`.
@@ -455,7 +470,7 @@ async fn page_at(parts: &[Cow<'_, str>]) -> laravel::Result<Option<Found>> {
 
 impl Found {
     /// `entry`, which is found at `path` and was asked for at `parts`.
-    fn of(entry: Entry, path: String, parts: &[Cow<'_, str>]) -> Self {
+    pub(crate) fn of(entry: Entry, path: String, parts: &[Cow<'_, str>]) -> Self {
         Self {
             entry,
             moved: !path.split('/').eq(parts.iter().map(Cow::as_ref)),
@@ -486,8 +501,11 @@ impl Found {
 /// of a flat type by a slug that stands alone. Where the same path leads to two, the first of `kinds` has it, and one that is
 /// `moved` comes after every other.
 ///
+/// Where nothing is found, it is the entry that was public there last, which is `moved` too, whatever has another name or
+/// another place since: that entry or one that it stood under. One that isn't on the site now answers as one that never was.
+///
 /// It is one statement, however many kinds there are and however deep the entry stands. A page under others that is asked for
-/// by its slug alone takes one more.
+/// by its slug alone takes one more, and so does an address that leads nowhere.
 ///
 /// # Errors
 ///
@@ -496,16 +514,24 @@ pub async fn find_by_path(kinds: &[Kind], path: &str) -> laravel::Result<Option<
     let Some(parts) = parts(path) else {
         return Ok(None);
     };
-    if let [Kind::Page] = kinds {
-        return page_at(&parts).await;
-    }
+    let found = if let [Kind::Page] = kinds {
+        page_at(&parts).await?
+    } else {
+        one_at(kinds, &parts).await?
+    };
+
+    or_who_had_it(kinds, &parts, found).await
+}
+
+/// The public entry at `parts`, of the first of `kinds` that has one there.
+async fn one_at(kinds: &[Kind], parts: &[Cow<'_, str>]) -> laravel::Result<Option<Found>> {
     let now = laravel::now().timestamp();
     let Some(slug) = parts.last().filter(|slug| is_a_part(slug)) else {
         return Ok(None);
     };
     let mut asked = Vec::new();
     for kind in kinds {
-        asked.extend(those_at(*kind, &parts, now)?);
+        asked.extend(those_at(*kind, parts, now)?);
     }
     // A NUL is in no slug, and PostgreSQL takes no text with one in it.
     if asked.is_empty() || parts.iter().any(|part| part.contains('\0')) {
@@ -521,12 +547,12 @@ pub async fn find_by_path(kinds: &[Kind], path: &str) -> laravel::Result<Option<
         let (its, others) = read.into_iter().partition(|entry| entry.kind == *kind);
         read = others;
         let found = if *kind == Kind::Page {
-            the_page_of(slug, its, &parts).await?
+            the_page_of(slug, its, parts).await?
         } else {
             // The database compared it its own way: see `find_published`.
             its.into_iter()
                 .find(|entry| its_own_part(*kind, entry.public_slug.as_deref().unwrap_or_default()) == slug)
-                .map(|entry| Found::of(entry, parts.join("/"), &parts))
+                .map(|entry| Found::of(entry, parts.join("/"), parts))
         };
         match found {
             Some(found) if found.moved => moved = moved.or(Some(found)),
@@ -588,8 +614,8 @@ fn the_one_at(kind: Kind, parts: &[Cow<'_, str>], now: Timestamp) -> Option<Buil
 
 /// Whether an entry of an added type has the slug `slug` under the one whose key `above` gives, or at the top: by what
 /// [`in_its_place`](crate::entry::in_its_place) says. Where `above` gives none, no entry is it.
-fn is_under(above: Option<Builder>, slug: &str) -> Condition {
-    let Some(above) = above else {
+pub(crate) fn is_under(above: Option<impl IntoExpr>, slug: &str) -> Condition {
+    let Some(above) = above.map(IntoExpr::into_expr) else {
         return Entry::public_slug.eq(slug);
     };
     let slug = format!("/{slug}");
@@ -603,7 +629,7 @@ fn is_under(above: Option<Builder>, slug: &str) -> Condition {
 
 /// Whether what ends with `slug` in the index ends with it letter for letter. MySQL and MariaDB have found `Guides` for
 /// `guides` by then, and an entry that answered at every spelling would have no end of addresses.
-fn to_the_letter(slug: &str) -> Option<Condition> {
+pub(crate) fn to_the_letter(slug: &str) -> Option<Condition> {
     if !matches!(driver(), Some(Driver::MySql | Driver::MariaDb)) {
         return None;
     }

@@ -151,8 +151,8 @@ async fn a_visitor_with_a_session_costs_what_it_takes_to_know_them(app: Applicat
     // Nobody is asked about where the page has no place for an answer.
     assert_eq!(
         counted(Some(&arts), "/category/nothing").await,
-        3,
-        "the changes, the category, a page of that name"
+        4,
+        "the changes, the category, a page of that name, and one that had it once"
     );
     assert_eq!(counted(Some(&arts), "/vendor/theme/probe.css").await, 0);
 
