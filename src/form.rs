@@ -29,6 +29,7 @@ use crate::entry::{
 use crate::filing::{self, Asked, CATEGORIES, Changed, TAG_NAMES};
 use crate::hidden::{self, Place};
 use crate::history::{self, Written};
+use crate::old_addresses::{self, Address};
 use crate::on_site::PUBLIC;
 use crate::path::{self, Step, is_a_part};
 use crate::prune::{self, Limit};
@@ -2181,7 +2182,7 @@ async fn save<U: AdminUser>(
     }
     let mut change = db::values! {
         title: title,
-        public_slug: slugs.public,
+        public_slug: slugs.public.as_deref(),
         slug: slugs.slug,
         excerpt: excerpt,
         status: asked.name(),
@@ -2219,6 +2220,21 @@ async fn save<U: AdminUser>(
             .await?;
         return Err(Invalid::not_as_written(BODY, BODY_LABEL).into());
     }
+    let (was_public, is) = (
+        standing.is_public(now),
+        Standing::of(author_id, asked, None, Some(date), true),
+    );
+    let was_at = Address {
+        kind,
+        parent_id: entry.parent_id.0,
+        public_slug: entry.public_slug.0.as_deref().filter(|_| was_public),
+    };
+    let is_at = Address {
+        kind,
+        parent_id,
+        public_slug: slugs.public.as_deref().filter(|_| is.is_public(now)),
+    };
+    old_addresses::keep(entry.id, was_at, is_at).await?;
     // Also where this save changed nothing of the entry: its row is held all the same, so of two saves of one box the
     // second finds what the first one stored.
     entered.boxes.save(entry.id).await?;
@@ -2236,7 +2252,7 @@ async fn save<U: AdminUser>(
         entry: entry.id,
         status: asked,
         filed,
-        words: words(of, asked, date, standing.is_public(now), now),
+        words: words(of, asked, date, was_public, now),
         reworded,
         given: (author_id != entry.author_id.0).then_some((entry.author_id.0, author_id)),
     })

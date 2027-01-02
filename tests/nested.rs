@@ -152,7 +152,8 @@ async fn an_entry_is_found_from_the_top_down_by_one_statement(app: Application) 
     ] {
         ran();
         let found = find_by_path(&[doc()], asked).await?;
-        assert!(ran() <= 1, "{asked}");
+        // Where there is none, one more asks who had the address before.
+        assert!(ran() <= if found.is_some() { 1 } else { 2 }, "{asked}");
         assert_eq!(
             found.as_ref().map(|found| (found.entry.id, found.moved)),
             expected.map(|entry| (entry.id, false)),
@@ -431,10 +432,11 @@ async fn several_types_and_the_pages_share_an_address() -> laravel::Result<()> {
             // A page is found by its last part, at any path that leads to nothing else.
             ("docs/team", Some(("Team", "about/team", true)), 1),
             ("team", Some(("Team", "about/team", true)), 2),
-            ("code/docs", None, 1),
-            ("about/mail", None, 1),
-            ("nobody", None, 1),
-            ("news", None, 1),
+            // Where nothing is, one more asks who had the address before.
+            ("code/docs", None, 2),
+            ("about/mail", None, 2),
+            ("nobody", None, 2),
+            ("news", None, 2),
         ] {
             ran();
             let found = find_by_path(&shared, asked).await?;

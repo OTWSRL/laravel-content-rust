@@ -33,6 +33,7 @@ mod history;
 mod kind;
 mod mending;
 mod neighbours;
+mod old_addresses;
 mod on_each;
 mod on_site;
 mod path;

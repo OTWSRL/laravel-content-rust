@@ -769,12 +769,14 @@ fn changes() -> [(&'static str, usize); 22] {
         // The same look, with the levels of pages under the moved page, before anything is
         // held; then the page and the line above its new parent, held in one statement by
         // their keys, in place of the one that held the page alone; then the levels under the
-        // page once more, behind the hold. Its title is another, too: one.
-        ("move a page", 12),
+        // page once more, behind the hold. Its title is another, too: one. And so is its slug: the
+        // address that visitors knew is kept, one more.
+        ("move a page", 13),
         // Whether the parent the page has is a page that is there: one, by its key, on the
         // request's way in, where the tree of pages used to be read. Nothing of any other page
-        // is read. The slugs that are taken: one, as for a post that is published.
-        ("save a page where it is", 11),
+        // is read. The slugs that are taken: one, as for a post that is published. It has another
+        // slug again, and its address is kept.
+        ("save a page where it is", 12),
         ("trash three posts", 11),
         // Restored, every entry is a draft: one statement.
         ("restore three posts", 9),

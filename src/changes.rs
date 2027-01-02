@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::bulk;
 use crate::entry::{Entry, Kind, Status};
 use crate::filing::Made;
+use crate::old_addresses;
 use crate::term::TermKind;
 
 /// Some content has changed: entries were added, saved, moved to the Trash, restored or deleted, or categories or tags were.
@@ -210,6 +211,7 @@ async fn entry_added(event: Event<Created<Entry>>) -> laravel::Result<()> {
 
 async fn entry_saved(event: Event<Updated<Entry>>) -> laravel::Result<()> {
     let (entry, changes) = (&event.model, &event.changes);
+    old_addresses::keep_after(entry, changes).await?;
     let (was, is) = (*changes.old(Entry::status), entry.status);
     let (kind_was, public) = (*changes.old(Entry::kind), [was, is].contains(&Status::Publish));
     // Of another type now: for whoever keeps something of the one type it is gone, and for the other it is new.

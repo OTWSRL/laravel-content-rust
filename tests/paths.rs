@@ -467,11 +467,13 @@ async fn whatever_stands_before_it_a_page_is_the_same_one(app: Application) -> l
             let asked = format!("/{before}/{slug}");
             assert_eq!(whole(find_page(&asked).await?), alone, "{asked}");
             let ran = heard();
-            assert!(ran.len() <= 1, "{asked}: {ran:?}");
-            for sql in ran {
+            // Where there is none, one more asks who had the address before, and reads no body.
+            assert!(ran.len() <= if alone.is_some() { 1 } else { 2 }, "{asked}: {ran:?}");
+            for (place, sql) in ran.iter().enumerate() {
                 assert!(!sql.contains("content_entries.body,"), "{asked}: {sql}");
-                assert!(
+                assert_eq!(
                     sql.contains("case when content_entries.public_slug = "),
+                    place == 0,
                     "{asked}: {sql}"
                 );
             }
