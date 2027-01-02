@@ -214,7 +214,8 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     /// of other sites, whoever wrote them. Without this they run on the site's pages, as in WordPress. Only who has the
     /// capability `unfiltered_html` can store any; see the admin's README.
     ///
-    /// It is for the pages of a [`theme`](Self::theme). What is stored stays as it is.
+    /// It is for the pages of a [`theme`](Self::theme), and an application that names none is told so as it starts: its own pages
+    /// print what they are given. What is stored stays as it is.
     #[must_use]
     pub const fn without_scripts(mut self) -> Self {
         self.scripts = false;
@@ -421,6 +422,15 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
                 "CONTENT_REVISIONS is `{revisions}`, which doesn't say how many earlier versions of an entry are \
                  kept. Write a number such as `10`, `none` or `all`, or leave it unset for 25."
             )));
+        }
+
+        // Whoever wrote that line counts on it.
+        if !self.scripts && self.public.is_none() {
+            return Err(laravel::Error::msg(
+                "`.without_scripts()` takes the scripts out of the pages that a theme draws, and this application names no theme. \
+                 Name one with `.theme(..)` beside it, or take the line away. A page of your own prints a text as it is stored: \
+                 to have it without scripts, print `otwdesign_admin::filter_html(&entry.body)`.",
+            ));
         }
 
         for kind in [Kind::Post, Kind::Page] {
