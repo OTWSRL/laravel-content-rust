@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use laravel::db;
 use laravel::prelude::{Request, Response};
 use laravel::view::{Html, View};
 
@@ -68,8 +69,11 @@ pub(crate) async fn facts_now() -> laravel::Result<Arc<Facts>> {
 }
 
 /// What is known of the site now. It was read for a page before this, unless something has changed since.
+///
+/// Inside a change that isn't kept yet it is read for that change alone: the number of a change that is undone is the next one's,
+/// and what was kept under it would be shown to everybody then.
 async fn known_of(engine: &Arc<Engine>) -> laravel::Result<Arc<Facts>> {
-    if engine.files.can_change() {
+    if engine.files.can_change() || db::in_transaction()? {
         return find::facts(engine, 0).await;
     }
     let shelf = on_each::here::<Shelf>().await?;

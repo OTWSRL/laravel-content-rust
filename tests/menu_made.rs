@@ -5,11 +5,11 @@ mod common;
 use common::menus::{at_the_places, id_in, kept, opened, send, shown_at};
 use common::site::{probe, shown as site_with};
 use common::types::{nested_docs, under};
-use common::{account_as, add_category, enter, moment, people, plant};
+use common::{account_as, add_category, driver, enter, moment, people, plant};
 use laravel::db::{self, col, values};
 use laravel::foundation::{Application, ApplicationBuilder};
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, NewMenu, NewMenuItem, RegistersContent, Status, menu};
+use otwdesign_content::{Kind, NewMenu, NewMenuItem, RegistersContent, Status, menu, redraw_pages};
 use serde_json::json;
 
 const THEN: &str = "2026-12-01T10:00:00Z";
@@ -422,6 +422,33 @@ async fn inside_a_change_of_the_programs_it_is_kept_or_undone_with_it() -> larav
             ("top".to_owned(), first)
         ]
     );
+
+    Ok(())
+}
+
+/// What a program reads inside its change isn't what visitors are shown: it may be undone. The number that the pages are kept
+/// under is the next change's then.
+#[laravel::test(app = themed)]
+async fn what_is_read_inside_a_change_is_not_kept_for_visitors() -> laravel::Result<()> {
+    let titles = async || -> laravel::Result<Vec<String>> {
+        Ok(menu("aside").await?.into_iter().map(|item| item.title).collect())
+    };
+    assert!(titles().await?.is_empty());
+    let undone: laravel::Result<()> = db::transaction(async |_| {
+        NewMenu::called("Main")
+            .shown_at("aside")
+            .items(somewhere())
+            .create()
+            .await?;
+        assert_eq!(titles().await?, ["Somewhere"]);
+
+        Err(laravel::Error::msg("something else is wrong"))
+    })
+    .await;
+    assert!(undone.is_err());
+
+    redraw_pages().await?;
+    assert!(titles().await?.is_empty(), "{:?} on {}", titles().await?, driver());
 
     Ok(())
 }
