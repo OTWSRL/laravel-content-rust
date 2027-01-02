@@ -245,7 +245,7 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     /// `content:search`.
     #[must_use]
     pub fn search(mut self, search: Search) -> Self {
-        self.search = Some(search);
+        self.search = Some(search.switched_on());
         self
     }
 

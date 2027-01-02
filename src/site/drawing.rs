@@ -355,6 +355,14 @@ impl Drawing {
         above
     }
 
+    /// What one entry of `kind` is called, such as "Doc", in the language of the site.
+    pub(crate) fn type_title(&self, kind: Kind) -> String {
+        let types = &self.facts.engine.types;
+        let singular = types.iter().find(|of| of.kind == kind).map(|of| &*of.singular);
+
+        self.facts.words.text(singular.unwrap_or_default()).into_owned()
+    }
+
     /// The list that entries of `kind` stand under, where the site has one.
     fn list_above(&self, kind: Kind) -> Option<(String, String)> {
         let (kind, list) = self.facts.engine.addresses.list_above(kind)?;

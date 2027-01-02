@@ -4,15 +4,17 @@
 //! a browser or a proxy, where others would find what somebody looked for.
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::Arc;
 
+use laravel::container::Registrar;
 use laravel::prelude::Request;
 use laravel::view::minijinja::value::Value;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use crate::kind::Kind;
 use crate::registry::Registry;
-use crate::search::{PAGES, SearchFor, SearchIsBusy, SearchResult, search_for};
+use crate::search::{PAGES, Search, SearchFor, SearchIsBusy, SearchResult, search_for};
 
 use super::address::{page_in, page_of};
 use super::drawing::Drawing;
@@ -38,6 +40,19 @@ const MOST: u64 = 20;
 
 /// What stands in an address as it is.
 const PLAIN: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
+/// What a search does, for whoever has to call it without naming it: see [`Search::switched_on`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Runs {
+    /// Gives the application all that a search needs.
+    pub(crate) registers: fn(&mut Registrar),
+    /// The page that shows what is found.
+    pub(crate) finds: for<'a> fn(&'a Facts, Typed) -> Finding<'a>,
+    /// What was typed, as it is looked at.
+    pub(crate) reads: fn(&str) -> String,
+}
+
+type Finding<'a> = Pin<Box<dyn Future<Output = laravel::Result<Found>> + Send + 'a>>;
 
 /// What somebody looks for, as the request says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +119,27 @@ pub(crate) fn empty(facts: &Facts) -> Page {
 ///
 /// What the database said. That there are too many searches at the moment is a page.
 pub(crate) async fn found(facts: &Facts, typed: Typed) -> laravel::Result<Found> {
-    let kinds = types(&facts.engine, typed.kind.as_deref()).await?;
+    let registry = laravel::resolve::<Registry>().await?;
+
+    match registry.search.as_ref().and_then(Search::runs) {
+        Some(runs) => (runs.finds)(facts, typed).await,
+        None => Ok(Found::Nothing),
+    }
+}
+
+/// [`found`], where the application has a search.
+pub(crate) fn looked_for(facts: &Facts, typed: Typed) -> Finding<'_> {
+    Box::pin(look_for(facts, typed))
+}
+
+/// What was typed as a search looks at it: on one line, and no more than that.
+pub(crate) fn as_it_is_read(typed: &str) -> String {
+    search_for(typed).text().to_owned()
+}
+
+async fn look_for(facts: &Facts, typed: Typed) -> laravel::Result<Found> {
+    let registry = laravel::resolve::<Registry>().await?;
+    let kinds = types(&facts.engine, &registry, typed.kind.as_deref());
     let looks = search_for(&typed.text).per_page(facts.settings.per_page.min(MOST));
     let mut sought = Sought {
         text: looks.text().to_owned(),
@@ -145,14 +180,12 @@ pub(crate) async fn found(facts: &Facts, typed: Typed) -> laravel::Result<Found>
 }
 
 /// The types that are searched and have a page here: all of them, or the one of this name.
-async fn types(engine: &Engine, name: Option<&str>) -> laravel::Result<Vec<Kind>> {
-    let registry = laravel::resolve::<Registry>().await?;
-
-    Ok(registry
+fn types(engine: &Engine, registry: &Registry, name: Option<&str>) -> Vec<Kind> {
+    registry
         .searched()
         .filter(|kind| engine.addresses.shows(*kind))
         .filter(|kind| name.is_none_or(|name| name == kind.name()))
-        .collect())
+        .collect()
 }
 
 /// A list with nothing in it. The page has one whether anything was looked for or not, so that a template needn't ask.
@@ -201,14 +234,15 @@ pub(crate) async fn typed_on_an_own_page(engine: &Engine, request: &Request) -> 
     let Some(typed) = Typed::of(request.uri().query()).filter(|_| is_there) else {
         return Ok(None);
     };
-    let kind = match &typed.kind {
-        Some(name) => types(engine, Some(name)).await?.first().copied(),
-        None => None,
+    let registry = laravel::resolve::<Registry>().await?;
+    let Some(runs) = registry.search.as_ref().and_then(Search::runs) else {
+        return Ok(None);
     };
+    let kind = typed.kind.as_deref().map(|name| types(engine, &registry, Some(name)));
 
     Ok(Some(Arc::new(Sought {
-        text: search_for(&typed.text).text().to_owned(),
-        kind,
+        text: (runs.reads)(&typed.text),
+        kind: kind.and_then(|kinds| kinds.first().copied()),
         ..Sought::default()
     })))
 }

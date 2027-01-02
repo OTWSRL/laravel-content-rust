@@ -188,7 +188,7 @@ impl Entry {
 }
 
 /// The parts of every entry.
-const OF_EACH: [&str; 15] = [
+const OF_EACH: [&str; 16] = [
     "author",
     "body",
     "categories",
@@ -202,6 +202,7 @@ const OF_EACH: [&str; 15] = [
     "tags",
     "title",
     "type",
+    "type_title",
     "updated",
     "url",
 ];
@@ -236,6 +237,7 @@ impl Parts for Entry {
             "categories" => drawing.terms_of(entry, TermKind::Category),
             "tags" => drawing.terms_of(entry, TermKind::Tag),
             "type" => entry.kind.name().into(),
+            "type_title" => drawing.type_title(entry.kind).into(),
             "slug" => last_part(&entry.public_slug).into(),
             "id" => entry.id.into(),
             "edit_url" => drawing.edit_url(entry).map_or_else(nothing, Value::from),

@@ -51,7 +51,7 @@ mod xml;
 pub(crate) use address::{Addresses, At, FRONT, plain};
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
-pub(crate) use html::{Body, Plain};
+pub(crate) use html::{Body, PARAGRAPH, Plain};
 pub use html::{Heading, headings};
 pub use made::kept_like_a_page;
 pub(crate) use make::MakeTheme;
@@ -60,6 +60,7 @@ pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
 pub(crate) use record::escaped;
+pub(crate) use searching::{Runs, as_it_is_read, looked_for};
 pub use stored::choose_front_page;
 pub use theme::Theme;
 
