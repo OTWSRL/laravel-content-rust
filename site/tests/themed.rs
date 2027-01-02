@@ -66,8 +66,10 @@ async fn what_is_written_is_on_the_site_without_a_route_for_it(app: Application)
 
     let front = read(&app, "/").await;
     assert!(front.contains("<a href=\"/blog/first-post\">First post</a>"), "{front}");
+    // However many lines the template takes for it.
+    let in_one_line = front.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        front.contains("<a href=\"/about-us\" >About us</a>"),
+        in_one_line.contains("<a href=\"/about-us\" >About us</a>"),
         "the menu: {front}"
     );
     let team = read(&app, "/about-us/team").await;
