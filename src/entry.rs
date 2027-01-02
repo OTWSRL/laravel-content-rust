@@ -362,10 +362,10 @@ impl Words {
     /// as after an import, it then read all posts for the neighbours of one: 18 ms in place of 0.2.
     ///
     /// Nothing is escaped here, and `&'static str` doesn't say so: **only a column of this package's own table and a word
-    /// this package has written itself, or a [`Kind`]'s name, may be handed in**, of letters, digits and `_`. A quote in one
-    /// would end the text it stands in, and a `*` or a `%` would match any other word. A type's key is the one word here
-    /// that an application writes, and no kind is made of a key with anything else in it. Whatever comes from a request, a
-    /// row or a setting is bound.
+    /// this package has written itself, or a [`Kind`]'s name, may be handed in**, of letters, digits and `_`, and on SQLite
+    /// the column with a `+` before it. A quote in one would end the text it stands in, and a `*` or a `%` would match any
+    /// other word. A type's key is the one word here that an application writes, and no kind is made of a key with anything
+    /// else in it. Whatever comes from a request, a row or a setting is bound.
     fn in_the_statement(self, column: &'static str, word: &'static str) -> Option<Condition> {
         let holds = match (driver(), self) {
             (Some(Driver::Sqlite), _) => format!("({column} = '{word}' and {column} glob +'{word}')"),
@@ -430,6 +430,17 @@ impl Words {
         written(column) & asked().ge(earliest()) & asked().le(latest())
     }
 
+    /// Rows whose status is one of the four there are.
+    ///
+    /// Nearly every row has one, so it is asked of what something else has led to, and leads to none itself. On SQLite the `+`
+    /// says that. Once somebody had it make statistics, it went through the index by each of the four for the entry that
+    /// follows another, and put all behind it in order: 64 ms with 20,000 posts, for what takes one.
+    fn has_one_of_the_four(self) -> Condition {
+        let column = if on_sqlite() { "+status" } else { "status" };
+
+        db::any(STATUSES.map(|status| self.spelled(column, status)))
+    }
+
     /// Rows this version knows: ones it could have written itself.
     ///
     /// - The status and the remembered status are among the four there are.
@@ -451,7 +462,7 @@ impl Words {
         let remembered =
             Entry::trashed_status.is_null() | db::any(STATUSES.map(|status| self.spelled("trashed_status", status)));
         let addressed = !self.spelled("status", Status::Publish) | Entry::public_slug.is_not_null();
-        let known = db::any(STATUSES.map(|status| self.spelled("status", status)))
+        let known = self.has_one_of_the_four()
             & remembered
             & addressed
             & published
