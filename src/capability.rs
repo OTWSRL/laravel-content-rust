@@ -7,8 +7,6 @@
 use otwdesign_admin::Admin;
 use otwdesign_admin::capability::{AUTHOR, CONTRIBUTOR, EDITOR};
 
-use crate::entry::Kind;
-
 /// The seven capabilities of one kind of content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
@@ -58,17 +56,6 @@ pub const MANAGE_CATEGORIES: &str = "manage_categories";
 /// WordPress asks for `manage_options` there, one capability for the settings of everything; here
 /// each package has one for its own.
 pub const MANAGE_READING: &str = "manage_reading_settings";
-
-impl Kind {
-    /// The capabilities that guard this kind of content.
-    #[must_use]
-    pub const fn capabilities(self) -> &'static Capabilities {
-        match self {
-            Self::Post => &POSTS,
-            Self::Page => &PAGES,
-        }
-    }
-}
 
 /// Registers the sixteen capabilities with the admin, each with the roles WordPress gives it
 /// to. The Administrator role gets every one, as it gets every capability registered with the

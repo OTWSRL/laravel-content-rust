@@ -27,6 +27,7 @@ mod few;
 mod filing;
 mod form;
 mod history;
+mod kind;
 mod mending;
 mod neighbours;
 mod on_each;
@@ -34,6 +35,7 @@ mod on_site;
 mod path;
 mod prune;
 mod reading;
+mod registry;
 mod rules;
 mod screen;
 mod search_engines;
@@ -46,6 +48,7 @@ mod texts;
 mod unfiled;
 mod when;
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use laravel::config::{Config, Env};
@@ -56,14 +59,17 @@ use laravel::prelude::IntoResponse;
 use otwdesign_admin::{AdminUser, RegistersAdmin, begin_again};
 
 use on_site::{Page, Site};
+use registry::Registry;
 
 pub use brief::Brief;
 pub use config::ContentConfig;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
+pub use kind::OwnKind;
 pub use neighbours::Neighbours;
 pub use path::{FoundPage, PageInTree, find_page, page_tree, path_of};
 pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_term, post_counts, tags};
+pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use term::TermKind;
@@ -73,8 +79,8 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 
 /// The package's service provider, for an application whose users are `U`.
 pub struct ContentServiceProvider<U> {
-    post: Option<Page>,
-    page: Option<Page>,
+    types: Vec<ContentType>,
+    pages: BTreeMap<Kind, Page>,
     behind: Option<MiddlewareGroup>,
     user: PhantomData<fn() -> U>,
 }
@@ -90,14 +96,25 @@ impl<U> std::fmt::Debug for ContentServiceProvider<U> {
 #[must_use]
 pub const fn service_provider<U: AdminUser>() -> ContentServiceProvider<U> {
     ContentServiceProvider {
-        post: None,
-        page: None,
+        types: Vec::new(),
+        pages: BTreeMap::new(),
         behind: None,
         user: PhantomData,
     }
 }
 
 impl<U: AdminUser> ContentServiceProvider<U> {
+    /// Adds a type of content, as [`Content::content_type`] does it from anywhere else.
+    ///
+    /// ```ignore
+    /// providers.add(otwdesign_content::service_provider::<User>().content_type(ContentType::new("docs", "Docs")));
+    /// ```
+    #[must_use]
+    pub fn content_type(mut self, content_type: ContentType) -> Self {
+        self.types.push(content_type);
+        self
+    }
+
     /// Hands over the function the site's page draws a post or a page with, and the entry's form and its row on
     /// the list have a Preview: the site's own page, with what is typed in it, for whoever may edit the entry and
     /// for nobody else.
@@ -136,11 +153,7 @@ impl<U: AdminUser> ContentServiceProvider<U> {
         Drawn: Future<Output = laravel::Result<Answer>> + Send + 'static,
         Answer: IntoResponse,
     {
-        let page = Some(Page::of(page));
-        match kind {
-            Kind::Post => self.post = page,
-            Kind::Page => self.page = page,
-        }
+        self.pages.insert(kind, Page::of(page));
         self
     }
 
@@ -157,10 +170,7 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     fn site(&self, kind: Kind, settings: &ContentConfig) -> Site {
         Site {
             address: settings.seen_at(kind).ok().flatten(),
-            page: match kind {
-                Kind::Post => self.post.clone(),
-                Kind::Page => self.page.clone(),
-            },
+            page: self.pages.get(&kind).cloned(),
             behind: self.behind.clone(),
         }
     }
@@ -181,6 +191,12 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
     }
 
     fn register(&self, app: &mut Registrar) {
+        let mut content = app.content();
+        // It is there from here on, whether a type is added or not.
+        content.registry();
+        for content_type in &self.types {
+            content.content_type(content_type.clone());
+        }
         let settings = app.config().section::<ContentConfig>();
         let posts = Entries::<U>::posts().seen(self.site(Kind::Post, settings));
         let pages = Entries::<U>::pages().seen(self.site(Kind::Page, settings));
@@ -256,17 +272,30 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             )));
         }
 
-        for (kind, page) in [(Kind::Post, &self.post), (Kind::Page, &self.page)] {
+        for kind in [Kind::Post, Kind::Page] {
             let settings = app.config().section::<ContentConfig>();
             let address = settings.seen_at(kind).map_err(laravel::Error::msg)?;
-            if page.is_some() && address.is_none() {
+            if let Some((setting, _)) = settings.address(kind)
+                && self.pages.contains_key(&kind)
+                && address.is_none()
+            {
                 tracing::warn!(
-                    "Content: the site's {} was handed over for previews, and there are none until {} says where \
+                    "Content: the site's {} was handed over for previews, and there are none until {setting} says where \
                      it is",
                     kind.name(),
-                    settings.address(kind).0,
                 );
             }
+        }
+
+        let registry = app.resolve::<Registry>().await?;
+        if let Some(problem) = registry.problem() {
+            return Err(laravel::Error::msg(problem.to_owned()));
+        }
+        for kind in self.pages.keys().filter(|kind| registry.of(**kind).is_none()) {
+            tracing::warn!(
+                "Content: a page of the site was handed over for previews of `{}`, and no type of content has that key",
+                kind.name(),
+            );
         }
 
         Ok(())

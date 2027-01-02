@@ -575,6 +575,7 @@ async fn run_held<U: AdminUser>(
             match kind {
                 Kind::Page => done.children = hand_up_children(kind, &parents).await?,
                 Kind::Post => filing::hold_what_they_carry(&all).await?,
+                Kind::Own(_) => {}
             }
             delete_held(all.clone()).await?;
             if kind == Kind::Post {

@@ -989,7 +989,7 @@ async fn shown_filing(kind: Kind, id: i64) -> laravel::Result<Filed> {
 
             Ok(as_a_save_leaves_it(&filed, term::tree().await?.default_one()))
         }
-        Kind::Page => Ok(Filed::default()),
+        Kind::Page | Kind::Own(_) => Ok(Filed::default()),
     }
 }
 
@@ -1715,6 +1715,7 @@ fn words(kind: Kind, status: Status, date: Timestamp, was: bool, now: Timestamp)
     let entry = match kind {
         Kind::Post => "Post",
         Kind::Page => "Page",
+        Kind::Own(_) => "Entry",
     };
 
     match status {
@@ -1911,7 +1912,7 @@ async fn save<U: AdminUser>(
     // deletion of a category write it, and both wait for this one or come before it.
     let filed = match kind {
         Kind::Post => term::filed(&[id]).await?.remove(&id).unwrap_or_default(),
-        Kind::Page => Filed::default(),
+        Kind::Page | Kind::Own(_) => Filed::default(),
     };
     // The form was drawn from the entry as it was then. Saved as drawn, it would put back what
     // someone else has since changed.

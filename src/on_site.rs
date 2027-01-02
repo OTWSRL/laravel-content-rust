@@ -49,34 +49,41 @@ pub(crate) struct Site {
     pub(crate) behind: Option<MiddlewareGroup>,
 }
 
+/// `address` as the log may have it: what stands before an `@` may be a password.
+pub(crate) fn in_the_log(address: &str) -> String {
+    if address.contains('@') {
+        "an address with an `@` in it".to_owned()
+    } else {
+        format!("`{address}`")
+    }
+}
+
 impl ContentConfig {
-    /// The setting that says where entries of `kind` are, and what it holds.
-    pub(crate) const fn address(&self, kind: Kind) -> (&'static str, Option<&String>) {
+    /// The setting that says where entries of `kind` are, and what it holds. `None` for a type that was added: where its
+    /// entries are is said with it ([`ContentType::at`](crate::ContentType::at)).
+    pub(crate) const fn address(&self, kind: Kind) -> Option<(&'static str, Option<&String>)> {
         match kind {
-            Kind::Post => ("CONTENT_POST_ADDRESS", self.post_address.as_ref()),
-            Kind::Page => ("CONTENT_PAGE_ADDRESS", self.page_address.as_ref()),
+            Kind::Post => Some(("CONTENT_POST_ADDRESS", self.post_address.as_ref())),
+            Kind::Page => Some(("CONTENT_PAGE_ADDRESS", self.page_address.as_ref())),
+            Kind::Own(_) => None,
         }
     }
 
-    /// Where the site shows entries of `kind`: `None` while it hasn't said.
+    /// Where the site shows posts or pages, whichever `kind` is: `None` while it hasn't said.
     ///
     /// # Errors
     ///
     /// What is wrong with what it said, for the application's start.
     pub(crate) fn seen_at(&self, kind: Kind) -> Result<Option<SiteAddress>, String> {
-        let (setting, written) = self.address(kind);
-
+        let Some((setting, written)) = self.address(kind) else {
+            return Ok(None);
+        };
         let address = written
             .map(|written| {
                 SiteAddress::new(written).map_err(|why| {
-                    // This goes to the log, and what stands before an `@` may be a password.
-                    let shown = if written.contains('@') {
-                        "an address with an `@` in it".to_owned()
-                    } else {
-                        format!("`{written}`")
-                    };
                     format!(
-                        "{setting} is {shown}, which {why}. Or leave it unset, and nothing in the admin links there."
+                        "{setting} is {}, which {why}. Or leave it unset, and nothing in the admin links there.",
+                        in_the_log(written)
                     )
                 })
             })

@@ -490,7 +490,7 @@ async fn listed<U: AdminUser>(
     let authors = actor::names::<U>(&authors.into_iter().collect::<Vec<_>>()).await?;
     let filed = match kind {
         Kind::Post => term::filed(&page.iter().map(|listed| listed.id).collect::<Vec<_>>()).await?,
-        Kind::Page => BTreeMap::new(),
+        Kind::Page | Kind::Own(_) => BTreeMap::new(),
     };
     let has_none = |listed: &Listed| filed.get(&listed.id).is_none_or(|filed| filed.categories.is_empty());
     if kind == Kind::Post && page.iter().any(has_none) {
@@ -572,6 +572,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         match self.kind {
             Kind::Post => "Posts",
             Kind::Page => "Pages",
+            Kind::Own(_) => self.kind.name(),
         }
     }
 
@@ -579,6 +580,7 @@ impl<U: AdminUser> Resource for Entries<U> {
         match self.kind {
             Kind::Post => ("post", "posts"),
             Kind::Page => ("page", "pages"),
+            Kind::Own(_) => ("entry", "entries"),
         }
     }
 
@@ -591,12 +593,12 @@ impl<U: AdminUser> Resource for Entries<U> {
     fn columns(&self) -> Vec<Column> {
         let filed: &[Column] = match self.kind {
             Kind::Post => &[Column::new(CATEGORIES, "Categories"), Column::new(TAG_NAMES, "Tags")],
-            Kind::Page => &[],
+            Kind::Page | Kind::Own(_) => &[],
         };
         // The posts have the latest first before anybody sorts them, whatever the view or the search. The pages are a tree.
         let date = Column::new("date", "Date").sortable().highest_first();
         let date = match self.kind {
-            Kind::Post => date.opens_sorted(),
+            Kind::Post | Kind::Own(_) => date.opens_sorted(),
             Kind::Page => date,
         };
 

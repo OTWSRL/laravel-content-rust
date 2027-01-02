@@ -1,4 +1,4 @@
-//! An entry: a post or a page, and how the application's own pages read what is published.
+//! An entry: a post, a page or one of a type that was added, and how the application's own pages read what is published.
 
 use laravel::db::{self, AssertSqlSafe, Builder, Condition, Decode, Driver, IntoCondition, IntoExpr, Row, Selection};
 use laravel::model::{Changes, Draft, Hooks, model};
@@ -7,6 +7,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::few::{Wanted, those_of};
+pub use crate::kind::Kind;
 use crate::on_site::refuse_to_save;
 use crate::reading::carries;
 use crate::rules::{Sight, Standing};
@@ -16,36 +17,6 @@ use crate::when::Zone;
 /// The table every entry lives in, whatever its kind. It carries the package's own prefix, so
 /// an application's `posts` or `pages` table is never in its way.
 pub const TABLE: &str = "content_entries";
-
-/// What kind of content an entry is. It is the `type` column of the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// A post.
-    Post,
-    /// A page.
-    Page,
-}
-
-impl Kind {
-    /// The kind's name in the table and in a slug that has nothing else to be made of: `post`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Post => "post",
-            Self::Page => "page",
-        }
-    }
-
-    /// The name of its screens in the admin, by which another package's
-    /// [`Extension`](otwdesign_admin::Extension) names what it extends: `posts`.
-    pub(crate) const fn screen(self) -> &'static str {
-        match self {
-            Self::Post => "posts",
-            Self::Page => "pages",
-        }
-    }
-}
 
 /// Where an entry stands. A scheduled entry has no status of its own: it is one that is
 /// [`Publish`](Self::Publish) with a date still to come.
@@ -103,7 +74,7 @@ impl Status {
     }
 }
 
-/// A post or a page.
+/// A post, a page, or an entry of a type that was added.
 ///
 /// The admin's screens write entries. The application's own pages read them, through
 /// [`published`] and [`find_published`], which hand out only what the public may see.
@@ -114,7 +85,7 @@ impl Status {
 pub struct Entry {
     /// The entry's key.
     pub id: i64,
-    /// Whether it is a post or a page.
+    /// Whether it is a post, a page or of a type that was added.
     #[column("type")]
     pub kind: Kind,
     /// The title, as plain text.
@@ -336,9 +307,10 @@ impl Words {
     /// as after an import, it then read all posts for the neighbours of one: 18 ms in place of 0.2.
     ///
     /// Nothing is escaped here, and `&'static str` doesn't say so: **only a column of this package's own table and a word
-    /// this package has written itself may be handed in**, of letters and `_`. A quote in one would end the text it stands
-    /// in, and a `*` or a `%` would match any other word. Whatever comes from a request, a row, a setting or an application
-    /// is bound.
+    /// this package has written itself, or a [`Kind`]'s name, may be handed in**, of letters, digits and `_`. A quote in one
+    /// would end the text it stands in, and a `*` or a `%` would match any other word. A type's key is the one word here
+    /// that an application writes, and no kind is made of a key with anything else in it. Whatever comes from a request, a
+    /// row or a setting is bound.
     fn in_the_statement(self, column: &'static str, word: &'static str) -> Option<Condition> {
         let holds = match (driver(), self) {
             (Some(Driver::Sqlite), _) => format!("({column} = '{word}' and {column} glob +'{word}')"),
@@ -872,10 +844,11 @@ mod tests {
     /// On SQLite and PostgreSQL these words stand in a statement as they are ([`Words::in_the_statement`]).
     #[test]
     fn a_kind_and_a_status_are_named_with_letters_and_an_underscore_alone() {
-        // Whoever adds one is told by the compiler to add it here.
+        // Whoever adds one is told by the compiler to add it here. What a key of a type may have in it, `kind` tests.
         let next_kind = |kind| match kind {
             Kind::Post => Some(Kind::Page),
-            Kind::Page => None,
+            Kind::Page => Some(Kind::own("team_members")),
+            Kind::Own(_) => None,
         };
         let next_status = |status| match status {
             Status::Draft => Some(Status::Pending),
@@ -887,7 +860,7 @@ mod tests {
         let kinds = std::iter::successors(Some(Kind::Post), |kind| next_kind(*kind)).map(Kind::name);
         let statuses = std::iter::successors(Some(Status::Draft), |status| next_status(*status)).map(Status::name);
         let names: Vec<&str> = kinds.chain(statuses).collect();
-        assert_eq!(names.len(), 7, "{names:?}");
+        assert_eq!(names.len(), 8, "{names:?}");
         for name in names {
             let plain = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
             assert!(plain && !name.is_empty(), "{name:?}");
