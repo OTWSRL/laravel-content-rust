@@ -1359,7 +1359,7 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | --- | --- | --- |
 | `/` | The latest posts, or a page that was chosen for it | |
 | `/blog/hello` | A post | `CONTENT_POST_ADDRESS="/news/{slug}"` |
-| `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS` |
+| `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS`, and with `/{slug}` it is at its own name alone: `/team` |
 | `/category/news`, `/tag/rust` | The posts of a category and of those below it; the posts with a tag | `CONTENT_CATEGORY_ADDRESS`, `CONTENT_TAG_ADDRESS` |
 | `/docs/install`, `/docs` | An entry of a [type that was added](#content-types), and the list of them | `.at("/docs/{path}")` |
 | `/feed` | The ten latest posts, as RSS | |

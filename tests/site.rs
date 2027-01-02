@@ -385,6 +385,45 @@ async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
     .await
 }
 
+/// The same site with pages that are found by their own slugs, whatever they stand under.
+fn without_what_is_above() -> Application {
+    drawn_by(begun())
+        .with_config(|config, _| {
+            config.section_mut::<ContentConfig>().page_address = Some("/{slug}".to_owned());
+        })
+        .create()
+}
+
+#[laravel::test(app = without_what_is_above)]
+async fn a_page_under_another_is_where_the_site_says_that_its_pages_are(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let about = under(Kind::Page, &people.author, "About", None).await?;
+    let mut team = under(Kind::Page, &people.author, "Team", Some(about.id)).await?;
+    under(Kind::Page, &people.author, "Alice", Some(team.id)).await?;
+
+    let pages = walked(&app).await;
+    for (address, title) in [("/about", "About"), ("/team", "Team"), ("/alice", "Alice")] {
+        let page = pages
+            .get(address)
+            .unwrap_or_else(|| panic!("{address}: {:?}", pages.keys()));
+        assert!(page.contains(&format!("<h1>{title}</h1>")), "{page}");
+    }
+    for (asked, address) in [("/Team/", Some("/team")), ("/about/team", None)] {
+        assert_eq!(leads_to(&app, asked).await.as_deref(), address, "{asked}");
+    }
+
+    // Another slug is another address, and the old one leads there.
+    update!(team {
+        slug: "people",
+        public_slug: Some("people".to_owned())
+    })
+    .await?;
+    assert_eq!(leads_to(&app, "/team").await.as_deref(), Some("/people"));
+    assert!(html(&app, "/people").await.contains("<h1>Team</h1>"));
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn what_is_not_public_is_at_no_address(app: Application) -> laravel::Result<()> {
     let people = people().await?;

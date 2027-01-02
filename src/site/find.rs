@@ -11,7 +11,7 @@ use crate::registry::Type;
 use crate::term::TermKind;
 use crate::when::Zone;
 
-use super::address::{FRONT, File, Named, page_of};
+use super::address::{FRONT, File, Named, page_of, plain};
 use super::engine::Engine;
 use super::facts::{Chosen, Facts, Read};
 use super::feed::{RSS, feed};
@@ -134,12 +134,18 @@ async fn look(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found> {
         let found = match named {
             Named::Term(kind, slug) => term(facts, asked, kind, &slug).await?,
             Named::Entry(kinds, path) => match find_by_path(&kinds, &path).await? {
-                Some(path::Found { entry, path, moved, .. }) if moved => {
-                    // What is here comes before what was here once.
-                    elsewhere = elsewhere.or_else(|| moved_to(facts, &entry, &path));
-                    Found::Nothing
+                Some(path::Found { entry, path, moved, .. }) => {
+                    let there = moved.then(|| moved_to(facts, &entry, &path)).flatten();
+                    // A page under others that is at its own slug alone was found where it is.
+                    let is_here = |there: &String| plain(there).as_deref() == Some(asked.path);
+                    if moved && !there.as_ref().is_some_and(is_here) {
+                        // What is here comes before what was here once.
+                        elsewhere = elsewhere.or(there);
+                        Found::Nothing
+                    } else {
+                        entry_at(facts, asked, entry, &path).await?
+                    }
                 }
-                Some(path::Found { entry, path, .. }) => entry_at(facts, asked, entry, &path).await?,
                 None => Found::Nothing,
             },
             Named::List(kind) => archive(facts, asked, kind).await?,

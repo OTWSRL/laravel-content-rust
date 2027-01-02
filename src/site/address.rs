@@ -10,6 +10,8 @@ use crate::on_site::in_the_log;
 use crate::registry::Registry;
 use crate::term::TermKind;
 
+use super::page::last_part;
+
 pub(crate) const FRONT: &str = "/";
 pub(crate) const FEED: &str = "/feed";
 pub(crate) const SITEMAP: &str = "/sitemap.xml";
@@ -261,6 +263,11 @@ impl Addresses {
     /// another program can have stored one: without a slug, or with a `/` in the slug where that is a single part.
     pub(crate) fn entry(&self, kind: Kind, name: &str) -> Option<String> {
         let address = &self.of_kind(kind)?.address;
+        // Where the address of a page leaves out what it stands under, its own slug leads to it.
+        let name = match kind {
+            Kind::Page if !address.takes_a_path() => last_part(name),
+            _ => name,
+        };
         let is_here = name.split('/').all(is_a_name) && (address.takes_a_path() || !name.contains('/'));
 
         is_here.then(|| address.of(name)).flatten()
@@ -440,6 +447,9 @@ mod tests {
         for lost in ["about/", "/team", "about/../team", "about//team", "about/a\u{85}b"] {
             assert_eq!(site.entry(Kind::Page, lost).as_deref(), None, "{lost:?}");
         }
+        // Without what it stands under, where the site says so.
+        let by_its_slug = addresses(None, Some("/{slug}"));
+        assert_eq!(by_its_slug.entry(Kind::Page, "about/team").as_deref(), Some("/team"));
     }
 
     #[test]
