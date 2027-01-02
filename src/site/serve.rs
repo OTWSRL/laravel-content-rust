@@ -7,6 +7,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use laravel::config::config;
 use laravel::http::header::{CACHE_CONTROL, HeaderValue, LOCATION};
 use laravel::http::{Middleware, Next, Request, StatusCode};
 use laravel::prelude::Response;
@@ -53,6 +54,19 @@ struct Address {
     locale: String,
 }
 
+/// `asked` as whoever asked has written it, which reads as `path`.
+///
+/// Files come first, and where `public` has a folder of that name, whoever asks for `/pictures` is sent to `/pictures/` before the
+/// site hears of it. The page is there then: sent back to its address, they would go round in a circle.
+fn as_written<'a>(asked: &'a str, path: Option<&str>) -> &'a str {
+    let folder = |path: &str| config().app.public_path(path.trim_start_matches('/'));
+
+    match asked.strip_suffix('/') {
+        Some(name) if !name.is_empty() && path.is_some_and(|path| folder(path).is_dir()) => name,
+        _ => asked,
+    }
+}
+
 /// Where `request` asked for the site, where that isn't what the application says of itself.
 fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
     Some(request.origin()).filter(|origin| *origin != engine.addresses.absolute(""))
@@ -60,9 +74,11 @@ fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
 
 impl Address {
     fn of(request: &Request) -> Self {
+        let path = plain(request.path());
+
         Self {
-            written: request.path().to_owned(),
-            path: plain(request.path()),
+            written: as_written(request.path(), path.as_deref()).to_owned(),
+            path,
             number: page_in(request.uri().query()),
             locale: lang::locale(),
         }

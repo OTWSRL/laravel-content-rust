@@ -1369,7 +1369,11 @@ A site that names no theme has none of this: no address, no screen, no query, an
 - **The application comes first.** The theme answers where no route and no file in `public/` does, so a shop, a form or a page
   that no theme knows is a route as ever (`what_the_host_and_its_files_answer_stays_theirs`). A new application has a route for
   `/`, a `public/robots.txt`, and maybe a fallback: take out those that the theme is to answer. `make:theme` and `theme:check`
-  name them.
+  name them. A folder in `public/` with the name of a page is no harm: the page is there (`a_file_in_public_comes_before_what_the_site_has_there`).
+- **What runs in front of the whole application runs in front of these pages too:** the global middleware,
+  `middleware.append(..)`. So that is where a header for security belongs, or the word (nonce) of a Content Security Policy. The
+  `web` group doesn't run here: it gives each visitor a session and a cookie
+  (`what_runs_in_front_of_everything_runs_in_front_of_the_pages_too`).
 - **Each page has one address.** `/Blog/Hello/` leads to `/blog/hello`, and a page that is asked for by its last name alone to its
   whole path (`a_page_has_one_address_and_every_other_spelling_leads_there`). [An address that an entry had
   before](#an-address-that-an-entry-had-before) leads to the one it has now.
