@@ -116,12 +116,12 @@ async fn the_database_ends_what_takes_too_long() -> laravel::Result<()> {
     .await
 }
 
-/// Four look at a time, sixteen wait for a moment, and whoever comes after those is told at once. Pages are read meanwhile.
+/// Four look at a time, sixty-four wait for a moment, and whoever comes after those is told at once. Pages are read meanwhile.
 #[laravel::test]
 async fn only_a_few_search_at_a_time() -> laravel::Result<()> {
     with_connections("content_search_at_once", "10", async |_| {
         let in_the_way = InTheWay::of_every_search().await?;
-        let searches: Vec<_> = (0..25)
+        let searches: Vec<_> = (0..73)
             .map(|_| {
                 task::spawn(async {
                     let began = Instant::now();
@@ -147,7 +147,7 @@ async fn only_a_few_search_at_a_time() -> laravel::Result<()> {
         }
         took.sort_unstable();
         let (at_once, waited) = took.split_at(5);
-        let (waited, looked) = waited.split_at(16);
+        let (waited, looked) = waited.split_at(64);
         assert!(at_once.iter().all(|took| *took < 600), "{took:?}");
         assert!(waited.iter().all(|took| (1_900..2_900).contains(took)), "{took:?}");
         assert!(looked.iter().all(|took| (2_900..5_200).contains(took)), "{took:?}");
