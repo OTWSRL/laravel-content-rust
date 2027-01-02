@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use otwdesign_admin::{AdminConfig, filter_html};
+use otwdesign_admin::filter_html;
 
 use crate::registry::Type;
 
@@ -30,8 +30,6 @@ pub(crate) struct Engine {
     pub(crate) names: Names,
     /// What other packages put at the places of its pages.
     pub(crate) places: Vec<Placed>,
-    /// Where the admin is, for the Edit links.
-    pub(crate) admin: AdminConfig,
     /// What the cookie is called that a browser with a session has.
     pub(crate) session: String,
     /// Whether the scripts of a text run, as in WordPress.

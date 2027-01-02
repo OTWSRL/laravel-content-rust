@@ -81,7 +81,7 @@ pub(crate) struct Chosen {
 pub(crate) struct Facts {
     pub(crate) engine: Arc<Engine>,
     /// Where everything else is asked for that a page shows.
-    pub(crate) source: Source,
+    pub(crate) source: Arc<dyn Source>,
     pub(crate) settings: Settings,
     pub(crate) front: Option<Chosen>,
     pub(crate) posts: Option<Chosen>,

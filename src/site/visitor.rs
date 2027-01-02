@@ -9,20 +9,19 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::auth::Auth;
+use laravel::config::config;
 use laravel::http::header::{COOKIE, HeaderMap, HeaderValue};
 use laravel::http::{Next, Request};
 use laravel::prelude::Response;
 use laravel::task;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, AdminUser, has_passed_sign_in_step};
+use otwdesign_admin::{Access, AdminConfig, AdminUser, has_passed_sign_in_step};
 use tokio::sync::oneshot;
 
 use crate::actor::Actor;
 use crate::brief::Brief;
 use crate::entry::{Kind, Status};
 use crate::rules::{Editing, Standing};
-
-use super::engine::Engine;
 
 /// The cookie by which a browser signs in again once its session is over. It isn't used here: other code listens for that
 /// somebody has signed in, and would be told so at every page they look at.
@@ -106,15 +105,15 @@ fn without(headers: &HeaderMap, name: &str) -> Option<HeaderValue> {
 impl<U: AdminUser> Visit<U> {
     /// The address of the form of each of `entries` that whoever is signed in may edit. It is empty for everybody else, and
     /// where it can't be found out: a page that everybody may see is shown to them too then.
-    pub(crate) async fn forms(&self, engine: &Engine, entries: &[Brief]) -> BTreeMap<i64, String> {
-        self.editable(engine, entries).await.unwrap_or_else(|error| {
+    pub(crate) async fn forms(&self, entries: &[Brief]) -> BTreeMap<i64, String> {
+        self.editable(entries).await.unwrap_or_else(|error| {
             tracing::error!("Content: whether somebody may edit what they look at can't be read: {error:#}");
 
             BTreeMap::new()
         })
     }
 
-    async fn editable(&self, engine: &Engine, entries: &[Brief]) -> laravel::Result<BTreeMap<i64, String>> {
+    async fn editable(&self, entries: &[Brief]) -> laravel::Result<BTreeMap<i64, String>> {
         let Some(user) = self.auth.user().await? else {
             return Ok(BTreeMap::new());
         };
@@ -123,6 +122,8 @@ impl<U: AdminUser> Visit<U> {
             return Ok(BTreeMap::new());
         }
         let actor = Actor::with(access)?;
+        let config = config();
+        let admin = config.section::<AdminConfig>();
         let mut rules: BTreeMap<Kind, Editing> = BTreeMap::new();
         let mut forms = BTreeMap::new();
         for entry in entries {
@@ -139,7 +140,7 @@ impl<U: AdminUser> Visit<U> {
             let standing = Standing::of(entry.author_id, Status::Publish, None, Some(entry.published_at), true);
             if editing.may_edit(&standing) {
                 let form = format!("{}/{}/edit", entry.kind.screen(), entry.id);
-                forms.insert(entry.id, engine.admin.url(&form));
+                forms.insert(entry.id, admin.url(&form));
             }
         }
 

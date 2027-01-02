@@ -18,7 +18,7 @@ use super::feed::{RSS, feed};
 use super::mark;
 use super::page::{Listed, Page, Shown, What};
 use super::sitemap::{TEXT, XML, robots, sitemap};
-use super::source::{Source, by_its_slug, in_their_order};
+use super::source::{Database, by_its_slug, in_their_order};
 use super::stored;
 use super::template_box::chosen_for;
 use super::tree::Node;
@@ -62,7 +62,7 @@ pub(crate) async fn facts(engine: &Arc<Engine>, mark: i64) -> laravel::Result<Ar
 
     Ok(Arc::new(Facts {
         engine: Arc::clone(engine),
-        source: Source::Database(Arc::clone(&engine.names)),
+        source: Arc::new(Database(Arc::clone(&engine.names))),
         // One page can't be both: it is the front page then, as in WordPress.
         posts: posts.filter(|posts| front.as_ref().is_some_and(|front| front.id != posts.id)),
         front,

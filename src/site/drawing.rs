@@ -221,8 +221,7 @@ impl Drawing {
             self.known().trees.learn(vec![kind], |_| Arc::clone(&tree));
         }
         for id in self.take(|known| known.beside.asked(), &mut asked) {
-            let shown = self.page.entry.as_ref().and_then(|entry| entry.stored.as_ref());
-            let beside = match shown {
+            let beside = match &self.page.entry {
                 Some(shown) => source.beside(facts, shown).await?,
                 None => [None, None],
             };

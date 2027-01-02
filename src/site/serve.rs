@@ -299,7 +299,7 @@ async fn for_this_visitor<U: AdminUser>(
 
     in_its_session::<U, _>(request, next, async |visit| {
         let forms = match &visit {
-            Some(visit) if asks_who => visit.forms(engine, &kept.editable).await,
+            Some(visit) if asks_who => visit.forms(&kept.editable).await,
             _ => std::collections::BTreeMap::new(),
         };
         let mut page = Arc::clone(kept);

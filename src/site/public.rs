@@ -12,7 +12,7 @@ use laravel::container::{Container, Registrar};
 use laravel::cookie::EncryptCookies;
 use laravel::session::StartSession;
 use laravel::view::minijinja::Environment;
-use otwdesign_admin::{AdminConfig, AdminUser, RegistersAdmin as _, SiteAddress};
+use otwdesign_admin::{AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
 use crate::capability::EDIT_THEME_OPTIONS;
@@ -102,7 +102,7 @@ impl<U: AdminUser> Public for Site<U> {
 }
 
 /// Lets a template of the theme name another as the theme's folder has it: `{% extends "layout.html" %}`.
-fn names_within_the_theme(environment: &mut Environment<'static>) {
+pub(crate) fn names_within_the_theme(environment: &mut Environment<'static>) {
     environment.set_path_join_callback(|name, from| {
         let in_the_theme = from.strip_prefix(THEME).is_some_and(|rest| rest.starts_with("::"));
         if in_the_theme && !name.contains("::") {
@@ -136,7 +136,6 @@ async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> l
         types,
         names: Arc::new(|ids| Box::pin(async move { names::<U>(&ids).await })),
         places: registry.site.places.clone(),
-        admin: app.config().section::<AdminConfig>().clone(),
         session: app.config().session.cookie.clone(),
         scripts,
         name: config().app.name.clone(),
