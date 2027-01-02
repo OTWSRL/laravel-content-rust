@@ -43,9 +43,13 @@ impl Tree {
         }
     }
 
-    /// Those that stand under no other.
-    pub(crate) fn top(&self) -> impl Iterator<Item = &Node> {
-        self.0.iter().filter(|node| node.level == 0)
+    /// Those that stand right below `parent`, or under no other where there is none.
+    pub(crate) fn right_below(&self, parent: Option<i64>) -> impl Iterator<Item = &Node> {
+        let below = parent.map_or(&self.0[..], |parent| self.below(parent));
+        // The first one stands as high as any.
+        let level = below.first().map(|first| first.level);
+
+        below.iter().filter(move |node| Some(node.level) == level)
     }
 
     fn place(&self, id: i64) -> Option<usize> {
@@ -196,7 +200,12 @@ mod tests {
         assert_eq!(beside(4), [Some(3), Some(5)]);
         assert_eq!(beside(5), [Some(4), None]);
         assert_eq!(beside(99), [None, None]);
-        assert_eq!(tree.top().map(|node| node.id).collect::<Vec<_>>(), [1, 5]);
+
+        let right_below = |parent| tree.right_below(parent).map(|node| node.id).collect::<Vec<_>>();
+        assert_eq!(right_below(None), [1, 5]);
+        assert_eq!(right_below(Some(1)), [2, 4], "those below them stand in between");
+        assert_eq!(right_below(Some(2)), [3]);
+        assert_eq!((right_below(Some(5)), right_below(Some(99))), (vec![], vec![]));
     }
 
     #[test]

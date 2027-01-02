@@ -603,7 +603,8 @@ fn add<T>(all: &mut Vec<T>, one: T, is_the_same: impl Fn(&T, &T) -> bool) {
 }
 
 /// The types of content that the theme in `folder` has templates for and that aren't among those of a site: `docs` for
-/// `single-docs.html`. Without a site, those that it lists are there too.
+/// `single-docs.html`. Without a site, those that it lists are there too. The entries of one stand under each other where the
+/// theme asks for what is below one of them.
 fn types_in(folder: &Folder, of_the_site: Option<&[ContentType]>) -> Vec<ContentType> {
     let mut keys: BTreeSet<String> = BTreeSet::new();
     for name in folder.templates.keys() {
@@ -612,9 +613,9 @@ fn types_in(folder: &Folder, of_the_site: Option<&[ContentType]>) -> Vec<Content
         let of_all = name.strip_prefix("archive-");
         keys.extend(of_an_entry.into_iter().chain(of_all).map(str::to_owned));
     }
+    let lists = || folder.templates.values().flat_map(|template| template.calls("latest"));
     if of_the_site.is_none() {
-        let lists = folder.templates.values().flat_map(|template| template.calls("latest"));
-        keys.extend(lists.filter_map(|list| list.named("type").map(str::to_owned)));
+        keys.extend(lists().filter_map(|list| list.named("type").map(str::to_owned)));
     }
     let is_there =
         |key: &str| matches!(key, "post" | "page") || of_the_site.unwrap_or_default().iter().any(|of| of.key == key);
@@ -632,13 +633,16 @@ fn types_in(folder: &Folder, of_the_site: Option<&[ContentType]>) -> Vec<Content
                 let taken = folder.taken_by(name);
 
                 taken.iter().any(|template| {
-                    ["here.tree", "entry.children"]
-                        .iter()
-                        .any(|chain| template.line_of(chain).is_some())
+                    let chains = ["here.tree", "entry.children"];
+                    let mut lists = template.calls("latest").into_iter();
+
+                    chains.iter().any(|chain| template.line_of(chain).is_some())
+                        || lists.any(|list| list.has("parent") && list.named("type").is_none())
                 })
             });
+            let is_asked_below = lists().any(|list| list.has("parent") && list.named("type") == Some(&*key));
 
-            a_type(&key, asks_for_the_tree)
+            a_type(&key, asks_for_the_tree || is_asked_below)
         })
         .collect()
 }
@@ -656,4 +660,34 @@ fn a_type(key: &str, is_nested: bool) -> Option<ContentType> {
     };
 
     registry.add(of.clone()).map(|_| of)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::template::Template;
+    use super::*;
+
+    #[test]
+    fn a_type_is_nested_where_the_theme_asks_for_what_is_below_its_entries() {
+        for (path, source, nested) in [
+            ("single-docs.html", "{{ entry.title }}", false),
+            ("single-docs.html", "{{ entry.children }}", true),
+            ("archive-docs.html", "{{ here.tree }}", true),
+            ("single-docs.html", "{{ latest(3, parent=entry) }}", true),
+            (
+                "single-docs.html",
+                "{{ latest(3, type=\"page\", parent=entry) }}",
+                false,
+            ),
+            ("index.html", "{{ latest(3, type=\"docs\") }}", false),
+            ("index.html", "{{ latest(3, type=\"docs\", parent=entry) }}", true),
+        ] {
+            let mut folder = Folder::default();
+            folder.templates.insert(path.to_owned(), Template::read(path, source));
+            let types = types_in(&folder, None);
+            let found: Vec<(&str, bool)> = types.iter().map(|of| (of.key, of.nested)).collect();
+
+            assert_eq!(found, [("docs", nested)], "{path}: {source}");
+        }
+    }
 }

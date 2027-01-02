@@ -99,6 +99,11 @@ impl Call<'_> {
     pub(super) fn named(&self, name: &str) -> Option<&str> {
         self.given.iter().find(|(there, _)| *there == Some(name))?.1.as_deref()
     }
+
+    /// Whether something is given as `name`, whatever it is.
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.given.iter().any(|(there, _)| *there == Some(name))
+    }
 }
 
 impl Template {
@@ -777,7 +782,7 @@ mod tests {
     fn what_a_function_is_given_is_read_where_it_is_a_text() {
         let page = read(
             "{{ __(\"Older \\\"posts\\\"\") }}\n{{ trans_choice(pagination.total, \"one\", \"many\", name=f(1, 2)) }}\n\
-             {% for post in latest(3, type='docs') %}{{ x.__(\"no\") }}{{ __ }}{{ __(words) }}{% endfor %}",
+             {% for post in latest(3, type='docs', parent=entry) %}{{ x.__(\"no\") }}{{ __ }}{{ __(words) }}{% endfor %}",
         );
 
         let words = page.calls("__");
@@ -790,7 +795,10 @@ mod tests {
             (None, Some("many"), 2)
         );
         assert_eq!(counted.named("name"), None);
-        assert_eq!(page.calls("latest")[0].named("type"), Some("docs"));
+        let latest = &page.calls("latest")[0];
+        assert_eq!(latest.named("type"), Some("docs"));
+        assert!(latest.has("type") && latest.has("parent") && !latest.has("tag"));
+        assert_eq!(latest.named("parent"), None, "it is no text");
     }
 
     #[test]

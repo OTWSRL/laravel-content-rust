@@ -193,8 +193,8 @@ pub(crate) fn functions(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
 
 const IMAGE: &str = "`image(entry.image)`, and after the picture `sizes`, `class`, `eager` and `alt` by name: \
                      `image(entry.image, class=\"wide\")`";
-const LATEST: &str =
-    "`latest(3)`, and after the number `category`, `tag` or `type` by name: `latest(3, category=\"news\")`";
+const LATEST: &str = "`latest(3)`, and after the number `category`, `tag`, `type` or `parent` by name: \
+                      `latest(3, category=\"news\")`";
 const WORDS: &str =
     "`__(\"Older posts\")`, and after the words what is put into them by name: `__(\"By :name\", name=entry.author)`";
 const COUNTED: &str = "`trans_choice(pagination.total, \":count post\", \":count posts\")`: the number first";
@@ -229,33 +229,39 @@ fn given_by_name(values: &Kwargs) -> Result<Vec<(&str, String)>, Error> {
         .collect()
 }
 
-/// `latest(3, category="news")`.
+/// `latest(3, category="news")`, and `latest(6, type="page", parent=entry)`.
 fn latest(drawing: &Arc<Drawing>, most: u64, which: &Kwargs) -> Result<Value, Wrong> {
     let (category, tag): (Option<String>, Option<String>) = (which.get("category")?, which.get("tag")?);
-    let kind: Option<&str> = which.get("type")?;
+    let asked: Option<&str> = which.get("type")?;
+    let parent = parent(which)?;
     which.assert_all_used()?;
     if most > MOST {
         return Err(Wrong::told(format!(
             "`latest({most})` is too many for one page: {MOST} are the most"
         )));
     }
-    let kind = match kind {
+    let kind = match asked.or(parent.as_ref().map(|(_, of)| &**of)) {
         None => Kind::Post,
-        Some(name) => {
-            let known = drawing.facts.engine.types.iter().map(|of| of.kind);
-            let known: Vec<Kind> = known
-                .filter(|kind| drawing.facts.engine.addresses.shows(*kind))
-                .collect();
-
-            *known.iter().find(|kind| kind.name() == name).ok_or_else(|| {
-                let names = super::definition::listed(known.iter().map(|kind| kind.name()));
-                Wrong::told(format!("the site has no type of content `{name}`. It has: {names}"))
-            })?
-        }
+        Some(name) => of_the_site(drawing, name)?,
     };
     if kind != Kind::Post && (category.is_some() || tag.is_some()) {
-        let why = "only posts are in categories and have tags: leave out `category` and `tag`, or `type`";
+        let why = "only posts are in categories and have tags, and they stand under no other: leave out `category` and \
+                   `tag`, or `type` and `parent`";
         return Err(Wrong::told(why));
+    }
+    if let Some((_, of)) = &parent {
+        let has_some_below = drawing.facts.stands_under_others(kind);
+        if asked.is_some() && !has_some_below {
+            return Err(Wrong::told(format!(
+                "no `{}` stands under another entry: leave out `parent`, or ask for a type whose entries do, such as \
+                 `type=\"page\"`",
+                kind.name()
+            )));
+        }
+        // One template can be for entries that have others below them and for those that never do.
+        if !has_some_below || of != kind.name() {
+            return Ok(drawing.entries(&[]));
+        }
     }
 
     Ok(drawing.latest(&Latest {
@@ -263,5 +269,40 @@ fn latest(drawing: &Arc<Drawing>, most: u64, which: &Kwargs) -> Result<Value, Wr
         kind,
         category,
         tag,
+        parent: parent.map(|(id, _)| id),
     }))
+}
+
+/// The type of content `name` of the site, where its entries have a page each.
+fn of_the_site(drawing: &Drawing, name: &str) -> Result<Kind, Wrong> {
+    let engine = &drawing.facts.engine;
+    let known = engine.types.iter().map(|of| of.kind);
+    let known: Vec<Kind> = known.filter(|kind| engine.addresses.shows(*kind)).collect();
+
+    known.iter().copied().find(|kind| kind.name() == name).ok_or_else(|| {
+        let names = super::definition::listed(known.iter().map(|kind| kind.name()));
+
+        Wrong::told(format!("the site has no type of content `{name}`. It has: {names}"))
+    })
+}
+
+/// The id and the type of the entry that stands behind `parent=`.
+fn parent(which: &Kwargs) -> Result<Option<(i64, String)>, Wrong> {
+    if !which.has("parent") {
+        return Ok(None);
+    }
+    let parent: Value = which.get("parent")?;
+    if parent.is_undefined() || parent.is_none() {
+        let why = "what `latest(..)` is given as `parent` isn't on this page. Where a template is for other pages too, ask \
+                   first: `{% if entry %}`";
+        return Err(Wrong::told(why));
+    }
+    let part = |name| parent.get_attr(name).unwrap_or_default();
+
+    match (part("id").as_i64(), part("type").as_str()) {
+        (Some(id), Some(of)) => Ok(Some((id, of.to_owned()))),
+        _ => Err(Wrong::told(
+            "`parent` is an entry itself: `latest(6, type=\"page\", parent=entry)`",
+        )),
+    }
 }

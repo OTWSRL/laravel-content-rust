@@ -1,0 +1,5 @@
+{# Each of these is called from another file, and knows the page that is drawn there. #}
+{% macro of(list) %}{% for one in list %}[{{ one.title }} > {{ one.url }} | {{ one.excerpt }} | {{ "a picture" if one.image }}]{% endfor %}{% endmacro %}
+{% macro categories(list) %}{% for one in list %}[{{ one.name }} > {{ one.url }}{{ categories(one.children) }}]{% endfor %}{% endmacro %}
+{% macro tags(list) %}{% for one in list %}[{{ one.name }} > {{ one.url }}]{% endfor %}{% endmacro %}
+{% macro page() %}{{ site.title }} | {{ here.kind }} | {{ __("Older posts") }} | {{ asset("lists.css") }}{% endmacro %}

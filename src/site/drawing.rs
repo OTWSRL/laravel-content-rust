@@ -538,7 +538,7 @@ impl Drawing {
             tree.above(entry.brief.id).iter().map(|node| node.id).collect()
         });
 
-        tree.top()
+        tree.right_below(None)
             .map(|node| given::a_page(self, (node.id, &node.title, &node.url), &above))
             .collect()
     }

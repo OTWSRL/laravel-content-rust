@@ -26,13 +26,15 @@ const START: i64 = 8_000;
 /// How many files the library is asked for at once.
 const FILES: usize = 200;
 
-/// The latest entries a template asks for: `latest(3, category="news")`.
+/// The entries a template asks for: `latest(3, category="news")`, and `latest(6, type="page", parent=entry)`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Latest {
     pub(crate) most: u64,
     pub(crate) kind: Kind,
     pub(crate) category: Option<String>,
     pub(crate) tag: Option<String>,
+    /// Those right below this one, of a type whose entries stand under each other.
+    pub(crate) parent: Option<i64>,
 }
 
 /// What is read, once it is there.
@@ -196,7 +198,10 @@ impl Source for Database {
         Box::pin(async move {
             if facts.stands_under_others(latest.kind) {
                 let tree = facts.tree(latest.kind).await?;
-                let first: Vec<&Node> = tree.top().take(usize::try_from(latest.most)?).collect();
+                let first: Vec<&Node> = tree
+                    .right_below(latest.parent)
+                    .take(usize::try_from(latest.most)?)
+                    .collect();
 
                 return in_their_order(latest.kind, &first).await;
             }

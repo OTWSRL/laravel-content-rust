@@ -201,6 +201,19 @@ impl MadeUp {
             .flatten()
             .filter(move |made| ids.contains(&made.brief.id))
     }
+
+    fn as_a_tree(&self, facts: &Facts, kind: Kind) -> Tree {
+        self.of_kind(kind)
+            .iter()
+            .map(|made| Node {
+                id: made.brief.id,
+                title: made.brief.title.clone(),
+                url: made.listed(facts).url,
+                updated_at: Some(made.brief.updated_at),
+                level: made.level,
+            })
+            .collect()
+    }
 }
 
 /// The category at `place` among all of them, and how many it is under.
@@ -422,27 +435,19 @@ impl Source for MadeUp {
     }
 
     fn tree<'a>(&'a self, facts: &'a Facts, kind: Kind) -> Reading<'a, Tree> {
-        let nodes = self.of_kind(kind).iter().map(|made| Node {
-            id: made.brief.id,
-            title: made.brief.title.clone(),
-            url: made.listed(facts).url,
-            updated_at: Some(made.brief.updated_at),
-            level: made.level,
-        });
-
-        ready(nodes.collect())
+        ready(self.as_a_tree(facts, kind))
     }
 
     /// Whatever category or tag is asked for, it has posts here: a theme can't know which ones a site has.
     fn latest<'a>(&'a self, facts: &'a Facts, latest: &'a Latest) -> Reading<'a, Vec<Listing>> {
-        let is_nested = self.nested.contains(&latest.kind);
-        let found = self
-            .of_kind(latest.kind)
-            .iter()
-            .filter(|made| !is_nested || made.level == 0)
-            .take(up_to(latest.most));
+        let (all, most) = (self.of_kind(latest.kind), up_to(latest.most));
+        if !self.nested.contains(&latest.kind) {
+            return ready(all.iter().take(most).map(|made| made.listed(facts)).collect());
+        }
+        let tree = self.as_a_tree(facts, latest.kind);
+        let found: Vec<i64> = tree.right_below(latest.parent).take(most).map(|node| node.id).collect();
 
-        ready(found.map(|made| made.listed(facts)).collect())
+        ready(self.found(&found).map(|made| made.listed(facts)).collect())
     }
 
     fn categories(&self) -> Reading<'_, Vec<(Term, usize)>> {

@@ -33,4 +33,4 @@ wide.html:9: there is no filter `uper`
 wide.html:10: there is no function `lates`. A theme has: __, absolute, after_entry, asset, before_entry, categories, csp_nonce, foot, head, image, latest, tags, trans_choice
 wide.html:10: there is no test `od`
 wide.html:11: nobody gives this template a `titel`. Every template has: entries, entry, here, menus, pagination, search, site, term, theme. Others are what `set`, `for` and `with` name
-wide.html:12: `latest` is a function. It is written `latest(3)`, and after the number `category`, `tag` or `type` by name: `latest(3, category="news")`
+wide.html:12: `latest` is a function. It is written `latest(3)`, and after the number `category`, `tag`, `type` or `parent` by name: `latest(3, category="news")`

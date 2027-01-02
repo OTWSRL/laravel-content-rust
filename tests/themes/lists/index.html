@@ -1,0 +1,34 @@
+{% import "parts/lines.html" as lines -%}
+<!doctype html>
+<html lang="{{ site.language }}" dir="{{ site.direction }}">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{ head() }}
+<link rel="stylesheet" href="{{ asset("lists.css") }}">
+</head>
+<body class="{{ here.classes }}">
+<h1>{{ here.title }}</h1>
+macro: {{ lines.page() }}
+latest: {{ lines.of(latest(2)) }}
+news: {{ lines.of(latest(3, category="news")) }}
+rust: {{ lines.of(latest(3, tag="rust")) }}
+docs: {{ lines.of(latest(3, type="docs")) }}
+categories: {{ lines.categories(categories()) }}
+tags: {{ lines.tags(tags(2)) }}
+{% if entry -%}
+below: {{ lines.of(latest(3, parent=entry)) }}
+docs below: {{ lines.of(latest(3, type="docs", parent=entry)) }}
+pages below: {{ lines.of(latest(3, type="page", parent=entry)) }}
+{{ before_entry() }}
+{{ entry.body }}
+{{ after_entry() }}
+{% endif -%}
+{% for entry in entries -%}
+<h2><a href="{{ entry.url }}">{{ entry.title }}</a></h2>
+{% endfor -%}
+{% if pagination and pagination.next -%}
+<a href="{{ pagination.next }}">{{ __("Older posts") }}</a>
+{% endif -%}
+{{ foot() }}
+</body>
+</html>
