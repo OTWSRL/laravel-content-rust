@@ -207,6 +207,43 @@ async fn an_earlier_version_brings_its_words_back() -> laravel::Result<()> {
     .await
 }
 
+/// What is typed is kept a few times a minute, and each save keeps what was there before it. Neither is what visitors read.
+#[laravel::test]
+async fn what_is_typed_and_what_was_there_before_is_not_looked_in() -> laravel::Result<()> {
+    let app = searching([]).create();
+    app.scope(async || {
+        account_as("Eve", "editor").await?;
+        let eve = enter(&app, "Eve").await;
+        let saved = [("title", "Garden"), ("body", "<p>A rose</p>"), ("status", "publish")];
+        add(&app, &eve, "posts", &saved).await.assert_added("posts");
+        let id = key("Garden").await?;
+        let asked = asked_of_the_table();
+        for (number, body) in ["<p>A tulip</p>", "<p>A tulip, an iris</p>"].into_iter().enumerate() {
+            typed(&app, &eve, "posts", id, ["Garden and pond", body, ""])
+                .await
+                .assert_ok();
+            assert_eq!(asked(), Vec::<String>::new(), "autosave {number}");
+        }
+        assert_eq!(db::table("content_autosaves").count().await?, 1);
+        assert_eq!(
+            (
+                having_word("rose").await?,
+                having_word("tulip").await?,
+                having_word("pond").await?
+            ),
+            (vec![id], vec![], vec![])
+        );
+
+        let saved = [("title", "Garden"), ("body", "<p>A daisy</p>"), ("status", "publish")];
+        save(&app, &eve, "posts", id, &saved).await.assert_redirect();
+        assert_eq!(db::table("content_revisions").count().await?, 1);
+        assert_eq!((having_word("rose").await?, rows().await?), (vec![], vec![id]));
+
+        Ok(())
+    })
+    .await
+}
+
 #[laravel::test]
 async fn what_a_program_writes_is_written_with_it() -> laravel::Result<()> {
     let app = searching([nested_docs(), ContentType::new("parts", "Parts").searchable(false)]).create();
