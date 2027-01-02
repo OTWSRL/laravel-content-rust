@@ -74,6 +74,64 @@ async fn refuses_none_any_more() -> laravel::Result<()> {
     run("drop trigger refuses".to_owned()).await
 }
 
+/// The newest are read first, and a table that is filled from its end on can come out twice as large as it has to be.
+#[laravel::test]
+async fn the_table_is_filled_without_gaps() -> laravel::Result<()> {
+    if !matches!(driver().as_str(), "mysql" | "mariadb") {
+        return Ok(());
+    }
+    with_any_host(
+        "content_search_no_gaps",
+        content(Search::new(), []),
+        |app| app,
+        async |app| {
+            let ada = account_as("Ada", "administrator").await?;
+            let many: i64 = 600;
+            for from in (0..many).step_by(50) {
+                let bodies = (from..from + 50).map(|n| {
+                    let words: Vec<String> = (0..350).map(|word| format!("w{n}x{word}")).collect();
+                    (n, words.join(" "))
+                });
+                let values: Vec<String> = bodies
+                    .map(|(n, body)| {
+                        format!(
+                            "('post', 'Post {n}', 'post-{n}', 'post-{n}', '<p>{body}</p>', '', 'publish', {}, 0, now(), 202601, now(), now())",
+                            ada.id
+                        )
+                    })
+                    .collect();
+                run(format!(
+                    "insert into content_entries (type, title, slug, public_slug, body, excerpt, status, author_id, menu_order, \
+                     published_at, month, created_at, updated_at) values {}",
+                    values.join(", ")
+                ))
+                .await?;
+            }
+            let (code, said) = filled(app, "content:search").await;
+            assert_eq!(code, 0, "{said}");
+            run("create table in_order (entry_id bigint unsigned primary key, made_of varchar(32) character set ascii, \
+                 words mediumtext character set ascii) engine = innodb"
+                .to_owned())
+            .await?;
+            run("insert into in_order select entry_id, made_of, words from content_search order by entry_id".to_owned()).await?;
+            run("analyze table in_order, content_search".to_owned()).await?;
+            let bytes = async |table: &'static str| {
+                db::table("information_schema.tables")
+                    .filter(db::raw!("table_schema = database() and table_name = {table}"))
+                    .pluck::<i64>(db::raw!("cast(data_length as signed)"))
+                    .await
+            };
+            let (filled, in_order) = (bytes("content_search").await?[0], bytes("in_order").await?[0]);
+            assert_eq!(rows().await?.len(), 600);
+            assert!(in_order > 1_500_000, "{in_order}");
+            assert!(filled < in_order * 5 / 4, "{filled} against {in_order}");
+
+            Ok(())
+        },
+    )
+    .await
+}
+
 /// The migration of its table is there once the search is switched on, so whoever ran `migrate` before that has no such table. Until
 /// it has run, what needs the table is an error with nothing changed.
 #[laravel::test]

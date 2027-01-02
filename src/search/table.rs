@@ -86,15 +86,24 @@ pub(crate) async fn content_changed(event: Event<ContentChanged>) -> laravel::Re
     // Whoever tells of what it wrote past the model may have no transaction open, and between a read and what is written of it
     // somebody else could save the entry.
     if db::in_transaction()? {
-        write(&event.ids, &searched).await
+        write(&event.ids, &searched, Order::Rising).await
     } else {
-        db::transaction(async |_| write(&event.ids, &searched).await).await
+        db::transaction(async |_| write(&event.ids, &searched, Order::Rising).await).await
     }
+}
+
+/// The order that a change writes its rows in, by their keys. MySQL and MariaDB leave a page half empty for a row that comes
+/// before the last one written, unless that one came before the last as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    Rising,
+    /// For who goes through all entries, the newest first.
+    Falling,
 }
 
 /// Brings the rows of the entries `ids` in step with what those say, inside a change: a row for each that is published and of a type
 /// that is `searched`, and none for any other.
-pub(crate) async fn write(ids: &[i64], searched: &[Kind]) -> laravel::Result<()> {
+pub(crate) async fn write(ids: &[i64], searched: &[Kind], order: Order) -> laravel::Result<()> {
     for ids in ids.chunks(AT_ONCE) {
         // Held: what is written below is what they say until this change ends.
         let texts: Vec<Text> = texts(ids).shared_lock().get().await?;
@@ -104,8 +113,11 @@ pub(crate) async fn write(ids: &[i64], searched: &[Kind]) -> laravel::Result<()>
         if !others.is_empty() {
             forget(others.iter().map(|text| text.id).collect()).await?;
         }
-        let rows: Vec<(i64, Kept)> = found.iter().map(|text| (text.id, text.kept())).collect();
+        let mut rows: Vec<(i64, Kept)> = found.iter().map(|text| (text.id, text.kept())).collect();
         drop(found);
+        if order == Order::Falling && holds_what_it_passes() {
+            rows.reverse();
+        }
         keep(rows).await?;
     }
 
