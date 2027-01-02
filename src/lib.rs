@@ -89,7 +89,7 @@ pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_t
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
-pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
+pub use site::{Heading, PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, headings, in_theme, redraw_pages};
 pub use term::TermKind;
 pub use terms::Terms;
 

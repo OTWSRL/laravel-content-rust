@@ -1050,6 +1050,8 @@ For posts and pages, and for a type of another package's, the application says i
   moment belongs to the database, or to a listener inside the change.
 - **Nobody asks it** about what is kept while somebody types, about the actions of the list, or about what a program writes
   (`it_is_asked_of_nothing_else`).
+- **A link to a heading** leads somewhere when `headings(&entry.body)` has one with that `id`. Those are the ids that the pages of a
+  [theme](#a-theme-draws-the-site) have: a heading's own, or one that is made of its words.
 - **Where it fails nothing is saved,** and the log says why.
 
 ## Categories and tags

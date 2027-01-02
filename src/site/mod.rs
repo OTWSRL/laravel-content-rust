@@ -46,6 +46,7 @@ mod xml;
 
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
+pub use html::{Heading, headings};
 pub(crate) use make::MakeTheme;
 pub use mark::redraw_pages;
 pub use own::in_theme;
