@@ -60,7 +60,7 @@ impl Menu {
         let registry = laravel::resolve::<Registry>().await?;
         let places = places::all(&registry).await?;
         if !places.iter().any(|place| place.name == self.place) {
-            return Err(unknown(&self.place));
+            return Err(laravel::Error::msg(no_place(&self.place)));
         }
         let menus = match &registry.menus.theme {
             Some(theme) => theme.menus().await?,
@@ -84,12 +84,13 @@ impl IntoFuture for Menu {
     }
 }
 
-fn unknown(place: &str) -> laravel::Error {
-    laravel::Error::msg(format!(
+/// What whoever wrote `place` in a program is told: it is none.
+pub(super) fn no_place(place: &str) -> String {
+    format!(
         "`{}` is no place for a menu on this site. Name it where the application starts: \
-         `app.content().menu_place(\"top\", \"At the top\")`, or in the `theme.json` of its theme",
+         `app.content().menu_place(\"top\", \"At the top\")`, or in the `theme.json` of its theme.",
         place.escape_debug()
-    ))
+    )
 }
 
 /// The page at `address`, of which nothing is known but that.

@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::entry::Kind;
 use crate::menus::{Menus, OfTheTheme, Place, Ways};
 
 use super::appearance::definition;
+use super::engine::Engine;
 use super::own::facts_now;
 use super::source::Reading;
 
@@ -22,6 +24,14 @@ impl OfTheTheme for MenusOfTheTheme {
             });
 
             Ok(places.collect())
+        })
+    }
+
+    fn lists(&self) -> Reading<'_, Vec<Kind>> {
+        Box::pin(async {
+            let engine = laravel::resolve::<Engine>().await?;
+
+            Ok(engine.lists().into_iter().map(|(kind, ..)| kind).collect())
         })
     }
 

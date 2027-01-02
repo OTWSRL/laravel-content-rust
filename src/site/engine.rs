@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::entry::Kind;
 use crate::registry::Type;
 
 use super::address::Addresses;
@@ -47,6 +48,16 @@ impl Engine {
         } else {
             Cow::Owned(without_scripts(html))
         }
+    }
+
+    /// The types with a page that lists their entries: what each is called, and where that page is.
+    pub(crate) fn lists(&self) -> Vec<(Kind, String, String)> {
+        let lists = self
+            .types
+            .iter()
+            .filter_map(|of| Some((of.kind, of.label.to_string(), self.addresses.list(of.kind)?.to_owned())));
+
+        lists.collect()
     }
 }
 

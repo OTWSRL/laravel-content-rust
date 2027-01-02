@@ -29,6 +29,7 @@ use super::asked::{Asked, Tick, Wanted};
 use super::eyes::Eyes;
 use super::item::Leads;
 use super::outline::without;
+use super::places;
 use super::stored::{ITEMS, MENUS, PLACES, by_key, menus_by_key, take_off};
 
 /// What the site has, by which a menu is judged beside what is in the tables.
@@ -38,6 +39,23 @@ pub(super) struct Site {
     pub(super) places: BTreeSet<String>,
     /// The types with a page that lists their entries, by their keys.
     pub(super) lists: BTreeSet<String>,
+}
+
+impl Site {
+    /// What this site has. It is known without a statement, so a change may ask for it.
+    pub(super) async fn of(registry: &Registry) -> laravel::Result<Self> {
+        let places = places::all(registry).await?;
+        let lists = match &registry.menus.theme {
+            Some(theme) => theme.lists().await?,
+            // Nothing says that a site without a theme has a page with all entries of a type.
+            None => Vec::new(),
+        };
+
+        Ok(Self {
+            places: places.into_iter().map(|place| place.name).collect(),
+            lists: lists.into_iter().map(|kind| kind.name().to_owned()).collect(),
+        })
+    }
 }
 
 /// What came of a save. Nothing was written unless it is the first of these.
@@ -65,7 +83,8 @@ pub(super) struct Saved {
     pub(super) left_out: usize,
     /// The places that show it from now on, and those that do no longer.
     places: BTreeMap<String, bool>,
-    actor: i64,
+    /// Who saved it. `None` for a program.
+    actor: Option<i64>,
 }
 
 /// A place that somebody else has chosen a menu for.
@@ -148,8 +167,109 @@ pub(super) async fn save<U: AdminUser>(
         items: items.len(),
         left_out,
         places,
-        actor: actor.id,
+        actor: Some(actor.id),
     }))
+}
+
+/// Makes a menu that isn't there yet, for a program and inside a change. What is wrong is an error that says all of it, and with
+/// an error nothing of the change is kept.
+///
+/// One that is made only `once` is made where none has its name and it is for a place that never had a menu, or for none. Gives
+/// `None` otherwise: what is there is what somebody has made of it.
+pub(super) async fn make(asked: &Asked, site: &Site, once: bool) -> laravel::Result<Option<Saved>> {
+    if once && !is_to_be_made(asked).await? {
+        return Ok(None);
+    }
+    let there = There::held(&asked.items).await?;
+    let places: Vec<String> = asked.places.keys().cloned().collect();
+    let mut wrong = Vec::new();
+    let places = if once {
+        let for_none = places.is_empty();
+        let first = never_given_one(places).await?;
+        if first.is_empty() && !for_none {
+            return Ok(None);
+        }
+
+        first
+    } else {
+        let shown = places_held(places.clone()).await?;
+        let taken = named(shown.into_iter().filter(|(_, menu)| menu.is_some()).collect()).await?;
+        wrong.extend(taken.iter().map(Taken::as_a_program_is_told));
+        if called(&asked.name).await?.is_some() {
+            wrong.push("Another menu has this name.".to_owned());
+        }
+
+        places
+    };
+    let lacking = (0..).zip(&asked.items).filter_map(|(position, item)| {
+        let why = there.lacks(item, site)?;
+
+        Some(of_the_item(position, item.words.as_deref(), &why))
+    });
+    wrong.extend(lacking);
+    if !wrong.is_empty() {
+        return Err(not_made(&asked.name, &wrong));
+    }
+
+    let id = keep(None, &asked.name).await?;
+    put(id, &asked.items, &[]).await?;
+    for place in &places {
+        show(place, Some(id)).await?;
+    }
+    redraw_pages().await?;
+
+    Ok(Some(Saved {
+        id,
+        name: asked.name.clone(),
+        is_new: true,
+        items: asked.items.len(),
+        left_out: 0,
+        places: places.into_iter().map(|place| (place, true)).collect(),
+        actor: None,
+    }))
+}
+
+/// The error for a program whose menu `name` isn't made, with all that is `wrong` with it.
+pub(super) fn not_made(name: &str, wrong: &[String]) -> laravel::Error {
+    laravel::Error::msg(format!("the menu “{name}” isn't made. {}", wrong.join(" ")))
+}
+
+/// What is wrong with the item at `position`, which is called `words`, for whoever wrote it in a program: they count from one.
+pub(super) fn of_the_item(position: usize, words: Option<&str>, why: &str) -> String {
+    let number = position + 1;
+    match words {
+        Some(words) => format!("Item {number}, “{words}”: {why}"),
+        None => format!("Item {number}: {why}"),
+    }
+}
+
+/// Whether a menu that is made once still is to be: none has its name, and one of its places never had any.
+async fn is_to_be_made(asked: &Asked) -> laravel::Result<bool> {
+    if called(&asked.name).await?.is_some() {
+        return Ok(false);
+    }
+    if asked.places.is_empty() {
+        return Ok(true);
+    }
+    let places: Vec<String> = asked.places.keys().cloned().collect();
+    let given = db::table(PLACES).filter(col("place").is_in(places)).count().await?;
+
+    Ok(usize::try_from(given).is_ok_and(|given| given < asked.places.len()))
+}
+
+/// Those of `places` that nobody has ever given a menu. Each is given its row by this, and holds it. One that had a menu has a row,
+/// and keeps it when the menu is taken from there or is deleted.
+async fn never_given_one(places: Vec<String>) -> laravel::Result<Vec<String>> {
+    let mut first = Vec::new();
+    // One after the other: of several rows at once the database says how many it has added, and not which.
+    for place in places {
+        let row = values! { place: place.clone() };
+        if db::table(PLACES).insert_or_ignore(row).await? > 0 {
+            first.push(place);
+        }
+    }
+
+    Ok(first)
 }
 
 /// Writes the menu's own row: that of the menu `menu`, or a new one. Gives its key.
@@ -201,6 +321,17 @@ const WHAT_AN_ITEM_IS: [&str; 7] = [
     "address",
     "new_tab",
 ];
+
+impl Taken {
+    fn as_a_program_is_told(&self) -> String {
+        let menu = self.now.as_ref().map_or("", |(_, name)| name);
+
+        format!(
+            "`{}` shows the menu “{menu}”, and a place keeps what was chosen for it.",
+            self.place
+        )
+    }
+}
 
 impl Wanted {
     /// The item as the table has it.
@@ -324,6 +455,27 @@ impl There {
             .collect())
     }
 
+    /// What `item` leads to and this site doesn't have. `None` where it has it.
+    fn lacks(&self, item: &Wanted, site: &Site) -> Option<String> {
+        match item.leads.as_ref()? {
+            Leads::Front | Leads::Posts | Leads::Link(_) => None,
+            Leads::List(key) => (!site.lists.contains(key)).then(|| {
+                format!(
+                    "there is no page with all entries of the type `{}`.",
+                    key.escape_debug()
+                )
+            }),
+            Leads::Entry(id) => match self.entries.get(id) {
+                Some((Some(_), _)) => None,
+                Some((None, _)) => Some(format!(
+                    "the entry {id} is of a type that this application doesn't have."
+                )),
+                None => Some(format!("there is no entry {id}.")),
+            },
+            Leads::Term(id) => (!self.terms.contains_key(id)).then(|| format!("there is no category or tag {id}.")),
+        }
+    }
+
     /// The tags that are to have a page on the site for whoever has these `eyes` to know of them.
     fn tags_to_ask_about(&self, had: &HashSet<Leads>, eyes: &Eyes) -> Vec<i64> {
         if eyes.every_tag {
@@ -422,7 +574,8 @@ async fn called(name: &str) -> laravel::Result<Option<i64>> {
 ///
 /// A row that is there is held by being written as it is. Asked for with a hold, one that isn't there would leave the gap it
 /// belongs into held on MySQL and MariaDB: by two people at once, each of whom then waits for the other to put it there. They are
-/// read only then, and nothing is read without a hold before this, so what is found is what the one before has left.
+/// read only then, and by their keys with the hold that they have: on those two whatever else reads in a transaction that has read
+/// before, as a program's own may have, is told what was so at that time.
 async fn places_held(places: Vec<String>) -> laravel::Result<BTreeMap<String, Option<i64>>> {
     #[derive(db::FromRow)]
     struct Held {
@@ -435,8 +588,10 @@ async fn places_held(places: Vec<String>) -> laravel::Result<BTreeMap<String, Op
     }
     let rows: Vec<db::Values> = places.iter().map(|place| values! { place: place.clone() }).collect();
     db::table(PLACES).upsert(rows, ["place"], ["place"]).await?;
-    let held: Vec<Held> = db::table(PLACES)
+    let held: Vec<Held> = by_key(PLACES)
         .filter(col("place").is_in(places))
+        .order_by(col("place").asc())
+        .lock_for_update()
         .select(["place", "menu_id"])
         .get()
         .await?;
@@ -490,21 +645,31 @@ async fn names_of(menus: BTreeSet<i64>) -> laravel::Result<BTreeMap<i64, String>
 /// Says in the log what a save did.
 pub(super) fn save_told(ended: laravel::Result<Made<Ended>>) -> laravel::Result<Ended> {
     ended?.said(|ended, kept| {
-        let Ended::Saved(saved) = ended else {
-            return;
-        };
+        if let Ended::Saved(saved) = ended {
+            saved.told(kept);
+        }
+    })
+}
+
+impl Saved {
+    /// Writes the line of the log. `kept` is what it says of a change that may not be kept.
+    pub(super) fn told(&self, kept: Option<&'static str>) {
+        let actor = self
+            .actor
+            .map_or_else(|| "the application".to_owned(), |id| id.to_string());
+
         tracing::info!(
-            actor = %saved.actor,
-            menu = %saved.id,
-            new = saved.is_new,
-            items = saved.items,
-            left_out = saved.left_out,
-            shown_at = ?names(&saved.places, true),
-            no_longer_at = ?names(&saved.places, false),
+            actor = %actor,
+            menu = %self.id,
+            new = self.is_new,
+            items = self.items,
+            left_out = self.left_out,
+            shown_at = ?names(&self.places, true),
+            no_longer_at = ?names(&self.places, false),
             kept,
             "Content: a menu was saved"
         );
-    })
+    }
 }
 
 fn names(places: &BTreeMap<String, bool>, shown: bool) -> Vec<&str> {

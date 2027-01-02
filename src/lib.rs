@@ -82,7 +82,7 @@ pub use edit_link::edit_link;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
 pub use kind::OwnKind;
-pub use menus::{Menu, MenuItem, menu};
+pub use menus::{Menu, MenuItem, NewMenu, NewMenuItem, menu};
 pub use neighbours::Neighbours;
 pub use path::{
     EntryLink, Found, FoundPage, PageInTree, find_by_path, find_page, links_to, page_tree, path_of, paths_of, tree_of,

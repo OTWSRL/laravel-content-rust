@@ -8,6 +8,7 @@ use std::sync::Arc;
 use laravel::container::Registrar;
 use laravel::db::{self, Condition, col};
 
+use crate::entry::Kind;
 use crate::kind::is_a_plain_name;
 use crate::registry::{Content, Registry};
 
@@ -45,6 +46,9 @@ type Found<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 pub(crate) trait OfTheTheme: Send + Sync {
     /// The places that the theme has.
     fn places(&self) -> Found<'_, Vec<Place>>;
+
+    /// The types with a page that lists their entries. Nothing is asked of the database for it.
+    fn lists(&self) -> Found<'_, Vec<Kind>>;
 
     /// What an item can lead to on this site.
     fn ways(&self) -> Found<'_, Ways>;

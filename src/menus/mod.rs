@@ -10,6 +10,7 @@ mod item;
 mod link;
 mod marks;
 mod menu;
+mod new;
 mod outline;
 mod places;
 mod read;
@@ -25,6 +26,7 @@ use crate::capability::EDIT_THEME_OPTIONS;
 
 pub use marks::MenuItem;
 pub use menu::{Menu, menu};
+pub use new::{NewMenu, NewMenuItem};
 
 pub(crate) use item::{Item, Menus, Ways};
 pub(crate) use marks::{Here, as_shown};

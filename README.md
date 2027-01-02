@@ -1628,8 +1628,39 @@ menu of its own names a place for it in the same way, and whoever uses the packa
   `.at(..)` of a type, categories and tags by `CONTENT_CATEGORY_ADDRESS` and `CONTENT_TAG_ADDRESS`, its front page, and links
   (`what_the_site_has_not_said_an_address_of_is_not_there`).
 - **A page that shows a menu is right at once,** whoever changes it: a page of a theme is drawn anew
-  (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is. A program that writes the three tables itself
-  calls `redraw_pages()` on a site with a theme.
+  (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is.
+- **A program makes a menu with `NewMenu`:** the example of a site, a package that is set up, an import. The three tables are no
+  interface, and their columns may change.
+
+```rust
+use otwdesign_content::{NewMenu, NewMenuItem};
+
+NewMenu::called("Main menu")
+    .shown_at("top")
+    .items([
+        NewMenuItem::front(),
+        NewMenuItem::entry(about.id).children([NewMenuItem::entry(team.id).called("Who we are")]),
+        NewMenuItem::posts(),
+        NewMenuItem::list("docs"),
+        NewMenuItem::heading("More").children([
+            NewMenuItem::term(news.id),
+            NewMenuItem::link("Our shop", "https://shop.example.org").in_a_new_tab(),
+        ]),
+    ])
+    .create_once()
+    .await?;
+```
+
+It goes through what the screen's save goes through, and the rows are the same
+(`a_program_makes_the_menu_that_somebody_would_have_made_on_the_screen`). What is wrong is an error that names each item and says
+why, and nothing is kept: also an item that leads to nothing, which the screen leaves out and tells the person of
+(`what_is_wrong_is_said_of_each_item_and_nothing_is_kept`). Inside a transaction of yours it is kept or undone with the rest, and
+comes behind what that does with entries, categories and tags; elsewhere it has one of its own.
+
+`create_once` is for a program that runs at each start or with each deployment. It makes nothing where a menu has the name, or where
+each of its places has ever had one. So what somebody has done since stays: another name, another menu at the place, or none because
+they took this one off or deleted it (`what_somebody_has_done_since_stays_at_each_start`). `create` says instead that the name or the
+place is taken. Neither changes a menu that is there.
 
 **What menus cost.** A page of a theme that is kept asks nothing for them. After a change the page that comes first reads all menus of
 the site in one statement, each item with the title and the address of what it leads to, and in a second one the addresses of those that
@@ -2252,6 +2283,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Deleting anything for good on a site that shows [menus](#menus) | one more than that, for all that goes at once: whether a menu has some of it. Where one has, three more, and for each such menu one that takes the items out and one for each level that what stood below them comes to. So for one item of one menu five |
 | Saving a menu | 11; 12 where it has fewer items than before, and 12 for a new one that is given a place. Its items are written in one statement |
 | Choosing the menu of a place; deleting a menu | 8; 10, and one more for each place that showed it |
+| A program's [`NewMenu`](#menus), for one place | 8; and at each start after it 1, or 2 where the menu has another name by then |
 
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the

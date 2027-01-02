@@ -256,22 +256,18 @@ impl Facts {
 
     /// What an item of a menu can lead to on this site.
     pub(crate) fn ways(&self) -> Ways {
-        let addresses = &self.engine.addresses;
         let posts = match (&self.front, &self.posts) {
             (Some(_), Some(posts)) => self.titled(&posts.title),
             _ => self.words.text("Latest posts").into_owned(),
         };
-        let lists = self.engine.types.iter();
 
         Ways {
-            addresses: addresses.clone(),
+            addresses: self.engine.addresses.clone(),
             home: self.words.text("Home").into_owned(),
             front: self.front.as_ref().map(|front| front.id),
             posts: self.posts_url().map(|url| (posts, url)),
             untitled: self.titled(""),
-            lists: lists
-                .filter_map(|of| Some((of.kind, of.label.to_string(), addresses.list(of.kind)?.to_owned())))
-                .collect(),
+            lists: self.engine.lists(),
         }
     }
 

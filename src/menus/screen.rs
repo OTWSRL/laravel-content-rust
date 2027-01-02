@@ -28,7 +28,6 @@ use crate::term::TermKind;
 use super::asked::{Asked, Sent};
 use super::boxes::choices;
 use super::changes::{self, Choice, Chosen, Ended, Saved, Site, Taken};
-use super::menu::ways;
 use super::outline::{MOST_ITEMS, MOST_LEVELS};
 use super::places::{self, FIRST_PAGES, Place};
 use super::shown::{Item, Menu, at_each_place, every_menu, items_of};
@@ -284,21 +283,6 @@ async fn labels(registry: &Registry) -> laravel::Result<BTreeMap<String, String>
     let places = places::all(registry).await?.into_iter();
 
     Ok(places.map(|place| (place.name, place.label)).collect())
-}
-
-impl Site {
-    async fn of(registry: &Registry) -> laravel::Result<Self> {
-        let lists = ways(registry).await?.lists;
-
-        Ok(Self {
-            places: places::all(registry)
-                .await?
-                .into_iter()
-                .map(|place| place.name)
-                .collect(),
-            lists: lists.into_iter().map(|(kind, ..)| kind.name().to_owned()).collect(),
-        })
-    }
 }
 
 /// `POST {admin}/nav-menus`: the script sends a menu as somebody has put it together.
