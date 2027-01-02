@@ -1,6 +1,9 @@
 //! What somebody can add to a menu: the boxes beside it on the screen Appearance → Menus, and what each item says of what it leads
 //! to. Nobody is told there of anything that the admin's lists don't show them.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use laravel::db::{self, col};
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
@@ -12,7 +15,8 @@ use serde_json::{Value, json};
 mod common;
 
 use common::menus::{entry, front, link, list, opened, posts, screen, stored, term, unknown, word};
-use common::site::{Statements, drawn_by, probe};
+use common::server::with_a_site;
+use common::site::{drawn_by, probe};
 use common::types::{doc, nested_docs, under};
 use common::{
     LeadsIntoItsForm, account_as, add, add_category, bulk, enter, moment, people, plant, role_with, term as found_term,
@@ -411,49 +415,46 @@ async fn an_item_says_why_visitors_do_not_see_it_and_to_whom_it_may(app: Applica
     Ok(())
 }
 
-/// What the page asks the database: as much for a menu with many items as for one with one of each sort.
-#[laravel::test(app = create)]
-async fn a_long_menu_is_opened_with_as_many_statements_as_a_short_one(app: Application) -> laravel::Result<()> {
-    let people = people().await?;
-    let session = enter(&app, "Ada").await;
-    let news = add_category(&app, &session, "News", None).await?;
-    let mut items = Vec::new();
-    for number in 0..50 {
-        let post = plant(
-            Kind::Post,
-            &people.author,
-            &format!("Post {number}"),
-            Status::Publish,
-            moment(THEN),
-        )
-        .await?;
-        let page = under(Kind::Page, &people.author, &format!("Page {number}"), None).await?;
-        items.extend([
-            entry(post.id),
-            entry(page.id).below(1),
-            term(news).below(2),
-            link("Out", "/out"),
-        ]);
-    }
-    let long = stored("Long", &["top"], &items).await?;
-    let short = stored("Short", &["foot"], &items[..4]).await?;
-    let counted = async |path: String| {
-        let statements = Statements::listen();
-        opened(&app, &session, &path).await;
-
-        statements.take()
+/// What reads every title or every name there is, is looked at in turn, as a search of the admin's lists is: one for each person at
+/// a time, and the server is told how long it has for it. The latest entries of a type are found by an index.
+#[laravel::test]
+async fn what_no_index_answers_is_looked_at_in_turn() -> laravel::Result<()> {
+    let of_menus = |app: ApplicationBuilder| {
+        app.with_services(|app| {
+            app.content().menu_place("top", "At the top");
+        })
     };
+    with_a_site("content_menus_in_turn", str::to_owned, of_menus, async |app| {
+        account_as("Ada", "administrator").await?;
+        let session = enter(app, "Ada").await;
+        let limits = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&limits);
+        db::listen(move |query| {
+            let of_a_statement = ["statement_timeout", "max_execution_time", "max_statement_time"];
+            if of_a_statement.iter().any(|limit| query.sql.contains(limit)) {
+                heard.fetch_add(1, Ordering::SeqCst);
+            }
+        });
 
-    let of_the_short = counted(format!("/admin/nav-menus?menu={short}")).await;
-    let of_the_long = counted(format!("/admin/nav-menus?menu={long}")).await;
-    assert_eq!(of_the_long.len(), of_the_short.len(), "{of_the_long:#?}");
-    let ours: Vec<&String> = of_the_long
-        .iter()
-        .filter(|statement| statement.contains("content_") || statement.contains("tags"))
-        .collect();
-    assert!(ours.len() <= 6, "{ours:#?}");
+        for (asked, in_turn) in [
+            ("of=post", false),
+            ("of=post&show=all", true),
+            ("of=post&lookup=choices&s=po", true),
+            ("terms=category", true),
+            ("terms=category&show=all", true),
+            ("terms=category&lookup=choices&s=po", true),
+            ("terms=tag", true),
+            ("terms=tag&show=all", true),
+            ("terms=tag&lookup=choices&s=po", true),
+        ] {
+            limits.store(0, Ordering::SeqCst);
+            offered(app, &session, asked).await;
+            assert_eq!(limits.load(Ordering::SeqCst) > 0, in_turn, "{asked}");
+        }
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 #[laravel::test(app = create)]

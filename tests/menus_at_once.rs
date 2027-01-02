@@ -163,24 +163,27 @@ async fn of_two_who_save_one_menu_the_second_is_told() -> laravel::Result<()> {
     .await
 }
 
-/// A place that never had a menu has no row yet that one of them could hold.
+/// A place that never had a menu has no row yet that one of them could hold. Once its menu is deleted it has a row without one.
 #[laravel::test]
 async fn a_place_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     two_at("content_menus_place", async |app, stop, [ada, abe]| {
         let new = |name: &str| json!({ "name": name, "items": links(1, name), "places": { "top": { "ticked": true } } });
-        let [first, second] = meet(stop, send(app, ada, new("One")), send(app, abe, new("Two"))).await?;
+        for had_one in [false, true] {
+            let [first, second] = meet(stop, send(app, ada, new("One")), send(app, abe, new("Two"))).await?;
 
-        let one = id_in(&first);
-        assert_eq!(second.status(), 409);
-        assert_eq!(
-            second.json(),
-            json!({
-                "message": "“At the top” shows “One” now, which somebody else chose after you opened this page. So yours isn't saved yet.",
-                "places": { "top": one },
-            })
-        );
-        assert_eq!(at_the_places().await?, [("top".to_owned(), one)]);
-        assert_eq!(db::table("content_menus").count().await?, 1);
+            let one = id_in(&first);
+            assert_eq!(second.status(), 409, "it had a menu: {had_one}");
+            assert_eq!(
+                second.json(),
+                json!({
+                    "message": "“At the top” shows “One” now, which somebody else chose after you opened this page. So yours isn't saved yet.",
+                    "places": { "top": one },
+                })
+            );
+            assert_eq!(at_the_places().await?, [("top".to_owned(), one)]);
+            assert_eq!(db::table("content_menus").count().await?, 1);
+            delete(app, ada, one).await.assert_redirect();
+        }
 
         Ok(())
     })
