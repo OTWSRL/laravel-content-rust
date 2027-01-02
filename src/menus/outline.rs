@@ -3,6 +3,12 @@
 //! So nothing in a menu stands under itself, whatever two people send at one moment, and what stands below an item are those
 //! behind it, up to the next one that stands as high.
 
+/// The most items a menu has.
+pub(crate) const MOST_ITEMS: usize = 200;
+
+/// The most levels a menu has: an item at the top, and four below it.
+pub(crate) const MOST_LEVELS: usize = 5;
+
 /// Where what stands below the item at `place` ends: the place behind the last of them.
 pub(crate) fn end_below(levels: &[usize], place: usize) -> usize {
     let behind = &levels[place + 1..];

@@ -8,7 +8,7 @@ use crate::site::{Addresses, At, FRONT};
 use crate::term::TermKind;
 
 /// What an item leads to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Leads {
     /// An entry, by its key: a page, a post, or one of a type that was added.
     Entry(i64),
@@ -41,6 +41,26 @@ impl Leads {
             "link" => Self::Link(address.unwrap_or_default()),
             _ => return None,
         })
+    }
+
+    /// Its name in the table, and in what the screen sends.
+    pub(crate) const fn name(&self) -> &'static str {
+        match self {
+            Self::Entry(_) => "entry",
+            Self::Term(_) => "term",
+            Self::Front => "front",
+            Self::Posts => "posts",
+            Self::List(_) => "list",
+            Self::Link(_) => "link",
+        }
+    }
+
+    /// The key of the entry, the category or the tag that it leads to.
+    pub(crate) const fn target(&self) -> Option<i64> {
+        match self {
+            Self::Entry(id) | Self::Term(id) => Some(*id),
+            Self::Front | Self::Posts | Self::List(_) | Self::Link(_) => None,
+        }
     }
 }
 

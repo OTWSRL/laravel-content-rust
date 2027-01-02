@@ -323,6 +323,15 @@ pub(crate) fn rows_held_by_key(kind: Kind, ids: Vec<i64>) -> Builder {
         .lock_for_update()
 }
 
+/// The entries `ids` of any kind, held with others until the change is over, in the same order: for a change that points at them and
+/// leaves them as they are.
+pub(crate) fn rows_held_with_others(ids: Vec<i64>) -> Builder {
+    by_key()
+        .filter(Entry::id.is_in(ids))
+        .order_by(Entry::id.asc())
+        .shared_lock()
+}
+
 /// The ticked entries of `kind` among `ids`, held ([`rows_held_by_key`]).
 pub(crate) async fn held_by_key(kind: Kind, ids: Vec<i64>) -> laravel::Result<Vec<Held>> {
     ticked(rows_held_by_key(kind, ids)).get().await
@@ -682,7 +691,7 @@ async fn run_held<U: AdminUser>(
 }
 
 /// "Something else has just taken that name" as a reason to begin again: the next try finds it taken.
-fn or_begin_again(error: laravel::Error) -> laravel::Error {
+pub(crate) fn or_begin_again(error: laravel::Error) -> laravel::Error {
     if db::is_unique_violation(&error) {
         BeginAgain.into()
     } else {

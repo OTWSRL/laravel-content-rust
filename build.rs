@@ -1,5 +1,6 @@
-//! Tells Cargo to build again when a migration is added, renamed or removed.
+//! Tells Cargo to build again when a migration, a view or a file of a screen is added, changed or removed.
 
 fn main() {
     println!("cargo::rerun-if-changed=database/migrations");
+    println!("cargo::rerun-if-changed=resources");
 }

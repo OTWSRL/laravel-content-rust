@@ -14,9 +14,11 @@ impl OfTheTheme for MenusOfTheTheme {
     fn places(&self) -> Reading<'_, Vec<Place>> {
         Box::pin(async {
             let (_, definition) = definition().await?;
-            let places = definition.menus.iter().map(|(name, label)| Place {
+            let places = definition.menus.iter().enumerate();
+            let places = places.map(|(number, (name, label))| Place {
                 name: name.to_owned(),
                 label: label.clone(),
+                begins_with_pages: number == 0,
             });
 
             Ok(places.collect())

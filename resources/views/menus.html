@@ -1,0 +1,137 @@
+<div class="nav-menus" data-at="{{ page.at }}" data-state="{{ page.state }}">
+<nav class="nav-tab-wrapper" aria-label="Secondary menu">
+    <a href="{{ page.at }}" class="nav-tab nav-tab-active" aria-current="page">Edit Menus</a>
+    {%- if page.places and page.menus %}
+    <a href="{{ page.at }}/locations" class="nav-tab">Manage Locations</a>
+    {%- endif %}
+</nav>
+{%- if page.gone %}
+<div class="notice notice-error" role="alert"><p>{{ page.gone }}</p></div>
+{%- endif %}
+<div class="manage-menus">
+    {%- if not page.menus %}
+    <p>Create your first menu below.</p>
+    {%- elif page.menus | length == 1 and page.menu %}
+    <p>Edit your menu below, or <a href="{{ page.at }}?menu=0">create a new menu</a>. Do not forget to save your changes!</p>
+    {%- else %}
+    <form method="get" action="{{ page.at }}" class="select-menu">
+        <label for="select-menu-to-edit">Select a menu to edit:</label>
+        <select id="select-menu-to-edit" name="menu">
+            {%- if not page.menu %}
+            <option value="0" selected>— Select —</option>
+            {%- endif %}
+            {%- for menu in page.menus %}
+            <option value="{{ menu.id }}"{% if page.menu and menu.id == page.menu.id %} selected{% endif %}>{{ menu.label }}</option>
+            {%- endfor %}
+        </select>
+        <button type="submit" class="button">Select</button>
+        {%- if page.menu %}
+        <span class="add-new-menu-action">or <a href="{{ page.at }}?menu=0">create a new menu</a>. Do not forget to save your changes!</span>
+        {%- endif %}
+    </form>
+    {%- endif %}
+</div>
+<div class="nav-menus-frame">
+    <div class="menu-settings-column">
+        <h2>Add menu items</h2>
+        <div class="accordion-container">
+            {%- for box in page.boxes %}
+            {%- set id = "menu-box-" ~ loop.index %}
+            <details class="accordion-section" name="menu-boxes" data-box="{{ box.asks }}"{% if loop.first %} open{% endif %}>
+                <summary class="accordion-section-title">{{ box.label }}</summary>
+                <div class="accordion-section-content">
+                    {%- if box.asks %}
+                    <div class="menu-item-tabs" role="group" aria-label="{{ box.label }}">
+                        <button type="button" class="nav-tab-link" data-show="first" aria-pressed="true">{{ box.first }}</button>
+                        <button type="button" class="nav-tab-link" data-show="all" aria-pressed="false">View All</button>
+                        <button type="button" class="nav-tab-link" data-show="search" aria-pressed="false">Search</button>
+                    </div>
+                    {%- endif %}
+                    <div class="tabs-panel">
+                        {%- if box.asks %}
+                        <p class="quick-search-wrap" hidden>
+                            <label for="{{ id }}-search" class="screen-reader-text">Search {{ box.label }}</label>
+                            <input type="search" id="{{ id }}-search" class="quick-search" placeholder="Search" autocomplete="off">
+                        </p>
+                        {%- endif %}
+                        <ul class="categorychecklist" aria-label="{{ box.label }}"></ul>
+                        <p class="tabs-panel-says" role="status"></p>
+                    </div>
+                    <p class="add-menu-item-pagelinks" hidden>
+                        <button type="button" class="button button-small" data-page="-1">Previous</button>
+                        <span></span>
+                        <button type="button" class="button button-small" data-page="1">Next</button>
+                    </p>
+                    <p class="button-controls">
+                        <label class="select-all"><input type="checkbox"> Select All</label>
+                        <button type="button" class="button submit-add-to-menu" disabled>Add to Menu</button>
+                    </p>
+                </div>
+            </details>
+            {%- endfor %}
+            <details class="accordion-section" name="menu-boxes" data-box="link">
+                <summary class="accordion-section-title">Custom Links</summary>
+                <form class="accordion-section-content customlinkdiv" novalidate>
+                    <p>
+                        <label for="custom-menu-item-url">URL</label>
+                        <input type="text" inputmode="url" id="custom-menu-item-url" placeholder="https://" autocomplete="off" aria-describedby="custom-menu-item-help">
+                    </p>
+                    <p>
+                        <label for="custom-menu-item-name">Link Text</label>
+                        <input type="text" id="custom-menu-item-name" autocomplete="off">
+                    </p>
+                    <p class="description" id="custom-menu-item-help">Without a URL it is a heading for the items below it.</p>
+                    <p class="button-controls">
+                        <button type="submit" class="button submit-add-to-menu">Add to Menu</button>
+                    </p>
+                </form>
+            </details>
+        </div>
+    </div>
+    <div class="menu-management">
+        <h2>Menu structure</h2>
+        <form class="menu-edit" id="update-nav-menu" novalidate>
+            <div class="nav-menu-header">
+                <label for="menu-name">Menu Name</label>
+                <input type="text" id="menu-name" class="regular-text" value="{{ page.menu.name if page.menu }}" autocomplete="off" required aria-describedby="menu-name-wrong">
+                <p class="field-error" id="menu-name-wrong" hidden></p>
+            </div>
+            <div class="post-body">
+                <p class="menu-instructions" id="menu-instructions"></p>
+                <ul class="menu" id="menu-to-edit" aria-label="Menu structure"></ul>
+                <div class="menu-settings">
+                    <h3>Menu Settings</h3>
+                    {%- if page.places %}
+                    <fieldset>
+                        <legend>Display location</legend>
+                        {%- for place in page.places %}
+                        <p>
+                            <label><input type="checkbox" data-place="{{ place.name }}" data-shown="{{ place.shown }}"{% if place.is_ticked %} checked{% endif %}> {{ place.label }}</label>
+                            {%- if place.other %} <span class="theme-location-set">(Currently set to: {{ place.other }})</span>{% endif %}
+                            {%- if place.pages %} <span class="theme-location-set">(Until it has a menu: the first {{ place.pages }} top-level pages)</span>{% endif %}
+                        </p>
+                        {%- endfor %}
+                    </fieldset>
+                    {%- if page.is_shown_nowhere %}
+                    <p class="description">This menu isn't shown anywhere yet. Tick a place and save the menu.</p>
+                    {%- endif %}
+                    {%- else %}
+                    <p class="description">This site's theme has no place for a menu, so none is shown.</p>
+                    {%- endif %}
+                </div>
+            </div>
+            <div class="nav-menu-footer">
+                <div class="nav-menu-says" role="alert" hidden></div>
+                <button type="submit" class="button button-primary menu-save">{{ "Save Menu" if page.menu else "Create Menu" }}</button>
+                {%- if page.menu %}
+                <button type="submit" form="delete-nav-menu" class="button-link button-link-delete">Delete Menu</button>
+                {%- endif %}
+            </div>
+        </form>
+        {%- if page.menu %}
+        <form method="post" action="{{ page.at }}/{{ page.menu.id }}/delete" id="delete-nav-menu">{{ csrf_field() }}</form>
+        {%- endif %}
+    </div>
+</div>
+<p class="screen-reader-text menu-item-told" role="status"></p>
+</div>

@@ -372,10 +372,9 @@ fn columns(entries: Builder) -> Builder {
         .add_select([known_as()])
 }
 
-/// Where a visitor finds each of `rows` that is public, by their keys: by its slug, or with `by_path` by its path. An entry of an
-/// added type that stands under one that isn't public says why no visitor does.
+/// Where a visitor finds each of `rows` that is public, by their keys: see [`found_at`].
 async fn places_of(of: &Type, rows: &[Listed], by_path: bool, now: Timestamp) -> laravel::Result<BTreeMap<i64, Place>> {
-    let public: Vec<Step> = rows
+    let public = rows
         .iter()
         .filter(|row| row.standing().is_public(now))
         .filter_map(|row| {
@@ -386,6 +385,18 @@ async fn places_of(of: &Type, rows: &[Listed], by_path: bool, now: Timestamp) ->
             })
         })
         .collect();
+
+    found_at(of, public, by_path, now).await
+}
+
+/// Where a visitor finds each of the `public` entries of a type, by their keys: by its slug, or with `by_path` by its path. An
+/// entry of an added type that stands under one that isn't public says why no visitor does.
+pub(crate) async fn found_at(
+    of: &Type,
+    public: Vec<Step>,
+    by_path: bool,
+    now: Timestamp,
+) -> laravel::Result<BTreeMap<i64, Place>> {
     if of.is_placed() {
         return hidden::places(of.kind, &public, now).await;
     }

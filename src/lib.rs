@@ -361,7 +361,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         });
         admin.resource(pages).icon("page").order(20);
         self.give_screens(app);
-        app.content().give_menus(menus::register);
+        app.content().give_menus(menus::register::<U>);
         let admin = app.admin();
         // Who gets the entries of a user who is deleted.
         admin.belongings(belongings::Written);

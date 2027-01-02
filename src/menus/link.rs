@@ -16,8 +16,7 @@ pub(crate) const LONGEST: usize = 2_000;
 const WRITTEN_OTHERWISE: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'`');
 
 /// What one may write in place of what was refused, for somebody who forgot the beginning of an address.
-const BEGINS: &str =
-    "An address begins with `https://`, `http://`, `mailto:` or `tel:`, or on this site with `/`, `#` or `?`.";
+const BEGINS: &str = "An address begins with https://, http://, mailto: or tel:, and one on this site with /, # or ?.";
 
 /// `typed` as a menu keeps it: empty where nothing was typed.
 ///

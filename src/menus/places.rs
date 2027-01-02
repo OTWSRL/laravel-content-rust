@@ -35,6 +35,8 @@ pub(crate) struct Place {
     pub(crate) name: String,
     /// What people call it.
     pub(crate) label: String,
+    /// Whether it has the first pages of the site until somebody puts a menu there, as the first place of a theme does.
+    pub(crate) begins_with_pages: bool,
 }
 
 type Found<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
@@ -164,6 +166,7 @@ pub(crate) async fn all(registry: &Registry) -> laravel::Result<Vec<Place>> {
             places.push(Place {
                 name: (*name).to_owned(),
                 label: label.clone().into_owned(),
+                begins_with_pages: false,
             });
         }
     }

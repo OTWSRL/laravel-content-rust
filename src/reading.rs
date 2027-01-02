@@ -8,7 +8,7 @@
 //! What nobody has approved is not in them either: whoever may write a post can name a tag, so a tag is
 //! read here once a published post has it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use laravel::db::{self, Builder, Condition, Driver, Json, col};
 use serde::Serialize;
@@ -121,6 +121,36 @@ pub(crate) fn on_the_site(ids: Builder) -> Builder {
             col("content_terms.slug").alias("term_slug"),
             col("content_terms.kind").alias("term_kind"),
         ])
+}
+
+/// Those of the tags `ids` that have a page on the site.
+pub(crate) async fn tags_with_a_page(ids: Vec<i64>) -> laravel::Result<BTreeSet<i64>> {
+    #[derive(db::FromRow)]
+    struct Found {
+        id: i64,
+    }
+
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let found: Vec<Found> = db::table(TAGS)
+        .filter(col("tags.id").is_in(ids) & on_a_published_post())
+        .select(["tags.id"])
+        .get()
+        .await?;
+
+    Ok(found.into_iter().map(|tag| tag.id).collect())
+}
+
+/// Every tag with an address, or with `on_the_site` those that have a page there.
+pub(crate) fn addressed_tags(on_the_site: bool) -> Builder {
+    let tags = addressed(TermKind::Tag);
+
+    if on_the_site {
+        tags.filter(on_a_published_post())
+    } else {
+        tags
+    }
 }
 
 /// Every category, each after the one it is under, with how many are above it: 0 at the top. Those
