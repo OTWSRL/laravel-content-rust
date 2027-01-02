@@ -40,9 +40,9 @@ use super::visitor::{has_cookie, in_its_session};
 /// somebody can think of. No address of the site is empty.
 const NOTHING: &str = "";
 
-/// How long a page may take to be drawn, in seconds. Those who wait for it learn then that it will not come, and the next one
+/// How long a page may take to be drawn, or something to be read for all, in seconds. Those who wait for it learn then that it will not come, and the next one
 /// who asks begins anew.
-const TAKES: i64 = 30;
+pub(crate) const TAKES: i64 = 30;
 
 /// What was asked for, as a request says it.
 #[derive(Debug, Clone)]

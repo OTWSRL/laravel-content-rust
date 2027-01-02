@@ -21,9 +21,9 @@ const MOST: usize = 24 * 1024 * 1024;
 /// How many languages what is known of the site is kept in.
 const LANGUAGES: usize = 16;
 
-/// How many values of the application's own are remembered. Each is of another type or in another language, so a program has a
-/// few of them.
-const REMEMBERED: usize = 1_000;
+/// How many values of the application's own are remembered: a few types, each in the languages that are asked for most. An
+/// application may take the language from a request, and then whoever asks can think of any number.
+const REMEMBERED: usize = 64;
 
 /// What came of looking for what is at an address.
 #[derive(Debug, Clone)]

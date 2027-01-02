@@ -1587,8 +1587,10 @@ let pages = remembered(|| async { Ok(AllPages(tree_of(Kind::Page).await?)) }).aw
   nothing in it of who asks.
 - **It costs the one short question that a kept page does,** in place of what you read
   (`what_was_read_of_the_site_is_remembered_until_something_is_changed`). Inside a transaction it is read for that call alone.
-- **It takes memory in each copy of the application,** beside the 24 MB of the pages. So it is for a list, and not for the texts of
-  all entries.
+- **It takes memory in each copy of the application,** beside the 24 MB of the pages: 64 values at the most, those that are asked for.
+  So it is for a list, and not for the texts of all entries.
+- **One reads for all who ask at the same moment,** also right after a change (`fifty_who_ask_right_after_a_change_read_it_once`). Where
+  that one fails or breaks off, each of the others reads for itself.
 
 ### What other packages put on the pages
 

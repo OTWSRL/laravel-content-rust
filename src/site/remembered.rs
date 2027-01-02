@@ -3,15 +3,15 @@
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 
-use laravel::time::Timestamp;
-use laravel::{db, lang};
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{db, lang, task};
 
 use crate::on_each;
 
 use super::engine::Engine;
 use super::mark;
-use super::serve::facts_of;
-use super::shelf::{Lasting, Shelf};
+use super::serve::{TAKES, facts_of};
+use super::shelf::{Lasting, Shelf, Turn, arrival};
 
 /// Reads something of the site with `read`, and remembers it until something that a visitor sees is changed.
 ///
@@ -35,8 +35,10 @@ use super::shelf::{Lasting, Shelf};
 ///   read the same into it.
 /// - **Nothing of who asks may be in it.** The next one is given the same.
 /// - **It costs the one short question** that a kept page does, which says whether anything was changed.
-/// - **It stays in memory,** beside the 24 MB of the pages, in each copy of the application. So it is for a list, and not for the
-///   texts of all entries.
+/// - **It stays in memory,** beside the 24 MB of the pages, in each copy of the application: 64 of them at the most, those that
+///   are asked for. So it is for a list, and not for the texts of all entries.
+/// - **One reads for all who ask at the same moment,** also right after a change. Where that one fails or breaks off, each of the
+///   others reads for itself.
 /// - **Inside a transaction** it is read for this call alone.
 /// - **What it has of other records** than entries changes where whoever changes them says so, with
 ///   [`redraw_pages`](crate::redraw_pages). It is never older than ten minutes.
@@ -61,10 +63,27 @@ where
     let shelf = on_each::here::<Shelf>().await?;
     let mark = mark::now().await?;
     let name = (lang::locale(), TypeId::of::<T>());
-    let there = shelf.remembered().get(&name, mark, laravel::now().timestamp());
-    if let Some(there) = there.and_then(|there| there.what.downcast::<T>().ok()) {
+    let there = || {
+        let there = shelf.remembered().get(&name, mark, laravel::now().timestamp())?;
+
+        there.what.downcast::<T>().ok()
+    };
+    if let Some(there) = there() {
         return Ok(there);
     }
+    // No address has such a name, so no page is waited for in its place.
+    let _reading = match shelf.turn(&format!("{:?} {}", name.1, name.0), mark) {
+        Turn::Draws(reading) => Some(reading),
+        Turn::Waits(reading) => {
+            // It is there by the time that the one who reads it lets go.
+            let _ = task::timeout(TAKES.seconds(), arrival(reading)).await;
+            if let Some(there) = there() {
+                return Ok(there);
+            }
+
+            None
+        }
+    };
     // Before anything is read: so it is asked where the change was made that it goes by.
     let facts = facts_of(&engine, Some(&shelf), &name.0, mark).await?;
     let what = Arc::new(read().await?);
@@ -93,5 +112,32 @@ impl Lasting for Remembered {
 
     fn until(&self) -> Timestamp {
         self.until
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_thinks_of_languages_fills_no_memory() {
+        let (shelf, now) = (Shelf::default(), Timestamp::UNIX_EPOCH);
+        let name = |number: usize| (format!("x-{number}"), TypeId::of::<String>());
+        let asked = name(1_000);
+        let value = || Remembered {
+            what: Arc::new(String::new()),
+            mark: 1,
+            until: Timestamp::MAX,
+        };
+        shelf.remembered().put(asked.clone(), value(), now);
+        for number in 0..100 {
+            shelf.remembered().put(name(number), value(), now);
+            assert!(shelf.remembered().get(&asked, 1, now).is_some(), "{number}");
+        }
+        let held = (0..100)
+            .rev()
+            .filter(|number| shelf.remembered().get(&name(*number), 1, now).is_some())
+            .count();
+        assert!((30..=64).contains(&held), "{held}");
     }
 }

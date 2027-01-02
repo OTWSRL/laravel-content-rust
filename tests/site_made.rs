@@ -1,7 +1,7 @@
 //! Answers of the application's own that are kept as the site's pages are, `kept_like_a_page`, and what it has read of the site for
 //! many of them, `remembered`.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::db;
@@ -12,6 +12,7 @@ use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use otwdesign_content::{Kind, Status, kept_like_a_page, published, redraw_pages, remembered};
+use tokio::task::JoinSet;
 
 mod common;
 
@@ -27,6 +28,9 @@ static SEEN: AtomicUsize = AtomicUsize::new(0);
 static LARGE: AtomicUsize = AtomicUsize::new(0);
 static FOUND: AtomicUsize = AtomicUsize::new(0);
 static READ: AtomicUsize = AtomicUsize::new(0);
+static READ_SLOWLY: AtomicUsize = AtomicUsize::new(0);
+/// Whether the next reading fails.
+static FAILS: AtomicBool = AtomicBool::new(false);
 
 async fn titles() -> laravel::Result<Option<String>> {
     let posts = published(Kind::Post).in_brief().await?;
@@ -153,6 +157,25 @@ async fn for_whom(request: Request) -> laravel::Result<Response> {
     Ok(Response::new(format!("{} for {name}", remembered_titles().await?)))
 }
 
+/// What takes its time to be read.
+struct Slowly(usize);
+
+/// `GET /slowly`: which reading the answer is of.
+async fn slowly() -> laravel::Result<Response> {
+    let read = remembered(|| async {
+        let before = READ_SLOWLY.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if FAILS.swap(false, Ordering::SeqCst) {
+            return Err(laravel::Error::msg("the printer is on fire"));
+        }
+
+        Ok(Slowly(before + 1))
+    })
+    .await?;
+
+    Ok(Response::new(read.0.to_string()))
+}
+
 /// `GET /being-changed`: what is read inside a change that isn't kept.
 async fn being_changed() -> laravel::Result<Response> {
     let mut read = String::new();
@@ -184,6 +207,7 @@ fn with_answers(app: ApplicationBuilder) -> ApplicationBuilder {
             route.get("/of/{name}", of_one);
             route.get("/for", for_whom);
             route.get("/being-changed", being_changed);
+            route.get("/slowly", slowly);
         });
     })
 }
@@ -355,6 +379,14 @@ async fn what_was_read_of_the_site_is_remembered_until_something_is_changed(app:
     assert_eq!(READ.load(Ordering::SeqCst), 1);
     html(&app, "/for?ann,de").await;
     assert_eq!(READ.load(Ordering::SeqCst), 2, "another language");
+    // Whoever asks may name any number of them. Those that were asked for last are remembered.
+    for number in 0..100 {
+        html(&app, &format!("/for?ann,x{number}")).await;
+    }
+    html(&app, "/for?ann,x99").await;
+    assert_eq!(READ.load(Ordering::SeqCst), 102);
+    html(&app, "/for?ann,x0").await;
+    assert_eq!(READ.load(Ordering::SeqCst), 103);
 
     // What is read inside a change is for that alone, also where the next change has the same number.
     assert_eq!(html(&app, "/being-changed").await, r#"["Never was"]"#);
@@ -370,6 +402,27 @@ async fn what_was_read_of_the_site_is_remembered_until_something_is_changed(app:
     app.travel_to(soon + 11.minutes());
     html(&app, "/for?ann").await;
     assert_eq!(READ.load(Ordering::SeqCst), read + 1, "none is older than ten minutes");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn fifty_who_ask_right_after_a_change_read_it_once(app: Application) -> laravel::Result<()> {
+    let fifty = async || {
+        let asked: JoinSet<_> = (0..50).map(|_| app.get("/slowly").into_future()).collect();
+
+        asked.join_all().await
+    };
+    for reading in ["1", "2"] {
+        assert!(fifty().await.iter().all(|answer| answer.text() == reading), "{reading}");
+        redraw_pages().await?;
+    }
+    assert_eq!(READ_SLOWLY.load(Ordering::SeqCst), 2);
+
+    // Nobody is given what one of them failed with.
+    FAILS.store(true, Ordering::SeqCst);
+    let failed = fifty().await.iter().filter(|answer| answer.status() == 500).count();
+    assert_eq!(failed, 1);
 
     Ok(())
 }
