@@ -80,6 +80,7 @@ pub use config::ContentConfig;
 pub use edit_link::edit_link;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
+pub use history::keep_version;
 pub use kind::OwnKind;
 pub use neighbours::Neighbours;
 pub use path::{

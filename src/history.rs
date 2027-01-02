@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actor::{self, Actor, Entered};
 use crate::bulk::holds_what_it_passes;
-use crate::entry::{Kind, Loose, TABLE, driver};
+use crate::entry::{Entry, Kind, Loose, TABLE, driver};
 use crate::form::{self, BODY, BODY_LABEL, EXCERPT, Stored, TITLE, entry_id, value};
 use crate::prune::Limit;
 use crate::registry::Type;
@@ -139,6 +139,37 @@ pub(crate) async fn keep_what_was(id: i64, was: &Written) -> laravel::Result<()>
         .await?;
 
     Ok(())
+}
+
+/// Keeps what `entry` says now among its earlier versions, as a save in the admin does before it changes the words of one.
+/// It is for a program that writes over what a person may have written: whoever misses a line of theirs finds it under
+/// "Revisions".
+///
+/// ```ignore
+/// db::transaction(async |_| {
+///     let mut guide = Entry::query().filter(Entry::id.eq(id)).lock_for_update().first_or_fail().await?;
+///     keep_version(&guide).await?;
+///     update!(guide { body: text }).await
+/// })
+/// .await?;
+/// ```
+///
+/// It is what the database holds at that moment, so it comes before the change and inside its transaction. Where
+/// `CONTENT_REVISIONS` is `none` nothing is kept, and what an entry has beyond that setting goes with its next save in
+/// the admin, or by `content:prune-revisions`.
+///
+/// # Errors
+///
+/// Returns the database's error when a statement fails.
+pub async fn keep_version(entry: &Entry) -> laravel::Result<()> {
+    if Limit::of_application() == Limit::Newest(0) {
+        return Ok(());
+    }
+    let held: Option<Stored> = form::stored(entry.kind, entry.id).first().await?;
+    match held {
+        Some(held) => keep_what_was(held.id, &Written::of(&held)).await,
+        None => Ok(()),
+    }
 }
 
 /// The key of the autosave that `user` has of the entry `id`.

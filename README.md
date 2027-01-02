@@ -1021,6 +1021,8 @@ entry.delete().await?;
   address can have, one with a `/` in it, isn't published (`an_entry_is_not_published_under_a_slug_that_no_address_has`).
 - **The body is printed as it is.** What comes from somebody whom you wouldn't trust with the site's pages goes through
   `otwdesign_admin::filter_html` first.
+- **What a person wrote** stays to be found under "Revisions" where the program calls `keep_version(&entry)` before it changes the
+  entry: see "[Earlier versions](#earlier-versions-and-what-is-typed)".
 
 ### Checked before it is saved
 
@@ -1261,8 +1263,9 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
   the categories, the tags and the featured image are part of no version, and restoring one touches none of them.
 - **A version has the name of whoever wrote its words,** who isn't always the entry's author: an editor adds an entry for somebody
   else, or gives one away (`the_words_of_a_new_entry_are_of_whoever_typed_them`).
-- **A version is made by a save of the form,** and by a restored version, which is one. An entry that the application's own
-  code writes keeps no version of what it said.
+- **A version is made by a save of the form,** and by a restored version, which is one. What the application's own code writes over
+  is kept where that code asks for it: `keep_version(&entry).await?` before the change, inside its transaction. It is for a program
+  that brings texts from somewhere else and finds that a person has changed one (`a_program_keeps_what_it_writes_over`).
 - **A version is what was replaced.** The words an entry has now are kept once, in the entry. WordPress stores each new
   version as well, so there the latest one is there twice, and counts.
 - **Restoring is a save**, by the person who presses the button: with their rights at that moment, their filter (an

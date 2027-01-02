@@ -12,7 +12,7 @@ use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use otwdesign_content::{Entry, Kind, Status, find_published, published};
+use otwdesign_content::{Entry, Kind, Status, find_published, keep_version, published};
 use serde_json::{Value, json};
 
 const NOW: &str = "2026-12-20T10:00:00Z";
@@ -286,6 +286,43 @@ async fn reworded(app: &Application, session: &TestResponse, id: i64, times: usi
     }
 }
 
+/// What a person wrote is found under "Revisions" once a program has written over it, with their name, and is put back from there.
+#[laravel::test(app = create)]
+async fn a_program_keeps_what_it_writes_over(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let eves = enter(&app, "Eve").await;
+    let mut post = plant(Kind::Post, &people.editor, "A post", Status::Draft, moment(NOW)).await?;
+    reworded(&app, &eves, post.id, 1).await;
+    post = Entry::find(post.id).await?.expect("it is there");
+    let wrote = post.title.clone();
+
+    keep_version(&post).await?;
+    update!(post {
+        title: "What the program says"
+    })
+    .await?;
+
+    let kept = offered(&app, &eves, "posts", post.id).await;
+    assert_eq!(
+        kept.len(),
+        3,
+        "the first words, those of the save, and what it says now"
+    );
+    assert_eq!(kept[1].1.as_deref(), Some("Eve"));
+    restore(&app, &eves, "posts", post.id, &kept[1].0)
+        .await
+        .assert_redirect();
+    post = Entry::find(post.id).await?.expect("it is there");
+    assert_eq!(post.title, wrote);
+
+    let gone = post.clone();
+    post.delete().await?;
+    keep_version(&gone).await?;
+    assert_eq!(revisions(gone.id).await?, Vec::<i64>::new());
+
+    Ok(())
+}
+
 /// The newest are kept, as many as the setting says, and nobody is shown more in the moment until the others are
 /// deleted.
 #[laravel::test]
@@ -419,6 +456,7 @@ async fn with_none_nothing_is_kept_but_what_is_being_typed() -> laravel::Result<
             assert_eq!(revisions(id).await?, Vec::<i64>::new());
         }
         reworded(&app, &eves, id, 2).await;
+        keep_version(&Entry::find(id).await?.expect("it is there")).await?;
         assert_eq!(db::table("content_revisions").count().await?, 0);
         typed(&app, &eves, "posts", id, ["Typed", "", ""]).await.assert_ok();
         assert_eq!(autosaves().await?, [(id, people.editor.id)]);
