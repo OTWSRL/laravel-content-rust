@@ -320,9 +320,12 @@ def is_added(status, location, screen="posts"):
 
 
 def add(session, title, status="draft", screen="posts", **more):
+    """Adds an entry and returns its key: the one that the answer leads to, since entries of two types may have one title."""
     status_code, location = call(session, "POST", f"/admin/{screen}", fields(title, status, **more))
-    assert is_added(status_code, location, screen), (title, status_code, location)
-    return int(one(f"select id from {TABLE} where title = '{title}'"))
+    if not is_added(status_code, location, screen):
+        said = inertia(session, urllib.parse.urlsplit(location).path)["errors"] if status_code == 302 else None
+        raise AssertionError(f"{title} was not added: {status_code} {location} {said}")
+    return int(location.split("/")[-2])
 
 
 def row(entry):
