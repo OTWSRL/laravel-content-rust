@@ -112,6 +112,30 @@ pub(crate) async fn front() -> laravel::Result<(Front, bool)> {
     Ok((front, discouraged))
 }
 
+/// Makes the page `front` the front page, and has the latest posts at the page `posts`, as somebody does under Settings >
+/// Reading. Without a `front` the front page has the posts. How many posts a page has stays as it is.
+///
+/// A program that sets a site up asks for it once: what is chosen there later is somebody's.
+///
+/// ```ignore
+/// let home = create!(Entry { kind: Kind::Page, title: "Welcome", slug: "welcome", .. }).await?;
+/// choose_front_page(Some(home.id), None).await?;
+/// ```
+///
+/// # Errors
+///
+/// What the database said.
+pub async fn choose_front_page(front: Option<i64>, posts: Option<i64>) -> laravel::Result<()> {
+    let (chosen, _) = self::front().await?;
+
+    keep_front(&Front {
+        page: front,
+        posts_page: posts,
+        ..chosen
+    })
+    .await
+}
+
 /// Keeps what is chosen under Settings > Reading, and has the site drawn by it.
 pub(crate) async fn keep_front(front: &Front) -> laravel::Result<()> {
     let row = values! {

@@ -26,15 +26,32 @@ const WITHIN_A_LINE: [&str; 29] = [
 /// Elements whose content no visitor reads: code, and what stands there for a browser that knows no frames or runs no scripts.
 const UNREAD: [&str; 6] = ["script", "style", "iframe", "noscript", "noembed", "noframes"];
 
-/// A heading of a text, for the list "On this page".
+/// A heading of a text, as a page of the theme has it: see [`headings`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Heading {
-    pub(crate) level: u8,
-    pub(crate) id: String,
+#[non_exhaustive]
+pub struct Heading {
+    /// From 2, a chapter of the page, to 4.
+    pub level: u8,
+    /// Its `id` on the page: what stands behind the `#` of a link to it.
+    pub id: String,
     /// What it says, as text.
-    pub(crate) text: String,
+    pub text: String,
     /// The place of its tag's name in the text.
     pub(crate) tag: usize,
+}
+
+/// The headings of `html`, the body of an entry, from the second level to the fourth: each with the `id` that it has on the
+/// pages of a [theme](crate::Theme), which is its own where the text gives it one and is made of its words where it doesn't.
+///
+/// A site that checks its links asks whether there is one of that `id`, and one that draws its pages itself makes a list of
+/// them:
+///
+/// ```ignore
+/// let leads_somewhere = headings(&guide.body).iter().any(|heading| heading.id == anchor);
+/// ```
+#[must_use]
+pub fn headings(html: &str) -> Vec<Heading> {
+    Body::of(html).headings
 }
 
 /// A text as a page prints it, and its headings.

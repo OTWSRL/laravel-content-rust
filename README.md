@@ -1029,6 +1029,8 @@ entry.delete().await?;
   address can have, one with a `/` in it, isn't published (`an_entry_is_not_published_under_a_slug_that_no_address_has`).
 - **The body is printed as it is.** What comes from somebody whom you wouldn't trust with the site's pages goes through
   `otwdesign_admin::filter_html` first.
+- **What a person wrote** stays to be found under "Revisions" where the program calls `keep_version(&entry)` before it changes the
+  entry: see "[Earlier versions](#earlier-versions-and-what-is-typed)".
 
 ### Checked before it is saved
 
@@ -1058,6 +1060,8 @@ For posts and pages, and for a type of another package's, the application says i
   moment belongs to the database, or to a listener inside the change.
 - **Nobody asks it** about what is kept while somebody types, about the actions of the list, or about what a program writes
   (`it_is_asked_of_nothing_else`).
+- **A link to a heading** leads somewhere when `headings(&entry.body)` has one with that `id`. Those are the ids that the pages of a
+  [theme](#a-theme-draws-the-site) have: a heading's own, or one that is made of its words.
 - **Where it fails nothing is saved,** and the log says why.
 
 ## Categories and tags
@@ -1267,8 +1271,9 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
   the categories, the tags and the featured image are part of no version, and restoring one touches none of them.
 - **A version has the name of whoever wrote its words,** who isn't always the entry's author: an editor adds an entry for somebody
   else, or gives one away (`the_words_of_a_new_entry_are_of_whoever_typed_them`).
-- **A version is made by a save of the form,** and by a restored version, which is one. An entry that the application's own
-  code writes keeps no version of what it said.
+- **A version is made by a save of the form,** and by a restored version, which is one. What the application's own code writes over
+  is kept where that code asks for it: `keep_version(&entry).await?` before the change, inside its transaction. It is for a program
+  that brings texts from somewhere else and finds that a person has changed one (`a_program_keeps_what_it_writes_over`).
 - **A version is what was replaced.** The words an entry has now are kept once, in the entry. WordPress stores each new
   version as well, so there the latest one is there twice, and counts.
 - **Restoring is a save**, by the person who presses the button: with their rights at that moment, their filter (an
@@ -1411,7 +1416,8 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | The box "Template" on the form of a page | One of the templates that the theme offers for it, where it offers any | whoever may edit the page |
 
 A page that was chosen for the front and isn't public any more leaves the latest posts there, and the screen keeps the choice
-(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). What was chosen for a theme is kept by its name, also through
+(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). A program that sets a site up chooses it with
+`choose_front_page(Some(home.id), Some(news.id))` (`a_program_chooses_the_front_page`). What was chosen for a theme is kept by its name, also through
 an update and beside another theme (`what_was_chosen_outlives_a_change_of_the_theme`).
 
 ### How a theme is made
@@ -1474,7 +1480,10 @@ The templates are written as all templates of the framework are, and each of the
   `theme().check().unwrap()`. Both commands are in debug builds alone: whoever makes a theme has the sources.
 
 **One template of somebody else's theme** is replaced by a file of the same name in `resources/views/vendor/theme`. The rest stays
-the theme's.
+the theme's. One that the theme doesn't have is taken too: `single-docs.html` for a type of your own. The folder has to be where the
+program runs; with `.theme(a_theme::theme().with(laravel::embed!("resources/views/vendor/theme")))` its files are built into the
+program, and a server needs nothing else (`the_templates_of_the_site_come_with_the_program`). Then a style sheet or a script of your
+own lies in `assets` beside them, and `{{ asset("shop.css") }}` gives its address.
 
 ### A page is drawn once
 

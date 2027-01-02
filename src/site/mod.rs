@@ -51,12 +51,14 @@ pub(crate) use address::{Addresses, At, FRONT, plain};
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
 pub(crate) use html::{Body, Plain};
+pub use html::{Heading, headings};
 pub(crate) use make::MakeTheme;
 pub use mark::redraw_pages;
 pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
 pub(crate) use record::escaped;
+pub use stored::choose_front_page;
 pub use theme::Theme;
 
 /// What was said of the public side while the application starts.

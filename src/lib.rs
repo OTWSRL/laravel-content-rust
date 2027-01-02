@@ -82,6 +82,7 @@ pub use config::ContentConfig;
 pub use edit_link::edit_link;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
+pub use history::keep_version;
 pub use kind::OwnKind;
 pub use menus::{Menu, MenuItem, menu};
 pub use neighbours::Neighbours;
@@ -95,7 +96,10 @@ pub use search::{
     Matches, Piece, PieceHeading, Search, SearchFor, SearchIsBusy, SearchResult, SearchResults, search_for,
 };
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
-pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
+pub use site::{
+    Heading, PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, choose_front_page, headings, in_theme,
+    redraw_pages,
+};
 pub use term::TermKind;
 pub use terms::Terms;
 

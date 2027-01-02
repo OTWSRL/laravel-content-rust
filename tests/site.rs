@@ -5,7 +5,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use otwdesign_content::{
-    ContentConfig, ContentServiceProvider, ContentType, Kind, Status, redraw_pages, service_provider,
+    ContentConfig, ContentServiceProvider, ContentType, Kind, Status, headings, redraw_pages, service_provider,
 };
 
 mod common;
@@ -194,6 +194,8 @@ async fn a_post_says_everything_there_is_to_say_of_it(app: Application) -> larav
     assert_eq!(line(&page, "previous"), "Before > /blog/before");
     assert_eq!(line(&page, "next"), "Behind > /blog/behind");
     assert_eq!(line(&page, "headings"), "[2 one-two One &amp; two][3 deeper Deeper]");
+    let of_the_body: Vec<_> = headings(&post.body).into_iter().map(|heading| heading.id).collect();
+    assert_eq!(of_the_body, ["one-two", "deeper"], "a site's own code is told the same");
     assert!(
         page.contains("<h2 id=\"one-two\">One & two</h2><p>Words of the <em>text</em>.</p>"),
         "{page}"
