@@ -127,6 +127,9 @@ impl Page {
     }
 
     /// The classes of `<body>`, for a style sheet: which page it is, and then what it shows.
+    ///
+    /// Whatever the site has given a name to (a type, an entry, a category, a template) stands behind a word of its own. So no
+    /// site can have a class here that a theme uses for something else: a type called `menu` is `type-menu`.
     pub(crate) fn classes(&self) -> String {
         let mut classes = vec![if matches!(self.what, What::Nothing) {
             // A class can't begin with a digit in a style sheet.
@@ -134,28 +137,29 @@ impl Page {
         } else {
             self.kind().to_owned()
         }];
+        let mut add = |sort: &str, name: &str| {
+            // Whatever stored a slug with a space in it, it is one class. A draft may have none yet.
+            let name = name.split_whitespace().collect::<Vec<_>>().join("-");
+            if !name.is_empty() {
+                classes.push(format!("{sort}-{name}"));
+            }
+        };
         if let Some(entry) = &self.entry {
-            let kind = entry.brief.kind.name();
-            classes.push(kind.to_owned());
-            classes.push(format!("{kind}-{}", last_part(&entry.brief.public_slug)));
+            add("type", entry.brief.kind.name());
+            add("slug", last_part(&entry.brief.public_slug));
         }
         if let Some(template) = &self.template {
             let name = template.rsplit('/').next().unwrap_or(template);
-            classes.push(format!("template-{}", name.strip_suffix(".html").unwrap_or(name)));
+            add("template", name.strip_suffix(".html").unwrap_or(name));
         }
         match (&self.what, &self.term) {
-            (What::Archive(of), _) => classes.push(format!("archive-{}", of.kind.name())),
-            (What::Term, Some(term)) => classes.push(format!("{}-{}", self.kind(), term.slug)),
+            (What::Archive(of), _) => add("type", of.kind.name()),
+            (What::Term, Some(term)) => add(self.kind(), &term.slug),
             _ => {}
         }
         if self.list.as_ref().is_some_and(|list| list.number > 1) {
             classes.push("paged".to_owned());
         }
-        // Whatever stored a slug with a space in it, it is one class.
-        let classes: Vec<String> = classes
-            .iter()
-            .map(|class| class.split_whitespace().collect::<Vec<_>>().join("-"))
-            .collect();
 
         classes.join(" ")
     }
@@ -317,25 +321,25 @@ mod tests {
                 of(What::Front, Some(entry(Kind::Page, "welcome"))),
                 "home",
                 "front-page page-welcome page singular index",
-                "home page page-welcome",
+                "home type-page slug-welcome",
             ),
             (
                 of(What::Entry, Some(entry(Kind::Post, "hello"))),
                 "entry",
                 "single-post-hello single-post single singular index",
-                "entry post post-hello",
+                "entry type-post slug-hello",
             ),
             (
                 wide,
                 "entry",
                 "layouts/wide page-about page singular index",
-                "entry page page-about template-wide",
+                "entry type-page slug-about template-wide",
             ),
             (
                 of(What::Entry, Some(entry(docs, "12/install"))),
                 "entry",
                 "single-docs-install single-docs single singular index",
-                "entry docs docs-install",
+                "entry type-docs slug-install",
             ),
             (
                 term(TermKind::Category, "news"),
@@ -371,8 +375,38 @@ mod tests {
         assert_eq!(second.classes(), "category category-news paged");
         assert_eq!(
             of(What::Entry, Some(entry(Kind::Post, "a b"))).classes(),
-            "entry post post-a-b"
+            "entry type-post slug-a-b"
         );
+    }
+
+    #[test]
+    fn no_name_that_a_site_gives_is_a_class_by_itself() {
+        let fixed = [
+            "archive",
+            "category",
+            "entry",
+            "error-404",
+            "home",
+            "own",
+            "paged",
+            "posts",
+            "tag",
+        ];
+        for name in ["search", "bar", "entry_list", "text"] {
+            let kind = Kind::own(name);
+            let chosen = Page {
+                template: Some(format!("{name}.html")),
+                ..of(What::Entry, Some(entry(kind, name)))
+            };
+            for page in [chosen, term(TermKind::Category, name), term(TermKind::Tag, name)] {
+                for class in page.classes().split(' ') {
+                    let has_a_word_before_it = ["type-", "slug-", "category-", "tag-", "template-"]
+                        .iter()
+                        .any(|word| class.starts_with(word));
+                    assert!(has_a_word_before_it || fixed.contains(&class), "{name}: {class}");
+                }
+            }
+        }
     }
 
     #[test]

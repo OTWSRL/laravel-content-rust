@@ -451,7 +451,7 @@ impl Drawing {
 
     /// What `entry` is about: the excerpt that was typed for it, or the first words of its text.
     pub(crate) fn summary(&self, entry: &Brief) -> String {
-        if !entry.excerpt.trim().is_empty() {
+        if given::has_an_excerpt(entry) {
             return entry.excerpt.clone();
         }
         if let Some(shown) = self.page.entry.as_ref().filter(|shown| shown.brief.id == entry.id) {

@@ -16,7 +16,7 @@ theme: {{ theme.phone }} | {{ theme.address }} | {{ theme.letters }} | {{ theme.
 {% if entry -%}
 entry: {{ entry.id }} | {{ entry.type }} | {{ entry.slug }} | {{ entry.title }} | {{ entry.url }} | {{ entry.author }}
 dates: {{ entry.date }} | {{ entry.date("%d.%m.%Y") }} | {{ entry.date.iso }} | {{ entry.updated.iso is none }}
-excerpt: {{ entry.excerpt }}
+excerpt: {{ entry.excerpt }} | {{ entry.has_excerpt }}
 image: {{ image(entry.image) }}
 categories: {% for category in entry.categories %}[{{ category.name }} > {{ category.url }} {{ category.slug }} {{ category.kind }}]{% endfor %}
 tags: {% for tag in entry.tags %}[{{ tag.name }} > {{ tag.url }}]{% endfor %}

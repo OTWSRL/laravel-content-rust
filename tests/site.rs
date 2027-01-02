@@ -179,7 +179,11 @@ async fn a_post_says_everything_there_is_to_say_of_it(app: Application) -> larav
         line(&page, "dates"),
         "December 1, 2026 | 01.12.2026 | 2026-12-01T10:00:00+00:00 | false"
     );
-    assert_eq!(line(&page, "excerpt"), "One &amp; two Words of the text. Deeper");
+    assert_eq!(
+        line(&page, "excerpt"),
+        "One &amp; two Words of the text. Deeper | false",
+        "nobody has typed one"
+    );
     assert_eq!(line(&page, "categories"), "[Rust > /category/rust rust category]");
     assert_eq!(line(&page, "tags"), "[Ink > /tag/ink][Paper > /tag/paper]");
     assert_eq!(line(&page, "previous"), "Before > /blog/before");
@@ -189,7 +193,7 @@ async fn a_post_says_everything_there_is_to_say_of_it(app: Application) -> larav
         page.contains("<h2 id=\"one-two\">One & two</h2><p>Words of the <em>text</em>.</p>"),
         "{page}"
     );
-    assert!(page.contains("<body class=\"entry post post-less\">"));
+    assert!(page.contains("<body class=\"entry type-post slug-less\">"));
     assert!(said(&page, "edit").is_empty(), "nobody is signed in");
 
     Ok(())
@@ -506,6 +510,7 @@ async fn the_head_says_what_search_engines_and_shared_links_need(app: Applicatio
         assert!(page.contains(tag), "{tag} is in {page}");
     }
     assert!(!page.contains("noindex"));
+    assert_eq!(line(&page, "excerpt"), "What to have &quot;at four&quot; | true");
     let nothing = app.get("/nowhere").await.text();
     assert!(
         nothing.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"),

@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{{ asset("theme.css") }}">
 </head>
 <body class="{{ here.classes }}">
-    <a class="skip" href="#content">{{ __("Skip to the text") }}</a>
+    <a class="skip" href="#_content">{{ __("Skip to the text") }}</a>
 
     <header>
         <a class="title" href="{{ site.url }}">{{ site.title }}</a>
@@ -22,7 +22,7 @@
         {% endif %}
     </header>
 
-    <main id="content">
+    <main id="_content">
         {% block content %}{% endblock %}
     </main>
 

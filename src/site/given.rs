@@ -195,13 +195,14 @@ impl Entry {
 }
 
 /// The parts of every entry.
-const OF_EACH: [&str; 14] = [
+const OF_EACH: [&str; 15] = [
     "author",
     "body",
     "categories",
     "date",
     "edit_url",
     "excerpt",
+    "has_excerpt",
     "id",
     "image",
     "slug",
@@ -234,6 +235,7 @@ impl Parts for Entry {
             "url" => self.url.as_str().into(),
             "body" => drawing.body(entry.id).map_or_else(|| html(""), |body| body.html),
             "excerpt" => drawing.summary(entry).into(),
+            "has_excerpt" => has_an_excerpt(entry).into(),
             "image" => drawing.picture(entry.featured_media),
             "date" => Date::of(drawing.facts.zone.local(entry.published_at), &drawing.facts.words),
             "updated" => Date::of(drawing.facts.zone.local(entry.updated_at), &drawing.facts.words),
@@ -258,6 +260,11 @@ impl Parts for Entry {
     fn printed(&self) -> String {
         self.drawing.titled(&self.brief.title)
     }
+}
+
+/// Whether somebody has typed an excerpt for `entry`. Without one its first words stand for it.
+pub(crate) fn has_an_excerpt(entry: &Brief) -> bool {
+    !entry.excerpt.trim().is_empty()
 }
 
 /// Which of the two beside an entry.

@@ -630,7 +630,10 @@ async fn a_page_is_drawn_with_the_template_that_was_chosen_for_it(app: Applicati
         .assert_redirect_to(&form);
     let wide = html(&app, "/about").await;
     assert_eq!(line(&wide, "taken"), "wide");
-    assert!(wide.contains("class=\"entry page page-about template-wide\""), "{wide}");
+    assert!(
+        wide.contains("class=\"entry type-page slug-about template-wide\""),
+        "{wide}"
+    );
 
     // One that the theme doesn't have any more is none, and comes back with the theme that has it.
     db::table("content_templates")
