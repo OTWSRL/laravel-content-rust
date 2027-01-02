@@ -8,13 +8,13 @@
 //! What nobody has approved is not in them either: whoever may write a post can name a tag, so a tag is
 //! read here once a published post has it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use laravel::db::{self, Builder, Condition, Driver, Json, col};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::entry::{Entry, Kind, Loose, Narrowed, Published, TABLE, driver, of_kind, public_at};
+use crate::entry::{Entry, Kind, Loose, Narrowed, Published, driver, of_kind, public_at};
 use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
 use crate::{slug, suggest};
@@ -93,17 +93,70 @@ fn addressed(kind: TermKind) -> Builder {
         ])
 }
 
-/// Whether a published post has the tag.
+/// Whether a published post has the tag: the first of the tag's own links that leads to one. As an `exists` it made MySQL
+/// and MariaDB put the links of all published posts together, and SQLite without statistics go through those posts for each tag.
 fn on_a_published_post() -> Condition {
     let pivot = term::pivot();
+    let by_its_key = match driver() {
+        Some(Driver::Sqlite) => db::raw!("content_entries not indexed"),
+        _ => db::raw!("content_entries"),
+    };
+    let first = pivot
+        .of_entries()
+        .join(by_its_key, col("content_entries.id").eq(col(pivot.entry())))
+        .filter(col(pivot.tag()).eq(col("tags.id")))
+        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
+        .select([pivot.tag()])
+        .limit(1);
 
-    db::exists(
-        pivot
-            .of_entries()
-            .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-            .filter(col(pivot.tag()).eq(col("tags.id")))
-            .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp())),
-    )
+    db::expr(first).is_not_null()
+}
+
+/// Those of the categories and tags `ids`, a query for keys, that have a page on the site, as [`find_term`] finds them. It is
+/// for a statement that reads entries too, whose conditions name columns without their table: no name here is one of theirs.
+pub(crate) fn on_the_site(ids: Builder) -> Builder {
+    let of = |kind: TermKind| col("content_terms.kind").eq(kind.name()) & term::is_a(kind);
+
+    db::table(TERMS)
+        .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("content_terms.tag_id").is_in(ids))
+        .filter(of(TermKind::Category) | (of(TermKind::Tag) & on_a_published_post()))
+        .select([
+            col("tags.id").alias("term_id"),
+            col("tags.name").alias("term_names"),
+            col("content_terms.slug").alias("term_slug"),
+            col("content_terms.kind").alias("term_kind"),
+        ])
+}
+
+/// Those of the tags `ids` that have a page on the site.
+pub(crate) async fn tags_with_a_page(ids: Vec<i64>) -> laravel::Result<BTreeSet<i64>> {
+    #[derive(db::FromRow)]
+    struct Found {
+        id: i64,
+    }
+
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let found: Vec<Found> = db::table(TAGS)
+        .filter(col("tags.id").is_in(ids) & on_a_published_post())
+        .select(["tags.id"])
+        .get()
+        .await?;
+
+    Ok(found.into_iter().map(|tag| tag.id).collect())
+}
+
+/// Every tag with an address, or with `on_the_site` those that have a page there.
+pub(crate) fn addressed_tags(on_the_site: bool) -> Builder {
+    let tags = addressed(TermKind::Tag);
+
+    if on_the_site {
+        tags.filter(on_a_published_post())
+    } else {
+        tags
+    }
 }
 
 /// Every category, each after the one it is under, with how many are above it: 0 at the top. Those

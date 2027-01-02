@@ -8,14 +8,14 @@ use std::sync::Arc;
 use laravel::view::minijinja::value::Value;
 
 use crate::brief::Brief;
-use crate::entry::Kind;
+use crate::menus::MenuItem;
 use crate::reading::Term;
 use crate::term::TermKind;
 
 use super::date::Date;
 use super::definition::Chosen;
 use super::drawing::Drawing;
-use super::page::{Step, What, last_part};
+use super::page::{Step, last_part};
 use super::record::{Parts, Record, escaped, given, html, nothing, wrong};
 use super::tree::item;
 use super::words::{for_html, runs_from_the_right};
@@ -123,14 +123,7 @@ impl Parts for Menus {
     }
 
     fn part(&self, name: &str) -> Option<Value> {
-        let place = self.names().iter().position(|there| *there == name)?;
-
-        // Until somebody has made a menu for it, the first place has the pages that stand under no other.
-        Some(if place == 0 {
-            self.0.pages_at_the_top()
-        } else {
-            Vec::<Value>::new().into()
-        })
+        self.names().contains(&name).then(|| as_items(&self.0.menu(name)))
     }
 
     fn printed(&self) -> String {
@@ -389,25 +382,16 @@ pub(crate) fn pagination(drawing: &Drawing, list: &str) -> Value {
     )
 }
 
-/// A page as an item of a menu that leads to it: whether it is the one shown, or stands above it.
-pub(crate) fn a_page(drawing: &Drawing, (id, title, url): (i64, &str, &str), above: &[i64]) -> Value {
-    let shown = drawing
-        .page
-        .entry
-        .as_ref()
-        .filter(|entry| entry.brief.kind == Kind::Page);
-    let is_shown = shown.is_some_and(|entry| entry.brief.id == id);
-    // The page that was chosen for the posts is the list of them.
-    let is_the_posts =
-        matches!(drawing.page.what, What::Posts) && drawing.facts.posts.as_ref().is_some_and(|posts| posts.id == id);
-    let current = is_shown || is_the_posts;
+/// The items of a menu, each with those below it.
+fn as_items(items: &[MenuItem]) -> Value {
+    items
+        .iter()
+        .map(|of| {
+            let marks = (of.current, of.active);
 
-    item(
-        title,
-        url,
-        (current, current || above.contains(&id)),
-        Vec::<Value>::new().into(),
-    )
+            item(&of.title, &of.url, marks, of.new_tab, as_items(&of.children))
+        })
+        .collect()
 }
 
 #[cfg(test)]

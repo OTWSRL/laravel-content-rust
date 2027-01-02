@@ -146,7 +146,9 @@ async fn the_first_visit_asks_as_many_questions_however_much_there_is(app: Appli
         ];
         add(&app, &session, "posts", &values).await.assert_redirect();
     }
-    plant(Kind::Page, &people.author, "About", Status::Publish, moment(THEN)).await?;
+    for title in ["About", "Team"] {
+        plant(Kind::Page, &people.author, title, Status::Publish, moment(THEN)).await?;
+    }
     // Each of them as the first visit after a change.
     let statements = Statements::listen();
     let of_each = async |expected: &[(&str, usize)]| {
@@ -162,11 +164,11 @@ async fn the_first_visit_asks_as_many_questions_however_much_there_is(app: Appli
     };
     // SQLite is asked first how many posts a category has, and in which way they are then found.
     let of_a_category = if driver() == "sqlite" { 12 } else { 10 };
-    // Three are of the whole site: the changes, the next planned entry, the settings. The pages for the menu are a fourth.
+    // Three are of the whole site: the changes, the next planned entry, the settings. The first pages for the menu are a fourth.
     let pages = [
         ("/", 9),
         ("/blog/first", 8),
-        ("/about", 7),
+        ("/about", 8),
         ("/category/news", of_a_category),
         ("/tag/ink", of_a_category),
         ("/feed", 6),
@@ -182,9 +184,11 @@ async fn the_first_visit_asks_as_many_questions_however_much_there_is(app: Appli
     html(&app, "/about").await;
     assert_eq!(
         statements.take().len(),
-        4,
-        "the changes, the page, its template, who wrote it"
+        5,
+        "the changes, the page, its template, who wrote it, and all pages for the tree that it shows"
     );
+    html(&app, "/team").await;
+    assert_eq!(statements.take().len(), 3, "the next page has the last two already");
     for number in 0..40 {
         let values = [
             ("title", format!("Post {number}")),

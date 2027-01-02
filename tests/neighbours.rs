@@ -328,6 +328,73 @@ async fn steps(sql: &str) -> laravel::Result<Vec<String>> {
     Ok(steps.into_iter().map(|step| step.detail).collect())
 }
 
+/// SQLite has no statistics until somebody has it make them, and goes by them from then on. Here as many pages as there are
+/// posts share twenty moments, as what was brought in together does. For the post that follows another it then went through all
+/// posts behind that one, by each of the four statuses there are, and put them in order.
+#[laravel::test(app = create)]
+async fn statistics_lead_nobody_past_an_entrys_place(app: Application) -> laravel::Result<()> {
+    if driver() != "sqlite" {
+        return Ok(());
+    }
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let row = |kind: &str, number: u64, hours: u64| {
+        let at = moment("2026-01-01T00:00:00Z") + std::time::Duration::from_secs(3_600 * hours);
+
+        values! {
+            "type": kind,
+            title: format!("Entry {number}"),
+            slug: format!("entry-{number}"),
+            public_slug: format!("entry-{number}"),
+            body: "",
+            excerpt: "",
+            status: "publish",
+            author_id: eve.id,
+            menu_order: 0,
+            published_at: at,
+            month: 202_601,
+            created_at: at,
+            updated_at: at,
+        }
+    };
+    for numbers in (0..1_000).collect::<Vec<u64>>().chunks(200) {
+        let rows: Vec<_> = numbers
+            .iter()
+            .flat_map(|number| [row("post", *number, number * 5), row("page", *number, number % 20 * 5)])
+            .collect();
+        db::table(TABLE).insert(rows).await?;
+    }
+    db::default_connection()?.query("analyze").unprepared().await?;
+
+    let heard = heard();
+    for number in [150, 300, 430] {
+        let slug = format!("entry-{number}");
+        let post = posts().filter(Entry::slug.eq(&slug)).get().await?.remove(0);
+        heard();
+        let beside = posts().next_to(&post).await?;
+        let titles = [beside.older, beside.newer].map(|brief| brief.map(|brief| brief.title));
+        assert_eq!(
+            titles,
+            [number - 1, number + 1].map(|number| Some(format!("Entry {number}")))
+        );
+        // The plan is made for the values: the day the post is of, and today.
+        let sql = heard()
+            .remove(0)
+            .replace("published_at <= ?", &format!("published_at <= '{NOW}'"))
+            .replace('?', &format!("'{}'", post.published_at));
+        let steps = steps(&sql).await?;
+        let own = steps.iter().filter(|step| {
+            step.contains("content_entries_type_status_published_at_index (type=? AND status=? AND published_at")
+        });
+        assert_eq!(own.count(), 6, "{number}: {steps:#?}");
+        for slow in ["MULTI-INDEX OR", "TEMP B-TREE"] {
+            assert!(!steps.iter().any(|step| step.contains(slow)), "{number}: {steps:#?}");
+        }
+    }
+
+    Ok(())
+}
+
 /// Both neighbours are one statement, and in a category two, none of which asks for a body. Each goes to its place in the
 /// list: SQLite by the entry's own date and by none of the bounds every date has, MySQL and MariaDB by the date and the key
 /// in the index they are told, PostgreSQL by a moment it is asked for without a second order to put it in.

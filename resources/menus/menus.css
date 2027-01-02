@@ -1,0 +1,603 @@
+/* Appearance → Menus. It looks and measures as in WordPress, in the admin's own colours. */
+
+.nav-menus {
+    --menu-level: 30px;
+}
+
+.nav-menus [hidden] {
+    display: none !important;
+}
+
+.nav-menus ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.nav-menus h2 {
+    margin: 0 0 12px;
+    color: var(--wp-heading);
+    font-size: 1.3em;
+}
+
+.nav-menus .field-error {
+    display: block;
+    margin: 4px 0 0;
+    color: var(--wp-danger);
+}
+
+.nav-menus [aria-invalid] {
+    border-color: var(--wp-danger);
+}
+
+.nav-menus [aria-busy='true'] :is(.tabs-panel, .menu-save) {
+    opacity: 0.6;
+}
+
+/* Above both columns: which menu this is */
+
+.manage-menus,
+.menu-edit,
+.accordion-container {
+    border: 1px solid var(--wp-border);
+    background: #fff;
+    box-shadow: 0 1px 1px rgb(0 0 0 / 4%);
+}
+
+.manage-menus {
+    margin: 16px 0 20px;
+    padding: 10px;
+}
+
+.manage-menus > p {
+    margin: 0;
+}
+
+.select-menu {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+}
+
+.select-menu select {
+    max-width: min(100%, 25em);
+}
+
+.nav-menus-frame {
+    display: grid;
+    grid-template-columns: 281px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+}
+
+/* The boxes: what can be added */
+
+.accordion-section + .accordion-section {
+    border-top: 1px solid #dcdcde;
+}
+
+.accordion-section-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 14px;
+    color: var(--wp-heading);
+    font-size: 14px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+}
+
+.accordion-section-title::-webkit-details-marker {
+    display: none;
+}
+
+.accordion-section-title:hover,
+.accordion-section[open] > .accordion-section-title {
+    background: #f6f7f7;
+}
+
+.accordion-section-title::after,
+.item-edit::before {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    content: '';
+    transform: translateY(-2px) rotate(45deg);
+}
+
+.accordion-section[open] > .accordion-section-title::after,
+.item-edit[aria-expanded='true']::before {
+    transform: translateY(2px) rotate(225deg);
+}
+
+.accordion-section-content {
+    padding: 14px;
+    border-top: 1px solid #dcdcde;
+}
+
+.accordion-section-content > :first-child {
+    margin-top: 0;
+}
+
+.accordion-section-content > :last-child {
+    margin-bottom: 0;
+}
+
+.menu-item-tabs {
+    display: flex;
+    gap: 2px;
+}
+
+.cms-admin .nav-tab-link {
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    background: none;
+    color: var(--wp-highlight);
+    font: inherit;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
+.cms-admin .nav-tab-link[aria-pressed='true'] {
+    z-index: 1;
+    margin-bottom: -1px;
+    border-color: #dcdcde;
+    background: #fff;
+    color: var(--wp-text);
+}
+
+.tabs-panel {
+    min-height: 42px;
+    max-height: 240px;
+    overflow: auto;
+    padding: 6px 12px;
+    border: 1px solid #dcdcde;
+}
+
+.tabs-panel p {
+    margin: 6px 0;
+}
+
+.tabs-panel-says:empty {
+    display: none;
+}
+
+.cms-admin .quick-search {
+    width: 100%;
+    margin: 0;
+}
+
+.categorychecklist li {
+    padding-block: 3px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.categorychecklist label {
+    display: block;
+    padding-inline-start: 24px;
+    text-indent: -24px;
+}
+
+.choice-at {
+    color: var(--wp-muted);
+}
+
+.choice-at bdi {
+    direction: ltr;
+}
+
+.menu-choice-depth-1 {
+    margin-inline-start: 18px;
+}
+
+.menu-choice-depth-2 {
+    margin-inline-start: 36px;
+}
+
+.menu-choice-depth-3 {
+    margin-inline-start: 54px;
+}
+
+.menu-choice-depth-4 {
+    margin-inline-start: 72px;
+}
+
+.post-state {
+    font-weight: 600;
+}
+
+.add-menu-item-pagelinks,
+.button-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 10px 0;
+}
+
+.customlinkdiv input,
+.menu-item-settings :is(input[type='text'], select) {
+    display: block;
+    width: 100%;
+    margin: 3px 0 0;
+}
+
+.customlinkdiv .button {
+    margin-inline-start: auto;
+}
+
+/* The menu */
+
+.nav-menu-header,
+.nav-menu-footer {
+    padding: 10px;
+    background: #f6f7f7;
+}
+
+.nav-menu-header {
+    border-bottom: 1px solid #dcdcde;
+}
+
+.nav-menu-header label {
+    display: inline-block;
+    margin-inline-end: 7px;
+}
+
+.cms-admin #menu-name {
+    width: 270px;
+}
+
+.menu-edit .post-body {
+    padding: 4px 10px 20px;
+}
+
+.menu-item-handle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    max-width: 412px;
+    min-height: 42px;
+    margin-top: 9px;
+    padding-inline-start: 6px;
+    border: 1px solid #dcdcde;
+    background: #fff;
+    line-height: 1.5;
+    cursor: move;
+}
+
+.menu-item-handle:hover,
+.menu-item-edit-active .menu-item-handle {
+    border-color: #8c8f94;
+}
+
+.is-hidden .menu-item-handle {
+    border-style: dashed;
+    background: #f6f7f7;
+}
+
+/* Six points: what a finger takes an item by. */
+.menu-item-grip {
+    display: grid;
+    flex: none;
+    align-self: stretch;
+    place-items: center;
+    width: 20px;
+    touch-action: none;
+}
+
+.menu-item-grip::before {
+    width: 12px;
+    height: 18px;
+    background: radial-gradient(circle, #8c8f94 1.3px, transparent 1.9px) 0 0 / 6px 6px;
+    content: '';
+}
+
+.item-title {
+    flex: 1;
+    min-width: 0;
+    padding-block: 8px;
+    color: var(--wp-heading);
+    overflow-wrap: anywhere;
+}
+
+.menu-item-title {
+    font-weight: 600;
+    unicode-bidi: isolate;
+}
+
+.is-submenu {
+    color: #50575e;
+    font-style: italic;
+    white-space: nowrap;
+}
+
+.item-state,
+.item-type {
+    flex: none;
+    color: #50575e;
+    font-size: 12px;
+}
+
+.item-state {
+    font-weight: 600;
+}
+
+.item-type {
+    max-width: 9em;
+    overflow-wrap: anywhere;
+}
+
+.cms-admin .item-edit {
+    display: grid;
+    flex: none;
+    align-self: stretch;
+    place-items: center;
+    width: 40px;
+    min-height: 40px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #50575e;
+    cursor: pointer;
+}
+
+.cms-admin .item-edit:hover {
+    color: var(--wp-highlight);
+}
+
+.menu-item-depth-1 {
+    margin-inline-start: var(--menu-level);
+}
+
+.menu-item-depth-2 {
+    margin-inline-start: calc(2 * var(--menu-level));
+}
+
+.menu-item-depth-3 {
+    margin-inline-start: calc(3 * var(--menu-level));
+}
+
+.menu-item-depth-4 {
+    margin-inline-start: calc(4 * var(--menu-level));
+}
+
+.menu-item-settings {
+    box-sizing: border-box;
+    max-width: 412px;
+    padding: 10px;
+    border: 1px solid var(--wp-border);
+    border-top: 0;
+    overflow-wrap: anywhere;
+}
+
+.menu-item-settings p {
+    margin: 0 0 10px;
+}
+
+.menu-item-note {
+    padding: 6px 10px;
+    border-inline-start: 4px solid #dba617;
+    background: #fcf9e8;
+}
+
+.field-parent-order {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 10px;
+}
+
+.field-move > span:first-child {
+    margin-inline-end: 4px;
+}
+
+.cms-admin .menu-item-moves .button-link {
+    min-height: 24px;
+    margin-inline-end: 10px;
+}
+
+.link-to-original {
+    padding: 8px 10px;
+    border: 1px solid #dcdcde;
+}
+
+.menu-item-settings .menu-item-actions {
+    margin: 0;
+}
+
+/* While an item is dragged: what goes with the pointer, and where it would be let go */
+
+.menu-moving {
+    position: fixed;
+    z-index: 100000;
+    opacity: 0.9;
+    pointer-events: none;
+}
+
+.menu-moving > :first-child .menu-item-handle {
+    margin-top: 0;
+}
+
+.menu-moving .menu-item-handle {
+    border-color: #8c8f94;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 15%);
+}
+
+.sortable-placeholder {
+    box-sizing: border-box;
+    max-width: 412px;
+    margin-top: 9px;
+    border: 1px dashed #8c8f94;
+}
+
+.is-sorting {
+    user-select: none;
+}
+
+/* Below the items */
+
+.menu-settings {
+    margin-top: 28px;
+    border-top: 1px solid #f0f0f1;
+}
+
+.menu-settings h3 {
+    margin: 14px 0 10px;
+    color: var(--wp-heading);
+    font-size: 1em;
+}
+
+.menu-settings fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.menu-settings legend {
+    float: inline-start;
+    width: 20%;
+    padding: 0;
+}
+
+.menu-settings fieldset p {
+    margin: 0 0 6px;
+    margin-inline-start: 20%;
+}
+
+.theme-location-set {
+    color: var(--wp-muted);
+    font-size: 11px;
+}
+
+.nav-menu-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    border-top: 1px solid #dcdcde;
+}
+
+.nav-menu-says {
+    flex: 1 0 100%;
+    box-sizing: border-box;
+    padding: 1px 12px;
+    border: 1px solid var(--wp-border);
+    border-inline-start: 4px solid var(--wp-danger);
+    background: #fff;
+}
+
+.nav-menu-says p {
+    margin: 8px 0;
+}
+
+.nav-menu-says a {
+    display: inline-block;
+    margin-inline-start: 8px;
+    line-height: 40px;
+}
+
+/* Every place at once */
+
+.cms-admin .menu-locations {
+    width: auto;
+    min-width: min(100%, 600px);
+}
+
+.cms-admin .menu-locations td {
+    vertical-align: middle;
+}
+
+.menu-location-title label {
+    color: var(--wp-heading);
+    font-weight: 600;
+}
+
+.menu-locations select {
+    max-width: min(100%, 25em);
+}
+
+.locations-row-links a {
+    display: inline-block;
+    margin-inline-start: 8px;
+    line-height: 24px;
+}
+
+@media (min-width: 783px) {
+    .nav-menu-footer {
+        position: sticky;
+        z-index: 1;
+        bottom: 0;
+    }
+
+    /* A field that gets the focus isn't scrolled under it. */
+    html:has(.nav-menu-footer) {
+        scroll-padding-bottom: 180px;
+    }
+}
+
+@media (max-width: 782px) {
+    .nav-menus {
+        --menu-level: 16px;
+    }
+
+    .nav-menus-frame,
+    .field-parent-order {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .cms-admin #menu-name,
+    .select-menu select,
+    .menu-locations select {
+        width: 100%;
+        max-width: 100%;
+        margin-inline: 0;
+    }
+
+    .menu-item-handle,
+    .menu-item-settings,
+    .sortable-placeholder {
+        max-width: none;
+    }
+
+    .menu-item-grip {
+        width: 36px;
+    }
+
+    .categorychecklist li {
+        padding-block: 6px;
+    }
+
+    .cms-admin .menu-item-moves .button-link {
+        min-height: 40px;
+        margin-inline-end: 14px;
+    }
+
+    .menu-settings legend {
+        float: none;
+        width: auto;
+        margin-bottom: 8px;
+    }
+
+    .menu-settings fieldset p {
+        margin-inline-start: 0;
+    }
+
+    .menu-locations thead {
+        display: none;
+    }
+
+    .menu-locations :is(tr, td) {
+        display: block;
+    }
+
+    .locations-row-links a {
+        margin-inline: 0 16px;
+        line-height: 40px;
+    }
+}

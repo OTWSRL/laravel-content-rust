@@ -1,6 +1,8 @@
 //! An answer as it is kept and sent: drawn once, compressed once somebody takes it so, and with a tag by which a browser or a
 //! proxy asks "is this still it?" and is answered in a few bytes.
 
+use std::sync::Arc;
+
 use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue};
 use laravel::http::{HeaderMap, StatusCode};
 use laravel::prelude::{IntoResponse, Response};
@@ -10,8 +12,10 @@ use sha2::{Digest, Sha256};
 use crate::brief::Brief;
 use crate::search_engines::{DISCOURAGED, ROBOTS};
 
+use super::facts::Facts;
 use super::packed::{Packed, for_one, is_had, varies};
 use super::places::ShownPage;
+use super::shelf::Lasting;
 
 /// What an answer in HTML says it is.
 pub(crate) const HTML: &str = "text/html; charset=utf-8";
@@ -62,20 +66,18 @@ impl Kept {
         }
     }
 
-    /// Whether it is still right at `now`, for somebody who was told that the site has seen `mark` changes.
-    pub(crate) fn is_right(&self, mark: i64, now: Timestamp) -> bool {
-        self.mark >= mark && now < self.until
+    /// An answer that isn't a page: the feed, or one of the application's own.
+    pub(crate) fn beside_the_pages(kind: &'static str, text: String, mark: i64, facts: &Facts) -> Self {
+        Self {
+            discouraged: facts.settings.discouraged,
+            ..Self::new(StatusCode::OK, kind, text, mark, facts.until)
+        }
     }
 
     /// Its text, with a mark for each part that is drawn for every visit.
     pub(crate) fn text(&self) -> &str {
         // It was made of a text.
         std::str::from_utf8(self.content.plain()).unwrap_or_default()
-    }
-
-    /// How much memory it takes, in bytes, with its compressed forms.
-    pub(crate) fn weight(&self) -> usize {
-        self.content.plain().len() * 3 / 2 + 512
     }
 
     /// Sends it, or says that what the asker has is still right.
@@ -120,12 +122,29 @@ impl Kept {
     }
 }
 
+impl Lasting for Arc<Kept> {
+    fn mark(&self) -> i64 {
+        self.mark
+    }
+
+    fn until(&self) -> Timestamp {
+        self.until
+    }
+
+    /// In bytes, with its compressed forms.
+    fn weight(&self) -> usize {
+        self.content.plain().len() * 3 / 2 + 512
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn kept(plain: String) -> Kept {
-        Kept::new(StatusCode::OK, HTML, plain, 7, Timestamp::from_second(1_000).unwrap())
+    fn kept(plain: String) -> Arc<Kept> {
+        let until = Timestamp::from_second(1_000).unwrap();
+
+        Arc::new(Kept::new(StatusCode::OK, HTML, plain, 7, until))
     }
 
     fn asked(pairs: &[(&'static str, &str)]) -> HeaderMap {

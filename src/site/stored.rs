@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use laravel::db::{self, col, values};
+use laravel::db::{self, IntoExpr, col, values};
+
+use crate::menus::some_place_has_one;
 
 use super::facts::{PER_PAGE, Settings};
 use super::mark;
@@ -23,13 +25,15 @@ struct Row {
     logo_id: Option<i64>,
     icon_id: Option<i64>,
     theme: Option<String>,
-    discourages_search_engines: bool,
+    discourages_search_engines: Option<bool>,
+    has_menus: bool,
 }
 
 /// What is chosen now. Where nobody ever has, it is as a new site is.
 pub(crate) async fn settings() -> laravel::Result<Settings> {
-    let row: Option<Row> = db::table(TABLE)
-        .filter(col("id").eq(ROW))
+    // There is one answer also where nobody has chosen anything and there is no row: a menu may have been made.
+    let row: Option<Row> = db::table(db::raw!("(select 1 as chosen) site"))
+        .left_join(TABLE, col("content_settings.id").eq(ROW))
         .select([
             "front_page_id",
             "posts_page_id",
@@ -41,6 +45,7 @@ pub(crate) async fn settings() -> laravel::Result<Settings> {
             "theme",
             "discourages_search_engines",
         ])
+        .add_select([some_place_has_one().into_expr().alias("has_menus")])
         .get()
         .await?
         .into_iter()
@@ -62,7 +67,8 @@ impl From<Row> for Settings {
             logo: row.logo_id,
             icon: row.icon_id,
             theme: row.theme.as_deref().map(read).unwrap_or_default(),
-            discouraged: row.discourages_search_engines,
+            discouraged: row.discourages_search_engines.unwrap_or(false),
+            has_menus: row.has_menus,
         }
     }
 }
@@ -104,6 +110,30 @@ pub(crate) async fn front() -> laravel::Result<(Front, bool)> {
     };
 
     Ok((front, discouraged))
+}
+
+/// Makes the page `front` the front page, and has the latest posts at the page `posts`, as somebody does under Settings >
+/// Reading. Without a `front` the front page has the posts. How many posts a page has stays as it is.
+///
+/// A program that sets a site up asks for it once: what is chosen there later is somebody's.
+///
+/// ```ignore
+/// let home = create!(Entry { kind: Kind::Page, title: "Welcome", slug: "welcome", .. }).await?;
+/// choose_front_page(Some(home.id), None).await?;
+/// ```
+///
+/// # Errors
+///
+/// What the database said.
+pub async fn choose_front_page(front: Option<i64>, posts: Option<i64>) -> laravel::Result<()> {
+    let (chosen, _) = self::front().await?;
+
+    keep_front(&Front {
+        page: front,
+        posts_page: posts,
+        ..chosen
+    })
+    .await
 }
 
 /// Keeps what is chosen under Settings > Reading, and has the site drawn by it.

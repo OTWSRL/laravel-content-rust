@@ -79,6 +79,7 @@ impl Scene {
             mark: 0,
             until: now.saturating_add(1.hour()).unwrap_or(now),
             read: Read::default(),
+            numbers: Arc::default(),
         };
 
         Ok(Self {
@@ -123,6 +124,18 @@ impl Scene {
                 site,
                 (&full, locale, filled_in(&definition)),
                 ", with every setting filled in",
+            )?,
+            Self::of(
+                site,
+                (
+                    &full,
+                    locale,
+                    Settings {
+                        has_menus: true,
+                        ..Settings::default()
+                    },
+                ),
+                ", with a menu at each place",
             )?,
             Self::of(
                 site,

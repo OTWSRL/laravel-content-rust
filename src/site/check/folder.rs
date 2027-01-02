@@ -326,7 +326,14 @@ impl Folder {
 }
 
 /// The words that the package itself says on a page.
-const OF_THE_ENGINE: [&str; 5] = ["(no title)", FORM, "Latest posts", "Page :number", "Page not found"];
+const OF_THE_ENGINE: [&str; 6] = [
+    "(no title)",
+    FORM,
+    "Home",
+    "Latest posts",
+    "Page :number",
+    "Page not found",
+];
 
 /// What it says on the page of the search.
 const OF_THE_SEARCH: [&str; 3] = [SEARCH, RESULTS, BUSY];

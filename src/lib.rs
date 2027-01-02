@@ -36,6 +36,7 @@ mod hidden;
 mod history;
 mod kind;
 mod mending;
+mod menus;
 mod neighbours;
 mod old_addresses;
 mod on_each;
@@ -81,7 +82,9 @@ pub use config::ContentConfig;
 pub use edit_link::edit_link;
 pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published};
 pub use filing::listen;
+pub use history::keep_version;
 pub use kind::OwnKind;
+pub use menus::{Menu, MenuItem, NewMenu, NewMenuItem, menu};
 pub use neighbours::Neighbours;
 pub use path::{
     EntryLink, Found, FoundPage, PageInTree, find_by_path, find_page, links_to, page_tree, path_of, paths_of, tree_of,
@@ -93,7 +96,10 @@ pub use search::{
     Matches, Piece, PieceHeading, Search, SearchFor, SearchIsBusy, SearchResult, SearchResults, search_for,
 };
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
-pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
+pub use site::{
+    Heading, PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, choose_front_page, headings, in_theme,
+    kept_like_a_page, redraw_pages, remembered,
+};
 pub use term::TermKind;
 pub use terms::Terms;
 
@@ -381,6 +387,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         });
         admin.resource(pages).icon("page").order(20);
         self.give_screens(app);
+        app.content().give_menus(menus::register::<U>);
         let admin = app.admin();
         // Who gets the entries of a user who is deleted.
         admin.belongings(belongings::Written);
@@ -498,6 +505,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         }
         if let Some(public) = &self.public {
             public.boot(app).await?;
+        } else if registry.menus.are_shown() {
+            app.resolve::<menus::AsSaid>().await?;
         }
 
         Ok(())

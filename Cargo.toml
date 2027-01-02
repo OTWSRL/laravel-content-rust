@@ -1,6 +1,6 @@
 [package]
 name = "otwdesign-laravel-content"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Posts, pages and content types of your own for OTW Admin, the WordPress-style admin panel for Laravel Rust"
@@ -9,7 +9,7 @@ license = "GPL-2.0-or-later"
 repository = "https://github.com/OTWSRL/laravel-content-rust"
 keywords = ["laravel", "admin", "cms", "content", "posts"]
 categories = ["web-programming"]
-include = ["/src/", "/stubs/", "/database/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
+include = ["/src/", "/stubs/", "/resources/", "/database/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
 
 # The crate asks Laravel for its backend-neutral `database` feature, which builds only once
 # some crate picks a driver. An application does; a build of the crate alone has to.

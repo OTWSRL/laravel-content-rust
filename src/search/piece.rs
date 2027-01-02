@@ -6,7 +6,7 @@ use std::ops::{ControlFlow, Range};
 
 use serde::Serialize;
 
-use crate::site::{BETWEEN, Body, Plain, Word, escaped, words};
+use crate::site::{BETWEEN, Heading, Plain, Words, escaped, heading_up_to, words};
 
 use super::question::Question;
 use super::words::each_word;
@@ -51,8 +51,11 @@ pub(super) fn piece_of(question: &Question, html: &str) -> Option<Piece> {
     let (piece, first) = around(question, &text.text)?;
     let above = text.headings.iter().take_while(|(at, _)| *at <= first).last();
 
+    // One that says nothing has no `id` on the page.
+    let heading = above.and_then(|(_, tag)| heading_up_to(html, *tag));
+
     Some(Piece {
-        heading: above.and_then(|(_, tag)| heading(html, *tag)),
+        heading: heading.map(|Heading { id, text, .. }| PieceHeading { id, text }),
         ..piece
     })
 }
@@ -72,17 +75,6 @@ pub(super) fn beginning_of_text(text: &str) -> Piece {
     begins_with(&gathered(text))
 }
 
-/// The last heading up to the one whose tag stands at `tag`, as the page of an entry has it: one that says nothing has no `id`.
-fn heading(html: &str, tag: usize) -> Option<PieceHeading> {
-    let all = Body::of(html).headings;
-    let last = all.into_iter().take_while(|heading| heading.tag <= tag).last()?;
-
-    Some(PieceHeading {
-        id: last.id,
-        text: last.text,
-    })
-}
-
 /// The words of a text with one space between two of them, and a `·` where a part ends that says so by no sign of its own.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Gathered {
@@ -98,12 +90,12 @@ impl Gathered {
             headings: Vec::with_capacity(plain.headings.len()),
         };
         let mut headings = plain.headings.iter().peekable();
-        for Word { word, at, between } in words(&plain.text) {
+        for Words { words, at, between } in words(&plain.text) {
             it.text.push_str(between);
             while let Some(heading) = headings.next_if(|heading| heading.place.start <= at) {
                 it.headings.push((it.text.len(), heading.tag));
             }
-            it.text.push_str(word);
+            it.text.push_str(words);
         }
 
         it
@@ -269,6 +261,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::headings;
 
     fn piece(typed: &str, html: &str) -> String {
         piece_of(&Question::of(typed), html).map_or_else(|| "none".to_owned(), |piece| piece.marked)
@@ -449,8 +442,8 @@ mod tests {
         assert_eq!(heading("rose"), said("own", "A rose"));
         assert_eq!(heading("tulip"), said("own", "A rose"));
         // They are the ids that the page has.
-        let page = Body::of(html).html;
-        assert!(page.contains("id=\"install-it-2\""), "{page}");
+        let page: Vec<String> = headings(html).into_iter().map(|heading| heading.id).collect();
+        assert_eq!(page, ["install-it", "install-it-2", "own"]);
     }
 
     /// Whatever is in the longest text, a piece of it takes as long as the text is, and no longer for what is in it.

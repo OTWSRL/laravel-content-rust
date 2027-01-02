@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use laravel::time::Timestamp;
+
 use crate::brief::Brief;
 use crate::entry::{Entry, Kind};
 use crate::reading::Term;
@@ -23,6 +25,9 @@ pub(crate) struct Page {
     pub(crate) template: Option<String>,
     pub(crate) term: Option<Term>,
     pub(crate) list: Option<Listed>,
+    /// When what is said here isn't right any more by itself, where that is before the rest of the site is read again: the entries of
+    /// its list were counted for another page.
+    pub(crate) until: Option<Timestamp>,
     /// What was looked for, on the page of the search.
     pub(crate) sought: Option<Arc<Sought>>,
 }
@@ -115,6 +120,7 @@ impl Page {
             template: None,
             term: None,
             list: None,
+            until: None,
             sought: None,
         }
     }

@@ -1,3 +1,4 @@
+404.html: a link has an empty `href`, and loads the same page again. Where there is no address, leave the link out (on an address where nothing is: `<a class="again" href="">`)
 404.html:5: `lost.png` leads nowhere: a page has another address than its theme. Write `{{ asset("lost.png") }}`
 404.html:5: this `<img>` has no `alt`, and who can't see it is told its address. Write what it shows, or `alt=""` where it only decorates
 404.html:6: `/assets/lost.js` leads nowhere: a page has another address than its theme. Write `{{ asset("lost.js") }}`
@@ -20,6 +21,7 @@ layout.html: the page has a second `<title>`. `head()` writes the title, so leav
 layout.html:10: `site` has no `titel`. It has: direction, feed_url, language, logo, posts_url, tagline, title, url, year
 layout.html:11: what somebody typed for a setting is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on an address where nothing is, with every setting filled in)
 layout.html:12: `theme` has no `letter`. It has: letters, note
+layout.html:15: an item of a menu can be a word without an address, for what is below it. Here it becomes a link with an empty `href`, which loads the same page again. Write `<a {% if item.url %}href="{{ item.url }}"{% endif %}>` (on an address where nothing is, with a menu at each place: `<a href="">`)
 page.html: the text of the entry isn't on its page. Write `{{ entry.body }}` where it belongs (on a page that has everything)
 single.html: a link or a button has no words: nobody sees or hears what it is for. Write some into it, give its picture an `alt`, or give it an `aria-label`. Where it has nothing to show, leave it out (on a post with a few words: `<a class="picture" href="/blog/entry-1000">`)
 single.html:4: the title of an entry is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on a post that has everything)

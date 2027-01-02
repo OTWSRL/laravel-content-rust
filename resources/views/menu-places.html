@@ -1,0 +1,54 @@
+<div class="nav-menus" data-at="{{ page.at }}">
+<nav class="nav-tab-wrapper" aria-label="Secondary menu">
+    <a href="{{ page.at }}" class="nav-tab">Edit Menus</a>
+    <a href="{{ page.at }}/locations" class="nav-tab nav-tab-active" aria-current="page">Manage Locations</a>
+</nav>
+{%- if not page.places %}
+<p>This site's theme has no place for a menu, so none is shown.</p>
+{%- elif not page.menus %}
+<p>There is no menu yet. <a href="{{ page.at }}?menu=0">Create your first menu</a>.</p>
+{%- for place in page.places if place.pages %}
+<p>Until it has a menu, “{{ place.label }}” shows the first {{ place.pages }} top-level pages.</p>
+{%- endfor %}
+{%- else %}
+{%- if page.places | length == 1 %}
+<p>This site has one place for a menu. Select which menu appears there.</p>
+{%- else %}
+<p>This site has {{ page.places | length }} places for menus. Select which menu appears in each.</p>
+{%- endif %}
+<form method="post" action="{{ page.at }}/locations" class="menu-locations-form">
+    {{ csrf_field() }}
+    <table class="widefat striped menu-locations">
+        <thead>
+            <tr><th scope="col">Menu Location</th><th scope="col">Assigned Menu</th></tr>
+        </thead>
+        <tbody>
+            {%- for place in page.places %}
+            <tr>
+                <td class="menu-location-title"><label for="locations-{{ place.name }}">{{ place.label }}</label></td>
+                <td class="menu-location-menus">
+                    <input type="hidden" name="was[{{ place.name }}]" value="{{ place.shown or 0 }}">
+                    <select name="place[{{ place.name }}]" id="locations-{{ place.name }}">
+                        <option value="0">— Select a Menu —</option>
+                        {%- for menu in page.menus %}
+                        <option value="{{ menu.id }}"{% if menu.id == place.shown %} selected{% endif %}>{{ menu.name }}</option>
+                        {%- endfor %}
+                    </select>
+                    <span class="locations-row-links">
+                        {%- if place.shown %}
+                        <a href="{{ page.at }}?menu={{ place.shown }}">Edit<span class="screen-reader-text"> {{ place.other }}</span></a>
+                        {%- endif %}
+                        <a href="{{ page.at }}?menu=0&amp;place={{ place.name }}">Use new menu<span class="screen-reader-text"> for {{ place.label }}</span></a>
+                    </span>
+                    {%- if place.pages %}
+                    <p class="description">Until it has a menu, the first {{ place.pages }} top-level pages are shown here.</p>
+                    {%- endif %}
+                </td>
+            </tr>
+            {%- endfor %}
+        </tbody>
+    </table>
+    <p class="submit"><button type="submit" class="button button-primary">Save Changes</button></p>
+</form>
+{%- endif %}
+</div>

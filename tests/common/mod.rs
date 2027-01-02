@@ -21,6 +21,7 @@ use spatie_permission::{HasRoles, PermissionRegistrar};
 
 pub mod customer;
 pub mod log;
+pub mod menus;
 pub mod pictures;
 pub mod proxy;
 pub mod reading;

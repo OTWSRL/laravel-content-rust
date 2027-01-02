@@ -49,7 +49,7 @@ application's to add, with whatever middleware it puts on its admin.
 Then:
 
 ```sh
-cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves, content_settings, content_old_addresses, content_templates and content_changes, and Spatie's tags and taggables
+cargo run -- migrate              # creates content_entries, content_terms, content_state, content_revisions, content_autosaves, content_settings, content_old_addresses, content_templates, content_changes, content_menus, content_menu_places and content_menu_items, and Spatie's tags and taggables
 cargo run -- admin:install        # creates the capabilities below and gives them to the roles
 ```
 
@@ -61,7 +61,7 @@ starts. Every copy of the application that serves the same site has the same key
 bare `400`), and `DB_CONNECTION`, the database driver it was built with: the admin's README, "Installing", says
 what each does when it is left out.
 
-There are eight migrations. The first makes the table `content_entries`, and is never edited: a change to a
+There are nine migrations. The first makes the table `content_entries`, and is never edited: a change to a
 table is a migration of its own, with a test that runs it on a table as the earlier ones left it, rows included.
 
 The second is such a change, for MySQL and MariaDB. There a table takes the character set of the database it is made
@@ -145,6 +145,11 @@ the one row of `content_settings`, and makes two tables: `content_templates`, fo
 `content_changes`, of sixty-four rows, by which every copy of a site knows that something was changed. It stops in the way of the
 third where the database has a table by one of the two names, and waits for a save as the seventh does.
 
+The ninth is for [menus](#menus), and makes three tables: `content_menus`, `content_menu_places` and `content_menu_items`. It
+stops in the way of the third where one of the names is taken (`tests/menus_migrated.rs` has an application's own table there, and
+a run that was cut short after each of its statements). None of the three points at a table that was there, so nobody waits for
+it and it waits for nobody (`nobody_waits_for_the_tables_and_they_wait_for_nobody`).
+
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
@@ -162,7 +167,7 @@ The users' key must be an integer, as the admin asks: with any other key the app
 | `CONTENT_REVISIONS` | `25` | How many earlier versions of an entry are kept: a number, `none` or `all`. Anything else stops the application when it starts. |
 | `CONTENT_POST_ADDRESS` | with a theme `/blog/{slug}` | Where the site shows a post: see "Where the site shows an entry, and previews". Without it, and without a theme, nothing links there. |
 | `CONTENT_PAGE_ADDRESS` | with a theme `/{path}` | The same for a page: `/{slug}`, or `/{path}` with the pages above it, see "Pages under others". |
-| `CONTENT_CATEGORY_ADDRESS` | with a theme `/category/{slug}` | Where a theme lists the posts of a category. A site without a theme has no use for it. |
+| `CONTENT_CATEGORY_ADDRESS` | with a theme `/category/{slug}` | Where a theme lists the posts of a category. A site without a theme says here where its own list is, if it has one: a [menu](#menus) then links to it. |
 | `CONTENT_TAG_ADDRESS` | with a theme `/tag/{slug}` | The same for the posts with a tag. |
 
 A type that was added says in the code where the site shows it ("Content types").
@@ -285,7 +290,7 @@ unfinished. Look at its end and leave it.
 
 ## Upgrading from 0.4
 
-- **Run `migrate` before the new program answers.** It makes three tables and adds columns to `content_settings` ("Installing").
+- **Run `migrate` before the new program answers.** It makes six tables and adds columns to `content_settings` ("Installing").
   Until `content_old_addresses` is there an address that leads nowhere is an error page in place of a `404`, and so is a save that ends the address of a published entry, which
   changes nothing. Everything else answers (`before_the_migration_only_what_needs_the_table_fails`). The old program goes on
   working beside the table, as it does while a deployment replaces one copy after another; an address that a save of its ends isn't
@@ -303,6 +308,9 @@ unfinished. Look at its end and leave it.
 - **A site can have a theme** ("A theme draws the site"). Until the application names one nothing is different: no address is
   answered, no setting is there, and no page and no save runs a statement more. To go over to one, take out the routes that it is
   to answer, and run `admin:install`.
+- **Menus are put together in the admin** ("Menus"), where a site has a theme or names a place for one. On every other site nothing
+  is different. Once a place is named, a deletion for good asks whether a menu has what goes: `migrate` has to have run by then
+  (`before_the_migration_only_what_needs_the_tables_fails`).
 - **Code that builds a `ContentConfig` field by field** has two more to fill in, `category_address` and `tag_address`.
 - **The package is called Content** in its texts. The menus are still Posts and Pages, and no name in your code is another.
 
@@ -393,7 +401,7 @@ the roles WordPress gives it to. After that the Roles screen decides.
 | `edit_pages`, `edit_others_pages`, `publish_pages`, `edit_published_pages`, `delete_pages`, `delete_others_pages`, `delete_published_pages` | the same seven things for pages | yes | yes | | | |
 | `edit_docs`, `edit_others_docs`, `publish_docs`, `edit_published_docs`, `delete_docs`, `delete_others_docs`, `delete_published_docs` | the same seven things for a type that was added with the key `docs`, and so for each | yes | yes | | | |
 | `manage_reading_settings` | see Settings → Reading, and save it | yes | | | | |
-| `edit_theme_options` | see Appearance → Theme, and save it. It is there where the site has [a theme](#a-theme-draws-the-site) | yes | | | | |
+| `edit_theme_options` | see Appearance → Theme and Appearance → Menus, and save there. The first is there where the site has [a theme](#a-theme-draws-the-site), the second where it has a place for [a menu](#menus) | yes | | | | |
 
 So, as in WordPress:
 
@@ -1021,6 +1029,8 @@ entry.delete().await?;
   address can have, one with a `/` in it, isn't published (`an_entry_is_not_published_under_a_slug_that_no_address_has`).
 - **The body is printed as it is.** What comes from somebody whom you wouldn't trust with the site's pages goes through
   `otwdesign_admin::filter_html` first.
+- **What a person wrote** stays to be found under "Revisions" where the program calls `keep_version(&entry)` before it changes the
+  entry: see "[Earlier versions](#earlier-versions-and-what-is-typed)".
 
 ### Checked before it is saved
 
@@ -1050,6 +1060,8 @@ For posts and pages, and for a type of another package's, the application says i
   moment belongs to the database, or to a listener inside the change.
 - **Nobody asks it** about what is kept while somebody types, about the actions of the list, or about what a program writes
   (`it_is_asked_of_nothing_else`).
+- **A link to a heading** leads somewhere when `headings(&entry.body)` has one with that `id`. Those are the ids that the pages of a
+  [theme](#a-theme-draws-the-site) have: a heading's own, or one that is made of its words.
 - **Where it fails nothing is saved,** and the log says why.
 
 ## Categories and tags
@@ -1259,8 +1271,9 @@ Revision". The screen is the admin's own ("Earlier versions of a record" in its 
   the categories, the tags and the featured image are part of no version, and restoring one touches none of them.
 - **A version has the name of whoever wrote its words,** who isn't always the entry's author: an editor adds an entry for somebody
   else, or gives one away (`the_words_of_a_new_entry_are_of_whoever_typed_them`).
-- **A version is made by a save of the form,** and by a restored version, which is one. An entry that the application's own
-  code writes keeps no version of what it said.
+- **A version is made by a save of the form,** and by a restored version, which is one. What the application's own code writes over
+  is kept where that code asks for it: `keep_version(&entry).await?` before the change, inside its transaction. It is for a program
+  that brings texts from somewhere else and finds that a person has changed one (`a_program_keeps_what_it_writes_over`).
 - **A version is what was replaced.** The words an entry has now are kept once, in the entry. WordPress stores each new
   version as well, so there the latest one is there twice, and counts.
 - **Restoring is a save**, by the person who presses the button: with their rights at that moment, their filter (an
@@ -1398,11 +1411,13 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | Where | What | Who |
 | --- | --- | --- |
 | Appearance → Theme | The site's title, tagline, logo and icon, and the settings that the theme has | `edit_theme_options` |
+| Appearance → [Menus](#menus) | The menus, and which of the theme's places each is shown at | `edit_theme_options` |
 | Settings → Reading | What the front page is, which page has the latest posts then, and how many posts a list has | `manage_reading_settings` |
 | The box "Template" on the form of a page | One of the templates that the theme offers for it, where it offers any | whoever may edit the page |
 
 A page that was chosen for the front and isn't public any more leaves the latest posts there, and the screen keeps the choice
-(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). What was chosen for a theme is kept by its name, also through
+(`a_front_page_that_is_taken_back_leaves_the_latest_posts_there`). A program that sets a site up chooses it with
+`choose_front_page(Some(home.id), Some(news.id))` (`a_program_chooses_the_front_page`). What was chosen for a theme is kept by its name, also through
 an update and beside another theme (`what_was_chosen_outlives_a_change_of_the_theme`).
 
 ### How a theme is made
@@ -1445,7 +1460,7 @@ The templates are written as all templates of the framework are, and each of the
 | `entry`, and each of `entries` | `title`, `url`, `body`, `excerpt`, `image`, `date`, `updated`, `author`, `categories`, `tags`, `type`, `type_title`, `previous`, `next`, `children`, `headings`, `edit_url` and a few more |
 | `pagination` | `current`, `last`, `total`, `previous`, `next`, `pages` |
 | `term` | `name`, `url`, `description`, `slug`, `kind`, `children` |
-| `menus`, `theme` | each menu by its place in `theme.json`, and each setting by its name |
+| `menus`, `theme` | each [menu](#menus) by its place in `theme.json`, and each setting by its name |
 | the theme's functions | `head()`, `foot()`, `before_entry()`, `after_entry()`; `asset("theme.css")`, `image(entry.image)`, `latest(3)`, `categories()`, `tags(20)`, `absolute(entry.url)`; `__("Older posts")`, `trans_choice(..)` |
 
 - **A name that isn't there is an error that says what there is,** also where it stands in an `if`. While somebody works it is on
@@ -1465,7 +1480,10 @@ The templates are written as all templates of the framework are, and each of the
   `theme().check().unwrap()`. Both commands are in debug builds alone: whoever makes a theme has the sources.
 
 **One template of somebody else's theme** is replaced by a file of the same name in `resources/views/vendor/theme`. The rest stays
-the theme's.
+the theme's. One that the theme doesn't have is taken too: `single-docs.html` for a type of your own. The folder has to be where the
+program runs; with `.theme(a_theme::theme().with(laravel::embed!("resources/views/vendor/theme")))` its files are built into the
+program, and a server needs nothing else (`the_templates_of_the_site_come_with_the_program`). Then a style sheet or a script of your
+own lies in `assets` beside them, and `{{ asset("shop.css") }}` gives its address.
 
 ### A page is drawn once
 
@@ -1482,6 +1500,12 @@ yet kept is missed by none (`what_one_copy_of_the_site_changes_the_other_shows_a
   is there at its minute (`a_planned_post_is_there_at_its_minute`). What nobody tells of, such as an author's new name, a row
   that was changed by hand or a database that was put back to an earlier day, shows after ten minutes at the most
   (`no_page_is_older_than_ten_minutes`, `a_database_that_was_put_back_has_its_pages_kept_again`).
+- **The entries of a list are counted once for all its pages,** in every language: whoever comes to the second page of a
+  category, or to the thousandth of the posts, asks for what is on it alone (`a_list_is_counted_once_for_all_its_pages`). The
+  number is kept beside the pages and goes with them: at the next change, at the minute of a planned entry, and after ten
+  minutes (`a_planned_post_is_counted_from_its_minute_on_in_every_copy`). What is on a page is held against it, so one whose
+  entries were deleted by hand is a `404` and no page of nothing (`a_page_is_gone_with_its_entries_whoever_deleted_them`).
+  4,000 such numbers are kept at the most, beside the 24 MB.
 - **While the database has no answer there is no page,** not even one that is kept: it may have been taken back since
   (`while_the_database_has_no_answer_there_is_no_page_and_then_it_is_back`).
 - **A program that writes past the models** calls `otwdesign_content::redraw_pages().await?` at the end of its transaction.
@@ -1512,6 +1536,61 @@ async fn contact(request: Request) -> laravel::Result<Response> {
 
 The template is the application's, begins with `{% extends "theme::layout.html" %}`, and is given what the theme's own are. It is
 drawn for this request and kept for nobody, so a form can be in it (`a_form_in_it_belongs_to_whoever_asked`).
+
+### An answer of your own that is kept like a page
+
+Some answers aren't pages and are as much the same for everybody: a list of the site's pages for an app, its texts as Markdown.
+`kept_like_a_page` keeps one as the site's pages are kept: it is made once, and sent until something that a visitor sees is changed.
+
+```rust
+use otwdesign_content::{Kind, kept_like_a_page, tree_of};
+
+/// `GET /pages.json`
+async fn pages(request: Request) -> laravel::Result<Response> {
+    kept_like_a_page(&request, "application/json", || async {
+        let pages = tree_of(Kind::Page).await?;
+        let addresses: Vec<String> = pages.into_iter().map(|page| format!("/{}", page.path)).collect();
+
+        Ok(Some(serde_json::to_string(&addresses)?))
+    })
+    .await
+}
+```
+
+- **Nothing of who asks may be in it,** since the next visitor is sent the same. It is one answer for each path, each content type
+  and each language. What stands behind a `?` makes no other one.
+- **The handler needs no line** for the `ETag` and the `304`, for Brotli and gzip, for `HEAD`, for all who ask at the same moment,
+  or for search engines that are discouraged. A visit costs the one short question that a page does
+  (`an_answer_is_made_once_and_then_it_is_one_small_question`).
+- **It shares the 24 MB with the pages.** One of more than 2 MB is sent and not kept: it would take the place of a hundred of them
+  (`what_would_take_the_place_of_a_hundred_pages_is_sent_and_not_kept`).
+- **`None` is a `404`,** and isn't kept.
+- **Inside a transaction** it is made for that request alone, since a change may still be undone
+  (`what_is_made_inside_a_change_is_for_whoever_made_it`).
+
+`site/src/themed.rs` has one.
+
+### Something of the site that many answers of yours need
+
+A search of your own is another answer for each visitor, and each needs the same list of all pages. `remembered` reads that once, and
+has it in memory until something that a visitor sees is changed:
+
+```rust
+use otwdesign_content::{Kind, PageInTree, remembered, tree_of};
+
+struct AllPages(Vec<PageInTree>);
+
+let pages = remembered(|| async { Ok(AllPages(tree_of(Kind::Page).await?)) }).await?;
+```
+
+- **One value of each type,** in each language. So give what you read a type of its own, and always read the same into it, with
+  nothing in it of who asks.
+- **It costs the one short question that a kept page does,** in place of what you read
+  (`what_was_read_of_the_site_is_remembered_until_something_is_changed`). Inside a transaction it is read for that call alone.
+- **It takes memory in each copy of the application,** beside the 24 MB of the pages: 64 values at the most, those that are asked for.
+  So it is for a list, and not for the texts of all entries.
+- **One reads for all who ask at the same moment,** also right after a change (`fifty_who_ask_right_after_a_change_read_it_once`). Where
+  that one fails or breaks off, each of the others reads for itself.
 
 ### What other packages put on the pages
 
@@ -1557,6 +1636,129 @@ otwdesign_content::service_provider::<User>().theme(otwdesign_content::theme!("t
 
 An application without a theme doesn't start with that line, since nothing would take them out of its own pages
 (`nobody_counts_on_texts_without_scripts_where_no_theme_takes_them_out`): print `otwdesign_admin::filter_html(&entry.body)` there.
+
+## Menus
+
+Under Appearance → Menus somebody puts the links of the site together, as in WordPress: pages, posts, entries of other types,
+categories, tags, the site's own pages and links of their own, in an order and below each other. Each menu is shown at the places
+that are chosen for it. [A theme](#a-theme-draws-the-site) has such places, and an application names others. Where a site has one,
+the screen is there for whoever holds `edit_theme_options`.
+
+**A theme** names its places in `theme.json`, and its templates print `menus.top`. Until somebody has put a menu there, the first
+place has the first ten pages that stand under no other, in their order
+(`until_there_is_a_menu_the_first_place_has_the_first_ten_pages`), and the others are empty.
+
+**A site that draws its pages itself** names the places in a provider, and asks for a menu where it prints it:
+
+```rust
+use otwdesign_content::{RegistersContent, menu};
+
+// A provider's `register`. The screen calls the places so.
+app.content().menu_place("top", "At the top").menu_place("foot", "At the foot");
+
+// A page. What leads to it is marked; `menu("top").await?` marks nothing.
+let items = menu("top").at(request.path()).await?;
+```
+
+An item has a `title`, a `url`, `new_tab`, `current` (it leads to this very page), `active` (to this page or to one that this page
+is under, or an item below it does) and the `children` below it. `site/src/pages.rs` prints two menus so. A package that shows a
+menu of its own names a place for it in the same way, and whoever uses the package fills it.
+
+- **An item leads to the record, and not to an address.** It has the title and the address that the page has now, after another
+  title, another slug or a move, and the words that somebody gave it in place of the title stay
+  (`an_item_goes_along_with_what_it_leads_to`).
+- **What visitors can't see isn't in the menu,** and what stands below it takes its place: a draft, a page that is planned or in the
+  Trash, a tag that no published post has (`what_visitors_cannot_see_is_not_there_and_what_stands_below_it_takes_its_place`). The
+  screen shows the item and says why it isn't on the site. Once the page is public, so is its item.
+- **What is deleted for good leaves every menu in the same change,** and what stood below it moves up
+  (`what_is_deleted_for_good_leaves_the_menus_it_is_in`). A query that deletes a row tells nobody ("Hearing of every change"): no
+  visitor sees its item either, the screen says that what it led to is gone, and the next save leaves it out.
+- **A word without an address** is a heading for what stands below it, and is there as long as something is. Its `url` is empty: print
+  it without a link. `theme:check` calls an `<a>` with an empty `href` a mistake.
+- **A link of one's own** begins with `https://`, `http://`, `mailto:` or `tel:`, and one on this site with `/`, `#` or `?`. No other
+  is saved, however it is written, and what is stored is judged again before a page is given it
+  (`what_cannot_be_kept_is_said_beside_its_field_and_nothing_is_saved`,
+  `an_address_that_something_else_stored_is_looked_at_before_a_page_has_it`).
+- **A menu has 200 items at the most, on five levels,** and a site as many menus as it likes. No two have one name.
+- **Whoever saves a menu after somebody else did is told,** and so is whoever gives a place a menu that somebody else has given another
+  one meanwhile. Nothing of what they did is lost: they look at the other one, and save theirs in its place
+  (`whoever_saves_second_is_told_and_loses_nothing`, `a_place_is_taken_from_nobody_who_was_not_seen_there`).
+- **Nobody is shown more than the admin's lists show them.** What can be added is, of each type, what the person's own list has without
+  the Trash, and what is published where they can't open that list (`a_box_shows_nobody_more_than_the_lists_of_the_admin_do`). Of an
+  item that leads to something else they are told its type and not its title
+  (`an_item_says_why_visitors_do_not_see_it_and_to_whom_it_may`). The words that somebody gave an item belong to the menu, and
+  everybody at this screen reads them.
+- **An item is moved with the mouse, a finger or the keyboard.** A finger takes it at its six points, so that a long menu can still be
+  scrolled. The arrow keys move it while the arrow on its right has the focus, and when it is open it has WordPress's links: Up one,
+  Down one, Under the one before it, Out from under the one above it, To the top.
+- **A menu belongs to the site.** With another theme a place of the same name keeps its menu, and the others are still there to be given
+  a place (`a_place_that_this_theme_does_not_have_keeps_its_menu`). So a name stays as it is, in `theme.json` and in `menu_place`.
+  Where both have one, it is one place, and is called as the theme calls it.
+- **A site without a theme offers what it has said an address of:** entries by `CONTENT_POST_ADDRESS`, `CONTENT_PAGE_ADDRESS` and the
+  `.at(..)` of a type, categories and tags by `CONTENT_CATEGORY_ADDRESS` and `CONTENT_TAG_ADDRESS`, its front page, and links
+  (`what_the_site_has_not_said_an_address_of_is_not_there`).
+- **A page that shows a menu is right at once,** whoever changes it: a page of a theme is drawn anew
+  (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is.
+- **A program makes a menu with `NewMenu`:** the example of a site, a package that is set up, an import. The three tables are no
+  interface, and their columns may change.
+
+```rust
+use otwdesign_content::{NewMenu, NewMenuItem};
+
+NewMenu::called("Main menu")
+    .shown_at("top")
+    .items([
+        NewMenuItem::front(),
+        NewMenuItem::entry(about.id).children([NewMenuItem::entry(team.id).called("Who we are")]),
+        NewMenuItem::posts(),
+        NewMenuItem::list("docs"),
+        NewMenuItem::heading("More").children([
+            NewMenuItem::term(news.id),
+            NewMenuItem::link("Our shop", "https://shop.example.org").in_a_new_tab(),
+        ]),
+    ])
+    .create_once()
+    .await?;
+```
+
+It goes through what the screen's save goes through, and the rows are the same
+(`a_program_makes_the_menu_that_somebody_would_have_made_on_the_screen`). What is wrong is an error that names each item and says
+why, and nothing is kept: also an item that leads to nothing, which the screen leaves out and tells the person of
+(`what_is_wrong_is_said_of_each_item_and_nothing_is_kept`). Inside a transaction of yours it is kept or undone with the rest, and
+comes behind what that does with entries, categories and tags; elsewhere it has one of its own.
+
+`create_once` is for a program that runs at each start or with each deployment. It makes nothing where a menu has the name, or where
+each of its places has ever had one. So what somebody has done since stays: another name, another menu at the place, or none because
+they took this one off or deleted it (`what_somebody_has_done_since_stays_at_each_start`). `create` says instead that the name or the
+place is taken. Neither changes a menu that is there.
+
+**What menus cost.** A page of a theme that is kept asks nothing for them. After a change the page that comes first reads all menus of
+the site in one statement, each item with the title and the address of what it leads to, and in a second one the addresses of those that
+stand under another entry; the pages after it ask for neither. Where the first place has no menu, one statement brings the first ten
+pages. It is the same however many items there are
+(`menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_others`). On a site without a theme each `menu(..)` is these
+one or two statements for its own place. What the screen, a save and a deletion run is under
+[What a page costs](#what-a-page-costs), and `tests/menu_costs.rs` holds it.
+
+Measured on 2 January 2027 on the machine and in the way that the pages of a site were (at the end of
+[What a page costs](#what-a-page-costs)), with 20,000 posts, 9,000 pages in the Trash and menus of 200 items each: the version before there were menus and this one in turns, 25 times for a
+page, 150 for a deletion of one page and 30 for one of fifty. In the middle it took
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| A post, drawn without a menu and with two | 1.6, 5.6 ms | 5.9, 9.6 ms | 8.9, 13.8 ms | 5.8, 10.9 ms |
+| The same, kept | 0.1, 0.1 ms | 0.3, 0.3 ms | 0.4, 0.4 ms | 0.4, 0.5 ms |
+| One page deleted for good, before and now | 52.1, 51.2 ms | 10.0, 10.4 ms | 28.1, 28.8 ms | 24.9, 25.5 ms |
+| Fifty at once, before and now | 38.1, 37.5 ms | 11.0, 11.6 ms | 40.3, 43.3 ms | 22.5, 21.9 ms |
+| A menu, saved | 3.6 ms | 10.0 ms | 10.2 ms | 12.2 ms |
+| The screen with a menu | 7.2 ms | 6.5 ms | 7.6 ms | 7.5 ms |
+| Its box of posts: the latest, a search, all of them | 2, 56, 99 ms | 2, 13, 16 ms | 3, 73, 153 ms | 3, 69, 159 ms |
+
+A page with both menus is 52 KB, and 9 KB without them. Whether a menu was made at all is asked within the statement of the site's
+settings, and costs it 1 to 83 µs.
+
+The screen has a script and a stylesheet of its own: 11.3 and 2.7 KB compressed, 36.7 and 10.3 KB as they are. They bring moving by
+the mouse, a finger and the keyboard with them and need no library. No other page of the admin loads them, and no page of the site.
 
 ## Where the site shows an entry, and previews
 
@@ -2089,9 +2291,12 @@ deleted), and whether a visitor may see a difference (`public`), which they don'
   same within a `db::transaction` of its own. Outside of one its entry is written by the time that the listener is told, and stays so where
   that one fails: the program is told of the error (`a_program_has_its_change_undone_within_a_transaction_alone`).
 - **A query tells nobody,** as everywhere in Laravel. An import that writes with `Entry::insert` says it itself, in the same
-  transaction: `ContentChanged::entries(Kind::Post, Change::Added, ids).dispatch().await?`.
+  transaction: `ContentChanged::entries(Kind::Post, Change::Added, ids).dispatch().await?`. So does a query that deletes, with
+  `Change::Deleted`: [the menus](#menus) listen to this event as an application does, and without it an item that led to what is gone
+  stays in its menu, where only the screen shows it.
 - **What changes along isn't named:** the entries under a category that is renamed, or those that stood under a deleted one.
-  Autosaves and earlier versions are no content, and the settings and menus of a site are nobody's entry.
+  Autosaves and earlier versions are no content, and the settings and menus of a site are nobody's entry: a menu that is saved is
+  told to nobody but the pages of a theme.
 
 ## What a page costs
 
@@ -2119,6 +2324,10 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Its two boxes, in one request behind it | 5; 3 for a reader | how much is published of each kind; the last five posts; for whoever writes, the next five. Whether search engines are discouraged is in memory |
 | Settings → Reading | 3; 5 with a theme | the settings; and with a theme the pages to choose from, and one more where one of those stands under another |
 | Appearance → Theme | 3 | the settings. For a logo or an icon that was chosen the library is asked besides |
+| Appearance → Menus, with a menu | 8 | every menu and the one that each place shows; its items, and what they lead to: entries, the pages above those, categories and tags |
+| The same for a new menu; Manage Locations | 4 | the first two of those |
+| What a box of it offers: the latest of a type, all of them, a search | 3, 5, 4 | one page of them; the pages above those on it, for their addresses; and for all of them how many there are |
+| Categories and tags there | 3 or 4 | one page of them, and how many there are or how many posts each has |
 
 | Change | Queries |
 | --- | --- |
@@ -2143,6 +2352,10 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Adding, saving, deleting a category | 12 (13 on MySQL), 14, 11; adding one from a post's form is the first of these; deleting takes one more for each category after the first and for each parent that children go to, and two for each post that had no other category, where they are fifty at most |
 | Adding, saving, deleting a tag | 9 (10 on MySQL), 12, 8; and one for each tag after the first |
 | Deleting pages for good | 9, and one more for each page that takes their children: 10 when they had one parent; on MySQL and MariaDB two more for each |
+| Deleting anything for good on a site that shows [menus](#menus) | one more than that, for all that goes at once: whether a menu has some of it. Where one has, three more, and for each such menu one that takes the items out and one for each level that what stood below them comes to. So for one item of one menu five |
+| Saving a menu | 11; 12 where it has fewer items than before, and 12 for a new one that is given a place. Its items are written in one statement |
+| Choosing the menu of a place; deleting a menu | 8; 10, and one more for each place that showed it |
+| A program's [`NewMenu`](#menus), for one place | 8; and at each start after it 1, or 2 where the menu has another name by then |
 
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the
@@ -2277,8 +2490,10 @@ Without a theme nothing is cached or kept between requests. With one, [what was 
 | --- | --- | --- |
 | Any page that is kept, and the `304` for a browser that has it | 1 | how many changes there have been |
 | The same, for somebody who is signed in, where the page has an Edit link | 2 to 5 | that one, their session where it is in the database, who they are and what they may do |
-| One that is drawn: the front page, a post, a page | 9, 8, 7 | what its template asks for, here that of the tests, which asks for everything there is. Four of them are of the whole site, and are asked once after each change, whatever page comes first |
+| One that is drawn: the front page, a post, a page | 9, 8, 8 | what its template asks for, here that of the tests, which asks for everything there is. Four of them are of the whole site, its menus among them, and are asked once after each change, whatever page comes first |
 | A category, a tag | 10; 12 on SQLite | the same |
+| A page of a list that somebody has seen another page of since the last change | 1 less; 2 less on SQLite for a category or a tag | its entries are counted once for all its pages |
+| One that is drawn for an editor, with its Edit links | 1 to 4 more | their session, who they are and what they may do. What is known of the whole site isn't asked again |
 | The feed, the sitemap, `robots.txt` | 6, 9, 3 | |
 | An address where nothing is | 3 to 5 | whether something is there, and whether something was there once |
 | A file of the theme | 0 | |
@@ -2307,6 +2522,16 @@ is drawn took this long in the middle of 25 times, and what is kept in the calme
 | A tag with 200 | 7 ms | 75 ms | 8 ms | 7 ms |
 | The feed | 2 ms | 5 ms | 5 ms | 4 ms |
 | 10,000 addresses of the site map | 420 ms | 110 ms | 380 ms | 320 ms |
+
+A list takes that for the first of its pages that somebody asks for after a change, when its entries are counted. Each other page
+of it is drawn without the count. The three servers were measured here while the machine had more to do beside them:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| Page 2 of the posts | 1 ms | 4 ms | 3 ms | 4 ms |
+| Page 1,000 of the posts | 45 ms | 14 ms | 38 ms | 38 ms |
+| The first page of the category | 2 ms | 5 ms | 4 ms | 10 ms |
+| The first page of the tag | 2 ms | 11 ms | 4 ms | 6 ms |
 
 Nearly all the time of a page that is kept is the way to the server and back: a file of the theme, for which nothing is asked,
 takes 0.1 ms. What takes long to draw goes through all that is published, for the number of pages below a list and for the site
@@ -2348,6 +2573,11 @@ then is not made, and has changed nothing. (A second signal ends the process at 
 was still arriving at the signal is answered while its client is there. Should that client leave after all, a page's
 save that has to be run again, because somebody moved the page meanwhile, is dropped whole: the framework takes on no
 work of its own once it stops.
+
+A menu that is saved or deleted leaves a line with its key and the actor's, how many items it has and how many were left out, and
+the places that it is shown at now or is no longer. So do the menus that are chosen for places. What is deleted for good leaves one
+line more for each menu that it was taken out of, with the number of items. What somebody typed is in none of them
+(`every_change_of_a_menu_leaves_its_line`).
 
 On a site with a theme, what goes wrong while a page is drawn is an error in the log, with the reason and where it is: a mistake in
 a template, a part of another package's that failed or took too long (which place, and which function), a signed-in visitor of whom
@@ -2405,6 +2635,15 @@ added under a parent holds nothing.
 - **An entry that is given to somebody holds their account first,** and then the entry, so that nobody is given anything while
   they are deleted. Where something else has the account the save lets go and begins again, for three seconds, and then says so
   (`an_account_that_stays_held_is_said`). A save that leaves the author alone holds no account.
+- **Menus are held behind all of these, and the places that show them last,** each in the order of its key. Whoever saves a menu
+  first holds what its items lead to, together with others who do (`for share`). So nothing of it is deleted for good in that
+  moment: it goes before, and is left out, or after, and the deletion takes it out of the menu
+  (`what_is_deleted_as_a_menu_is_saved_is_not_in_it`). A deletion holds what it deletes and then the menus that have some of it. So
+  people who save menus, choose places and delete at once wait for each other, and nobody is ended
+  (`every_change_holds_places_and_menus_in_one_order`, and `menus_saved_chosen_and_deleted_at_once` of `tests/concurrency.py`).
+  Whoever saves one menu keeps nobody waiting who saves another (`a_change_holds_the_rows_it_names_and_no_others`). One thing is
+  left: on MySQL and MariaDB a deletion of something in a menu keeps waiting whoever adds items to the menu that was made before
+  that one, until the deletion is through.
 - **On a site with a theme a change of something public adds one to a number,** by which every copy of the site knows that its
   pages are old. It takes one of sixty-four rows that nobody holds at that moment, so no change waits there for another
   (`a_change_that_is_kept_late_is_missed_by_no_page`). Only the sixty-fifth at once does.
@@ -2594,9 +2833,9 @@ categories; choosing which category is the default; merging tags; names in more 
 entries at once; a version's categories, tags, image or status; comparing two versions as they look; a copy of what is typed in
 the browser for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
 package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; a
-preview of categories, tags or an image that aren't saved yet; sticky posts. Of a site with a theme: menus that somebody makes in
-the admin (until then the first menu of a theme has the pages that stand under no other), a search for visitors, comments, widgets,
-shortcodes, the bar at the top for whoever is signed in, and another theme by a click.
+preview of categories, tags or an image that aren't saved yet; sticky posts. Of [menus](#menus): new pages that add themselves to
+one, and the CSS classes, the link relation and the description of an item. Of a site with a theme: a search for visitors, comments,
+widgets, shortcodes, the bar at the top for whoever is signed in, and another theme by a click.
 
 ## Developing
 
@@ -2624,7 +2863,7 @@ stops and says how. The servers are containers from
 (MariaDB 10.6) and 33774 (MySQL 8.0.19) of this machine. The image of MySQL 8.0.19 is for `amd64` alone; on another
 processor Docker has to translate it. No variable names another project or port.
 
-Twenty-three of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
+Twenty-four of the checks this README names are rounds of that script and no Rust test, so `cargo test` doesn't find
 them and only the whole script runs them: `a_change_the_database_ends_is_tried_again`,
 `a_line_that_changes_while_it_is_waited_for_is_not_taken`,
 `a_move_waits_for_the_line_above_its_parent_and_an_add_for_nothing`,
@@ -2636,10 +2875,12 @@ them and only the whole script runs them: `a_change_the_database_ends_is_tried_a
 `what_somebody_types_keeps_nobody_waiting`, `a_post_is_saved_while_a_category_is_deleted_slowly`,
 `a_chapter_deleted_while_others_go_under_it`, `a_chapter_and_the_one_above_it_deleted_at_once`,
 `a_chapter_deleted_while_a_program_changes_what_is_above_it`, `a_name_taken_as_it_is_handed_up`,
-`a_chapter_published_while_the_one_above_it_changes`, `chapters_moved_under_each_other` and `types_at_one_address_at_once`.
+`a_chapter_published_while_the_one_above_it_changes`, `chapters_moved_under_each_other`, `menus_saved_chosen_and_deleted_at_once`
+and `types_at_one_address_at_once`.
 
 `./test-all.sh --quick` is the part of it that needs no Docker, a few minutes long: format, lint, the Rust tests on
-SQLite and a reading of what the crate would publish. It leaves out one test, which waits for real minutes
+SQLite, a reading of what the crate would publish, and where an item of a menu can be moved to, which Node looks at in three
+thousand menus (`tests/menus.mjs`). It leaves out one test, which waits for real minutes
 (`a_server_that_nobody_visits_asks_nothing_and_a_visited_one_once_a_minute`). Run it before a push, and the whole script before a release.
 
 `./test-all.sh --part rust`, `--part races` and `--part browsers` are the whole in three parts, for a machine that gives

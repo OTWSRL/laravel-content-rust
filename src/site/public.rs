@@ -2,7 +2,6 @@
 //!
 //! An application that names no theme refers to nothing in here, so none of the public side is in its program.
 
-use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,11 +10,9 @@ use laravel::config::config;
 use laravel::container::{Container, Registrar};
 use laravel::cookie::EncryptCookies;
 use laravel::session::StartSession;
-use laravel::view::minijinja::Environment;
 use otwdesign_admin::{AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
-use crate::capability::EDIT_THEME_OPTIONS;
 use crate::entry::Kind;
 use crate::on_each;
 use crate::on_site::Page;
@@ -24,9 +21,9 @@ use crate::registry::{RegistersContent as _, Registry};
 use super::address::{Addresses, usual};
 use super::appearance::Appearance;
 use super::assets::Assets;
-use super::draw::THEME;
 use super::engine::Engine;
 use super::mark::content_changed;
+use super::menus::MenusOfTheTheme;
 use super::reading::Reading;
 use super::serve::{self, Answers};
 use super::shelf::Shelf;
@@ -68,14 +65,14 @@ impl<U: AdminUser> Public for Site<U> {
         app.content().registry().site.themed = true;
         let admin = app.admin();
         admin.settings(Reading).under("settings").order(20);
-        // As in WordPress it is nobody's but an administrator's.
-        admin.capability(EDIT_THEME_OPTIONS, "Change what the site looks like");
         admin.settings(Appearance).under("appearance");
         admin.extend(Kind::Page.screen(), TemplateBox);
+        app.content().registry().menus.theme = Some(Arc::new(MenusOfTheTheme));
+        // They bring the right to change what the site looks like, which the screen of the theme asks for too.
+        app.content().show_menus();
         // Inside the change, so that no page is kept that doesn't have it.
         app.events().listen_at_dispatch(content_changed);
-        app.views().namespace(THEME, self.theme.embedded());
-        app.views().minijinja(names_within_the_theme);
+        self.theme.register(app.views());
         let theme = self.theme.clone();
         app.singleton(move |container: Container| {
             let theme = theme.clone();
@@ -101,18 +98,6 @@ impl<U: AdminUser> Public for Site<U> {
     }
 }
 
-/// Lets a template of the theme name another as the theme's folder has it: `{% extends "layout.html" %}`.
-pub(crate) fn names_within_the_theme(environment: &mut Environment<'static>) {
-    environment.set_path_join_callback(|name, from| {
-        let in_the_theme = from.strip_prefix(THEME).is_some_and(|rest| rest.starts_with("::"));
-        if in_the_theme && !name.contains("::") {
-            Cow::Owned(format!("{THEME}::{name}"))
-        } else {
-            Cow::Borrowed(name)
-        }
-    });
-}
-
 async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> laravel::Result<Engine> {
     let application = &app.config().app;
     let files = theme.files(application.debug);
@@ -136,6 +121,7 @@ async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> l
         types,
         names: Arc::new(|ids| Box::pin(async move { names::<U>(&ids).await })),
         places: registry.site.places.clone(),
+        menu_places: registry.menus.names(),
         session: app.config().session.cookie.clone(),
         scripts,
         name: config().app.name.clone(),

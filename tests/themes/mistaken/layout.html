@@ -11,6 +11,9 @@
     {% if theme.note %}<p>{{ theme.note|safe }}</p>{% endif %}
     {% if theme.letters == "serif" %}{{ theme.letter }}{% endif %}
     <main>{% block content %}{% endblock %}</main>
+    {% for link in menus.top %}
+        <a href="{{ link.url }}">{{ link.title }}</a>
+    {% endfor %}
     {{ foot() }}
 </body>
 </html>

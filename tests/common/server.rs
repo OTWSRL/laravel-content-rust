@@ -1,6 +1,8 @@
 //! A database of a test's own on the server the tests run on, with none of a test's own transaction around what is done in it: what
 //! one session holds, another waits for, and what one keeps, another sees.
 
+use std::time::Duration;
+
 use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::{Application, ApplicationBuilder};
 use laravel::model;
@@ -10,6 +12,21 @@ use laravel::time::ToSpan;
 use otwdesign_content::ContentServiceProvider;
 
 use super::{Account, database, driver, migrations};
+
+/// How many sessions wait for a lock in this database.
+pub async fn waiting() -> laravel::Result<i64> {
+    let asks = if driver() == "postgres" {
+        "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    } else {
+        "select count(*) from information_schema.innodb_trx t join information_schema.processlist p \
+         on p.id = t.trx_mysql_thread_id where t.trx_state = 'LOCK WAIT' and p.db = database()"
+    };
+    // MySQL and MariaDB answer from a copy, which is made anew once nobody has asked for a tenth of a second.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let many: Option<i64> = db::default_connection()?.query(asks).scalar().await?;
+
+    Ok(many.unwrap_or_default())
+}
 
 async fn run(sql: String) -> laravel::Result<()> {
     db::default_connection()?

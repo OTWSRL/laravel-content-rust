@@ -8,7 +8,7 @@ use laravel::db::{self, values};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use otwdesign_content::{Entry, Kind, Status, TABLE, published};
+use otwdesign_content::{Entry, Kind, NewMenu, NewMenuItem, Status, TABLE, published};
 use serde_json::json;
 use spatie_permission::HasRoles;
 use spatie_tags::{HasTags, Tags};
@@ -484,6 +484,47 @@ async fn a_page_is_at_its_path_and_in_the_menu(app: Application) -> laravel::Res
     }
     let home = app.get("/").await.text();
     assert!(!home.contains("team"), "{home}");
+
+    Ok(())
+}
+
+/// A menu that somebody has put together is on each page at its place, as text, and marks the one that is shown. What has no
+/// address is a heading for what is below it.
+#[laravel::test(app = create)]
+async fn the_menus_of_the_site_are_on_every_page(app: Application) -> laravel::Result<()> {
+    row("About", "about", "").await?;
+    db::table(TABLE).update(values! { "type": "page" }).await?;
+    row("Hello", "hello", "").await?;
+    let about: i64 = db::table(TABLE)
+        .filter(db::col("slug").eq("about"))
+        .max("id")
+        .await?
+        .expect("the page");
+    NewMenu::called("Main")
+        .shown_at("top")
+        .items([
+            NewMenuItem::heading("More <b>").children([NewMenuItem::entry(about)]),
+            NewMenuItem::link("Out", "https://example.org/?a=1&b=2").in_a_new_tab(),
+        ])
+        .create()
+        .await?;
+    let shown = |current: &str| {
+        format!(
+            "<nav aria-label=\"Top\"><ul><li><span>More &lt;b&gt;</span><ul><li><a href=\"/about\"{current}>About</a></li></ul>\
+             </li><li><a href=\"https://example.org/?a=1&amp;b=2\" target=\"_blank\">Out</a></li></ul></nav>"
+        )
+    };
+
+    for (path, current) in [("/", ""), ("/about", " aria-current=\"page\""), ("/blog/hello", "")] {
+        let page = app.get(path).await;
+        page.assert_ok();
+        let page = page.text();
+        assert!(page.starts_with(&shown(current)), "{path}: {page}");
+        assert!(
+            !page.contains("aria-label=\"Foot\""),
+            "nobody has put a menu there: {page}"
+        );
+    }
 
     Ok(())
 }

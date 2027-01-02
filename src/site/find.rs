@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use laravel::time::ToSpan;
 
-use crate::entry::{Entry, Kind, Published, published};
+use crate::entry::{Entry, Kind, published};
 use crate::path::{self, find_by_path, links_to, path_of};
-use crate::reading::{Term, find_term};
+use crate::reading::find_term;
 use crate::registry::Type;
 use crate::term::TermKind;
 use crate::when::Zone;
@@ -16,13 +16,13 @@ use super::engine::Engine;
 use super::facts::{Chosen, Facts, Read};
 use super::feed::{RSS, feed};
 use super::mark;
+use super::numbers::{List, Numbers};
 use super::page::{Listed, Page, Shown, What};
 use super::searching;
 use super::sitemap::{TEXT, XML, robots, sitemap};
 use super::source::{Database, by_its_slug, in_their_order};
 use super::stored;
 use super::template_box::chosen_for;
-use super::tree::Node;
 use super::words::Words;
 
 /// What was found.
@@ -48,8 +48,8 @@ impl From<Page> for Found {
 const FOR_TEN_MINUTES: i64 = 10;
 
 /// The site as it is now: what was chosen for it, and its two chosen pages where they are on the site. It has seen `mark`
-/// changes, which was asked before this.
-pub(crate) async fn facts(engine: &Arc<Engine>, mark: i64) -> laravel::Result<Arc<Facts>> {
+/// changes, which was asked before this. How many entries its lists have is looked for and kept in `numbers`.
+pub(crate) async fn facts(engine: &Arc<Engine>, mark: i64, numbers: Arc<Numbers>) -> laravel::Result<Arc<Facts>> {
     let now = laravel::now().timestamp();
     // Before anything that shows an entry.
     let kinds: Vec<Kind> = engine.types.iter().map(|of| of.kind).collect();
@@ -76,6 +76,7 @@ pub(crate) async fn facts(engine: &Arc<Engine>, mark: i64) -> laravel::Result<Ar
         mark,
         until: planned.map_or(old, |planned| planned.min(old)),
         read: Read::default(),
+        numbers,
     }))
 }
 
@@ -201,7 +202,7 @@ async fn front(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found> {
     let Some(chosen) = &facts.front else {
         let posts = Page::of(What::Front, String::new());
 
-        return list(facts, asked, FRONT, posts, published(Kind::Post)).await;
+        return list(facts, asked, FRONT, posts, List::Of(Kind::Post)).await;
     };
     let page = published(Kind::Page).filter(Entry::id.eq(chosen.id)).get().await?;
 
@@ -226,7 +227,7 @@ async fn entry_at(facts: &Facts, asked: Asked<'_>, entry: Entry, path: &str) -> 
             ..Page::of(What::Posts, String::new())
         };
 
-        return list(facts, asked, &address, page, published(Kind::Post)).await;
+        return list(facts, asked, &address, page, List::Of(Kind::Post)).await;
     }
     let address = facts.url_of(entry.kind, entry.id, path);
     if address.is_empty() {
@@ -254,7 +255,7 @@ pub(crate) async fn preview(facts: &Facts, entry: Entry) -> laravel::Result<Page
             title: Some(entry.title.clone()),
             ..Page::of(What::Posts, String::new())
         };
-        if let Found::Page(page) = list(facts, asked, &address, page, published(Kind::Post)).await? {
+        if let Found::Page(page) = list(facts, asked, &address, page, List::Of(Kind::Post)).await? {
             return Ok(*page);
         }
     }
@@ -296,7 +297,7 @@ async fn term(facts: &Facts, asked: Asked<'_>, kind: TermKind, slug: &str) -> la
     let (Some(term), Some(address)) = (find_term(kind, slug).await?, facts.engine.addresses.term(kind, slug)) else {
         return Ok(Found::Nothing);
     };
-    let posts = posts_of(&term);
+    let posts = List::Under(kind, term.slug.clone());
     let page = Page {
         title: Some(term.name.clone()),
         term: Some(term),
@@ -304,14 +305,6 @@ async fn term(facts: &Facts, asked: Asked<'_>, kind: TermKind, slug: &str) -> la
     };
 
     list(facts, asked, &address, page, posts).await
-}
-
-/// The posts of a category, with those of the categories below it, or of a tag.
-fn posts_of(term: &Term) -> Published {
-    match term.kind {
-        TermKind::Category => published(Kind::Post).in_category(&term.slug),
-        TermKind::Tag => published(Kind::Post).tagged(&term.slug),
-    }
 }
 
 async fn archive(facts: &Facts, asked: Asked<'_>, kind: Kind) -> laravel::Result<Found> {
@@ -324,25 +317,35 @@ async fn archive(facts: &Facts, asked: Asked<'_>, kind: Kind) -> laravel::Result
         return in_reading_order(facts, asked, address, page, kind).await;
     }
 
-    list(facts, asked, address, page, published(kind)).await
+    list(facts, asked, address, page, List::Of(kind)).await
 }
 
-/// The page of the list at `address` that is asked for, where `all` are its entries.
-async fn list(facts: &Facts, asked: Asked<'_>, address: &str, page: Page, all: Published) -> laravel::Result<Found> {
+/// The page that is asked for of `list`, which is at `address`.
+async fn list(facts: &Facts, asked: Asked<'_>, address: &str, page: Page, list: List) -> laravel::Result<Found> {
     let Some(number) = asked.number else {
         return Ok(Found::Nothing);
     };
-    let each = facts.settings.per_page;
-    let total = all.clone().count().await?;
+    let (all, each) = (list.entries(), facts.settings.per_page);
+    let mut counted = facts.number_of(&list, &all).await?;
+    if number > Listed::pages(counted.entries, each) {
+        return Ok(Found::Nothing);
+    }
+    let before = (number - 1) * each;
+    let on_it = (counted.entries - before).min(each);
+    let entries = if on_it == 0 {
+        Vec::new()
+    } else {
+        all.clone().limit(each).offset(before).in_brief().await?
+    };
+    // Something went or came since they were counted, and nobody told of it. The page may be gone with what was on it.
+    if u64::try_from(entries.len())? != on_it {
+        counted = facts.count(&list, &all).await?;
+    }
+    let total = counted.entries;
     let last = Listed::pages(total, each);
     if number > last {
         return Ok(Found::Nothing);
     }
-    let entries = if total == 0 {
-        Vec::new()
-    } else {
-        all.limit(each).offset((number - 1) * each).in_brief().await?
-    };
     let list = Listed {
         entries: entries
             .into_iter()
@@ -359,6 +362,7 @@ async fn list(facts: &Facts, asked: Asked<'_>, address: &str, page: Page, all: P
         Page {
             url: page_of(address, number),
             list: Some(list),
+            until: Some(counted.until),
             ..page
         },
     ))
@@ -372,16 +376,24 @@ async fn in_reading_order(
     page: Page,
     kind: Kind,
 ) -> laravel::Result<Found> {
-    let tree = facts.tree(kind).await?;
-    let (each, total) = (facts.settings.per_page, u64::try_from(tree.len())?);
-    let last = Listed::pages(total, each);
-    let Some(number) = asked.number.filter(|number| *number <= last) else {
+    let Some(number) = asked.number else {
         return Ok(Found::Nothing);
     };
-    let (from, each) = (usize::try_from((number - 1) * each)?, usize::try_from(each)?);
-    let nodes: Vec<&Node> = tree.nodes().iter().skip(from).take(each).collect();
+    let each = facts.settings.per_page;
+    let mut tree = facts.tree(kind).await?;
+    let mut entries = in_their_order(kind, &tree.page(number, each)).await?;
+    // Something went since the tree was read, and nobody told of it. The page may be gone with what was on it.
+    if entries.len() != tree.page(number, each).len() {
+        tree = facts.tree_as_it_is(kind).await?;
+        entries = in_their_order(kind, &tree.page(number, each)).await?;
+    }
+    let total = u64::try_from(tree.len())?;
+    let last = Listed::pages(total, each);
+    if number > last {
+        return Ok(Found::Nothing);
+    }
     let list = Listed {
-        entries: in_their_order(kind, &nodes).await?,
+        entries,
         number,
         last,
         total,

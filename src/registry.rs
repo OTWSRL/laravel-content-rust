@@ -13,6 +13,7 @@ use otwdesign_admin::{Invalid, SiteAddress};
 use crate::check::{Check, Unsaved};
 use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
+use crate::menus;
 use crate::on_site::{Page, in_the_log};
 use crate::search::Search;
 use crate::site;
@@ -361,7 +362,7 @@ impl Deref for Type {
 /// It is the application's own: it is in its container, and another application in the same process has another one.
 pub(crate) struct Registry {
     types: Vec<Type>,
-    /// What is wrong with the types that were added and aren't among these, in words for the developer.
+    /// What is wrong with what was added and isn't here, in words for the developer.
     problems: Vec<String>,
     /// Where visitors find the entries of each type that has an address.
     seen_at: BTreeMap<Kind, SiteAddress>,
@@ -369,6 +370,8 @@ pub(crate) struct Registry {
     screens: Option<Screens>,
     /// What was said of the pages that a theme draws.
     pub(crate) site: site::Said,
+    /// What was said of the menus.
+    pub(crate) menus: menus::Said,
     /// What was said of the search, where there is one.
     pub(crate) search: Option<Search>,
 }
@@ -393,6 +396,7 @@ impl Default for Registry {
             seen_at: BTreeMap::new(),
             screens: None,
             site: site::Said::default(),
+            menus: menus::Said::default(),
             search: None,
         }
     }
@@ -425,6 +429,11 @@ impl Registry {
     /// What stops the application's start.
     pub(crate) fn problem(&self) -> Option<&str> {
         self.problems.first().map(String::as_str)
+    }
+
+    /// Notes what stops the application's start.
+    pub(crate) fn is_wrong(&mut self, problem: String) {
+        self.problems.push(problem);
     }
 
     /// Keeps where visitors find the entries of `kind`.
@@ -515,6 +524,10 @@ impl Content<'_> {
     /// `laravel::resolve::<Registry>()`.
     pub(crate) fn registry(&mut self) -> &mut Registry {
         self.app.builder()
+    }
+
+    pub(crate) fn app(&mut self) -> &mut Registrar {
+        self.app
     }
 }
 

@@ -8,13 +8,16 @@ use laravel::time::Timestamp;
 use otwdesign_admin::Attachment;
 
 use crate::entry::Kind;
+use crate::menus::{Menus, Ways};
 use crate::reading::Term;
 use crate::when::Zone;
 
 use super::address::FRONT;
 use super::definition::Definition;
 use super::engine::Engine;
+use super::numbers::Numbers;
 use super::page::Listing;
+use super::shelf::Lasting;
 use super::source::{Latest, Source};
 use super::tree::Tree;
 use super::words::Words;
@@ -39,6 +42,8 @@ pub(crate) struct Settings {
     pub(crate) theme: BTreeMap<String, String>,
     /// Whether search engines are discouraged.
     pub(crate) discouraged: bool,
+    /// Whether a menu was made for any place. Without one nothing more is asked about them.
+    pub(crate) has_menus: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +58,7 @@ impl Default for Settings {
             icon: None,
             theme: BTreeMap::new(),
             discouraged: false,
+            has_menus: false,
         }
     }
 }
@@ -95,6 +101,18 @@ pub(crate) struct Facts {
     /// When the next planned entry is public, or when this is old.
     pub(crate) until: Timestamp,
     pub(crate) read: Read,
+    /// How many entries each list has. Where pages are kept, these are beside them, for every language.
+    pub(crate) numbers: Arc<Numbers>,
+}
+
+impl Lasting for Arc<Facts> {
+    fn mark(&self) -> i64 {
+        self.mark
+    }
+
+    fn until(&self) -> Timestamp {
+        self.until
+    }
 }
 
 impl std::fmt::Debug for Facts {
@@ -106,9 +124,10 @@ impl std::fmt::Debug for Facts {
     }
 }
 
-/// What was read for one page, for the others that show it too: the menu, the tree, the latest posts beside each text.
+/// What was read for one page, for the others that show it too: the menus, the tree, the latest posts beside each text.
 #[derive(Debug, Default)]
 pub(crate) struct Read {
+    menus: Known<(), Arc<Menus>>,
     trees: Known<Kind, Arc<Tree>>,
     lists: Known<Latest, Arc<Vec<Listing>>>,
     categories: Known<(), Arc<Vec<(Term, usize)>>>,
@@ -197,9 +216,14 @@ impl Facts {
 
     /// All public entries of `kind` as they stand under each other. One that nobody has given a title has what stands for it.
     pub(crate) async fn tree(&self, kind: Kind) -> laravel::Result<Arc<Tree>> {
-        if let Some(tree) = self.read.trees.get(&kind) {
-            return Ok(tree);
+        match self.read.trees.get(&kind) {
+            Some(tree) => Ok(tree),
+            None => self.tree_as_it_is(kind).await,
         }
+    }
+
+    /// The same as it is now, whatever was known of it, for the other pages too.
+    pub(crate) async fn tree_as_it_is(&self, kind: Kind) -> laravel::Result<Arc<Tree>> {
         let mut tree = self.source.tree(self, kind).await?;
         tree.fill_in_titles(|title| self.titled(title));
         let tree = Arc::new(tree);
@@ -217,6 +241,53 @@ impl Facts {
         self.read.lists.learn(latest.clone(), Arc::clone(&list));
 
         Ok(list)
+    }
+
+    /// The menus that the pages show, by their places.
+    pub(crate) async fn menus(&self) -> laravel::Result<Arc<Menus>> {
+        if let Some(menus) = self.read.menus.get(&()) {
+            return Ok(menus);
+        }
+        let menus = Arc::new(self.source.menus(self).await?);
+        self.read.menus.learn((), Arc::clone(&menus));
+
+        Ok(menus)
+    }
+
+    /// The place of the theme that has the first pages of the site until somebody puts a menu there.
+    pub(crate) fn first_place(&self) -> Option<&str> {
+        self.definition.menus.iter().next().map(|(name, _)| name)
+    }
+
+    /// The names of all places that a menu is shown at: the theme's, and those that the application's code has named.
+    pub(crate) fn menu_places(&self) -> Vec<String> {
+        let of_the_theme = self.definition.menus.iter().map(|(name, _)| name);
+        let others = self.engine.menu_places.iter().map(String::as_str);
+        let mut places: Vec<String> = Vec::new();
+        for place in of_the_theme.chain(others) {
+            if !places.iter().any(|there| there == place) {
+                places.push(place.to_owned());
+            }
+        }
+
+        places
+    }
+
+    /// What an item of a menu can lead to on this site.
+    pub(crate) fn ways(&self) -> Ways {
+        let posts = match (&self.front, &self.posts) {
+            (Some(_), Some(posts)) => self.titled(&posts.title),
+            _ => self.words.text("Latest posts").into_owned(),
+        };
+
+        Ways {
+            addresses: self.engine.addresses.clone(),
+            home: self.words.text("Home").into_owned(),
+            front: self.front.as_ref().map(|front| front.id),
+            posts: self.posts_url().map(|url| (posts, url)),
+            untitled: self.titled(""),
+            lists: self.engine.lists(),
+        }
     }
 
     /// Every category that has posts, each behind the one it is under.

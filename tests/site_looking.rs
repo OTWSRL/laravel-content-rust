@@ -20,7 +20,7 @@ use laravel::view::Html;
 use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Checked, Person, RegistersAdmin, SignInStep, Visit, Way, Ways};
 use otwdesign_content::capability::POSTS;
-use otwdesign_content::{ContentType, Entry, Kind, PageKind, Place, RegistersContent, ShownPage, Status};
+use otwdesign_content::{ContentType, Entry, Kind, PageKind, Place, RegistersContent, ShownPage, Status, redraw_pages};
 use serde_json::json;
 use spatie_permission::HasRoles;
 
@@ -161,6 +161,12 @@ async fn a_visitor_with_a_session_costs_what_it_takes_to_know_them(app: Applicat
         "the changes, the category, a page of that name, and one that had it once"
     );
     assert_eq!(counted(Some(&arts), "/vendor/theme/probe.css").await, 0);
+
+    // Whoever may edit what is on a page has it drawn for them, and nothing of the whole site is asked again for that.
+    redraw_pages().await?;
+    app.get("/").await;
+    let drawn = counted(None, "/blog/hello").await;
+    assert_eq!(counted(Some(&arts), "/blog/hello").await, drawn + 2);
 
     Ok(())
 }

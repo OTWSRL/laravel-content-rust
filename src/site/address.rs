@@ -119,6 +119,17 @@ fn decoded(part: &str) -> Result<String, String> {
         .map_err(|_| format!("has `{part}` in it, which are no letters"))
 }
 
+/// Where on this site an address leads, for it to be held against the one of a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum At {
+    /// To the page at this path, as it reads.
+    Path(String),
+    /// To this address, with the question behind its path: every other question may be another page.
+    Whole(String),
+    /// To another site, or to a place on a page.
+    Elsewhere,
+}
+
 /// What may be at an address, in the order it is looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Named {
@@ -135,7 +146,7 @@ pub(crate) struct Addresses {
     /// Where the application is: `https://www.example.com`.
     origin: String,
     entries: Vec<(Kind, Where)>,
-    terms: [(TermKind, Where); 2],
+    terms: Vec<(TermKind, Where)>,
     /// The search, where the site has one.
     search: Option<String>,
 }
@@ -147,17 +158,23 @@ impl Addresses {
     ///
     /// What is wrong with a setting, for the start.
     pub(crate) fn of(config: &Config, registry: &Registry) -> Result<Self, String> {
+        let addresses = Self::of_its_contents(config, registry)?;
+
+        match &registry.search {
+            Some(search) => addresses.with_a_search(search.address()),
+            None => Ok(addresses),
+        }
+    }
+
+    /// Where its entries, lists and terms are.
+    fn of_its_contents(config: &Config, registry: &Registry) -> Result<Self, String> {
         let added: Vec<(Kind, String)> = registry
             .added()
             .iter()
             .filter_map(|of| Some((of.kind, of.address.as_deref()?.to_owned())))
             .collect();
 
-        let addresses = Self::new(config.section::<ContentConfig>(), &added, &config.app.url)?;
-        match &registry.search {
-            Some(search) => addresses.with_a_search(search.address()),
-            None => Ok(addresses),
-        }
+        Self::new(config.section::<ContentConfig>(), &added, &config.app.url)
     }
 
     /// The same with the page of a search at `address`.
@@ -248,7 +265,34 @@ impl Addresses {
         Ok(Self {
             origin,
             entries,
-            terms: [(TermKind::Category, categories), (TermKind::Tag, tags)],
+            terms: vec![(TermKind::Category, categories), (TermKind::Tag, tags)],
+            search: None,
+        })
+    }
+
+    /// The addresses of a site that has no theme: no more than what was said of each. Nothing is anywhere by itself there, and a
+    /// search has no page.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with a setting, for the start.
+    pub(crate) fn as_said(config: &Config, registry: &Registry) -> Result<Self, String> {
+        let settings = config.section::<ContentConfig>();
+        let said = |kind: Kind| settings.address(kind).is_none_or(|(_, written)| written.is_some());
+        let Self {
+            origin, entries, terms, ..
+        } = Self::of_its_contents(config, registry)?;
+
+        Ok(Self {
+            origin,
+            entries: entries.into_iter().filter(|(kind, _)| said(*kind)).collect(),
+            terms: terms
+                .into_iter()
+                .filter(|(kind, _)| match kind {
+                    TermKind::Category => settings.category_address.is_some(),
+                    TermKind::Tag => settings.tag_address.is_some(),
+                })
+                .collect(),
             search: None,
         })
     }
@@ -339,6 +383,36 @@ impl Addresses {
         let (_, above) = lists.clone().find(|(of, _)| *of == kind)?;
 
         lists.find(|(_, list)| *list == above)
+    }
+
+    /// Where on this site `address` leads, which may have the name of the site in front of it.
+    pub(crate) fn at(&self, address: &str) -> At {
+        let origin = address.get(..self.origin.len());
+        let here = match origin.filter(|origin| origin.eq_ignore_ascii_case(&self.origin)) {
+            Some(origin) if !origin.is_empty() && origin == address => FRONT,
+            Some(origin) => &address[origin.len()..],
+            None => address,
+        };
+        if !here.starts_with('/') || here.starts_with("//") || here.contains('#') {
+            return At::Elsewhere;
+        }
+        if here.contains('?') {
+            return At::Whole(here.to_owned());
+        }
+
+        plain(here).map_or(At::Elsewhere, At::Path)
+    }
+
+    /// The paths of those that stand above the entry of `kind` at `path`, which is decoded, as far as they are in its own
+    /// address, from the top down: `/docs/guides` for `/docs/guides/install`. `None` where the addresses of its type were said
+    /// with `{slug}` and name an entry alone.
+    pub(crate) fn above(&self, kind: Kind, path: &str) -> Option<Vec<String>> {
+        let at = self.of_kind(kind).filter(|at| at.address.takes_a_path())?;
+        let (before, after) = at.here.as_ref()?;
+        let name = at.name_in(path).unwrap_or_default();
+        let ends = name.match_indices('/').map(|(end, _)| end);
+
+        Some(ends.map(|end| format!("{before}{}{after}", &name[..end])).collect())
     }
 
     /// `address` with the name of the site in front of it: what a search engine and a feed are given.
@@ -685,6 +759,68 @@ mod tests {
             other.named("/hello"),
             [Named::Entry(vec![Kind::Page], "hello".to_owned())]
         );
+    }
+
+    #[test]
+    fn an_address_leads_to_a_page_of_this_site_or_elsewhere() {
+        let site = addresses(None, None);
+        for (address, leads_to) in [
+            ("/", At::Path("/".to_owned())),
+            ("/about/", At::Path("/about".to_owned())),
+            ("/caf%C3%A9", At::Path("/caf\u{e9}".to_owned())),
+            ("https://www.example.com", At::Path("/".to_owned())),
+            ("https://www.example.com/about", At::Path("/about".to_owned())),
+            ("https://WWW.Example.com/about", At::Path("/about".to_owned())),
+            ("/blog?page=2", At::Whole("/blog?page=2".to_owned())),
+            ("https://www.example.com/a?b", At::Whole("/a?b".to_owned())),
+            ("", At::Elsewhere),
+            ("#team", At::Elsewhere),
+            ("/about#team", At::Elsewhere),
+            ("/about?a#team", At::Elsewhere),
+            ("?page=2", At::Elsewhere),
+            ("mailto:me@example.com", At::Elsewhere),
+            ("http://www.example.com/about", At::Elsewhere),
+            ("https://www.example.com.elsewhere.example/about", At::Elsewhere),
+            ("https://www.example.com//elsewhere.example", At::Elsewhere),
+            ("//elsewhere.example", At::Elsewhere),
+            ("/a/../b", At::Elsewhere),
+        ] {
+            assert_eq!(site.at(address), leads_to, "{address}");
+        }
+    }
+
+    #[test]
+    fn what_stands_above_an_entry_is_in_its_address() {
+        let docs = Kind::own("docs");
+        let types = [(docs, "/docs/{path}.html".to_owned())];
+        let site = Addresses::new(&settings(None, None), &types, "https://www.example.com").unwrap();
+
+        for (kind, path, above) in [
+            (
+                docs,
+                "/docs/guides/install/linux.html",
+                &["/docs/guides.html", "/docs/guides/install.html"][..],
+            ),
+            (Kind::Page, "/about/caf\u{e9}/team", &["/about", "/about/caf\u{e9}"]),
+            (docs, "/docs/guides.html", &[]),
+            (docs, "/about/team", &[]),
+            (Kind::Page, "/about", &[]),
+            (Kind::Page, "/", &[]),
+            (Kind::Page, "", &[]),
+        ] {
+            assert_eq!(site.above(kind, path).unwrap(), above, "{path}");
+        }
+        // An address that names an entry alone, a type that the site has none for, and pages on another host.
+        assert_eq!(site.above(Kind::Post, "/blog/hello"), None);
+        assert_eq!(site.above(Kind::own("notes"), "/notes/a/b"), None);
+        let by_their_slugs = addresses(None, Some("/p/{slug}"));
+        assert_eq!(by_their_slugs.above(Kind::Page, "/p/team"), None);
+        assert_eq!(
+            by_their_slugs.entry(Kind::Page, "about/team").as_deref(),
+            Some("/p/team")
+        );
+        let elsewhere = addresses(None, Some("https://blog.example.com/{path}"));
+        assert_eq!(elsewhere.above(Kind::Page, "/about/team"), None);
     }
 
     #[test]

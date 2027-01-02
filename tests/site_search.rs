@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::menus::{entry, front, link, stored};
 use common::searching::{InTheWay, asked_of_the_table, content, drop_it, post};
 use common::server::with_any_host;
 use common::site::{as_visitors_see_it, begun, html, line, probe, said, set as choose};
@@ -15,7 +16,7 @@ use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::view;
-use otwdesign_content::{ContentType, Kind, Search, Status, Theme, in_theme};
+use otwdesign_content::{ContentType, Kind, Search, Status, Theme, in_theme, redraw_pages};
 
 /// Runs `test` with a site that `theme` draws, with `search` and `types`, and a database of its own: MySQL finds by its index
 /// only what is kept for good.
@@ -509,6 +510,37 @@ async fn a_theme_without_a_template_for_it_draws_it_as_a_list() -> laravel::Resu
             let page = html(app, "/search?s=warm").await;
             assert!(page.contains("Search results for \u{201c}warm\u{201d}</h1>"), "{page}");
             assert!(page.contains("A bath</a>"), "{page}");
+
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// The menus stand there as on every page, and an item that leads to the search is the page that is shown, whatever was looked for.
+#[laravel::test]
+async fn the_menus_stand_on_the_page_of_a_search() -> laravel::Result<()> {
+    with_a_site(
+        "content_site_search_menus",
+        (probe(), Search::new()),
+        [],
+        async |app, ada| {
+            let water = post(ada, "Warm water", "").await?.id;
+            stored(
+                "Main",
+                &["top"],
+                &[front(), entry(water), link("Look for it", "/search")],
+            )
+            .await?;
+            redraw_pages().await?;
+
+            for path in ["/search", "/search?s=water", "/search?s=water&type=post"] {
+                assert_eq!(
+                    line(&html(app, path).await, "whole top"),
+                    "[Home > /][Warm water > /blog/warm-water][Look for it > /search current active]",
+                    "{path}"
+                );
+            }
 
             Ok(())
         },

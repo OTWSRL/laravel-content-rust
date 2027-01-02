@@ -12,6 +12,9 @@ here: {{ here.kind }} | {{ here.title }} | {{ here.url }}
 {% for item in menus.top %}menu: {{ item.title }} > {{ item.url }}{% if item.current %} current{% endif %}{% if item.active %} active{% endif %}{% if item.new_tab %} in a new tab{% endif %} {{ item.children | length }}
 {% endfor -%}
 foot menu: {{ menus.foot | length }}
+{% for name in ["top", "foot"] -%}
+whole {{ name }}: {% for item in menus[name] recursive %}[{{ item.title }} > {{ item.url }}{% if item.current %} current{% endif %}{% if item.active %} active{% endif %}{% if item.new_tab %} in a new tab{% endif %}{{ loop(item.children) }}]{% endfor %}
+{% endfor -%}
 theme: {{ theme.phone }} | {{ theme.address }} | {{ theme.letters }} | {{ theme.show_author }} | {{ theme.accent }} | {{ theme.banner is none }}
 {% if entry -%}
 entry: {{ entry.id }} | {{ entry.type }} | {{ entry.slug }} | {{ entry.title }} | {{ entry.url }} | {{ entry.author }}
