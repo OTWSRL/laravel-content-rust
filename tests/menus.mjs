@@ -38,6 +38,7 @@ test('down is behind the next item, or its first item where that one has some', 
     assert.equal(after('a, -b, c, d', 'a', 'down'), 'c, a, -b, d');
     assert.equal(after('a, b, -c', 'a', 'down'), 'b, -a, -c');
     assert.equal(after('a, -b, c, d', 'b', 'down'), 'a, c, -b, d');
+    assert.equal(after('a, b', 'a', 'down'), 'b, a');
     assert.equal(after('a, b', 'b', 'down'), undefined);
     assert.equal(after('a, -b', 'a', 'down'), undefined);
 });
@@ -63,6 +64,7 @@ test('no item goes deeper than there are levels, with what is below it', () => {
     // Nor into a place where it would be too deep: it goes past it.
     assert.equal(after('a, -b, --c, d, -e', 'd', 'up', 3), 'a, -d, --e, -b, --c');
     assert.equal(after('a, -b, c, -d, --e, f', 'a', 'down', 2), 'c, -d, --e, a, -b, f');
+    assert.equal(after('a, -b, c, -d, e', 'a', 'down', 2), 'c, -d, a, -b, e');
 });
 
 test('under another one, and at the top, an item comes last', () => {
@@ -96,6 +98,8 @@ test('the order counts those side by side', () => {
     assert.equal(among('a, -b, c, -d, e', 'e', 0), 'e, a, -b, c, -d');
     assert.equal(among('a, -b, -c, -d, e', 'b', 2), 'a, -c, -d, -b, e');
     assert.equal(among('a, -b', 'b', 0), 'a, -b');
+    assert.equal(among('a, -b, -c, d', 'b', 1), 'a, -c, -b, d');
+    assert.deepEqual(menu('a, -b, --c, -d, e').siblings(1), [1, 3]);
 });
 
 test('where it is dropped it is as deep as it is held, as far as that place can be', () => {

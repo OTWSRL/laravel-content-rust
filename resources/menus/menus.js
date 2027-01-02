@@ -55,7 +55,7 @@ export class Menu {
         const [length, deepest, parent] = [this.end(at) - at, this.deepest(at), this.parent(at)];
         const ways = {};
         for (let to = at - 1; to >= 0 && !ways.up; to -= 1) {
-            const beside = to && (items[to].level || Math.min(level, items[to - 1].level + 1));
+            const beside = to && (items[to].level || level);
             if (beside <= deepest) ways.up = { to, level: beside };
         }
         for (let next = at + length; next < items.length && !ways.down; next += 1) {

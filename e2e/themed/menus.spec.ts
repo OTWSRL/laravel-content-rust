@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { barriers, deleteMenus, signIn, visitor } from '../helpers';
 
 /** Appearance → Menus, where the theme has one place for a menu. What there is to choose from is in `site/src/written.rs`. */
@@ -344,6 +344,30 @@ test('whoever is signed out meanwhile signs in again and saves what they did', a
     await signIn(again, 'admin@example.test');
     await again.close();
     await save(page, '“Signed out” has been updated.');
+    await stands(page, 'About, -Team');
+});
+
+test('what was not saved says why, stays as it is, and can be sent again', async ({ page }) => {
+    await make(page, 'Answers', 'About', 'Team');
+    await opens(page, 'Team').press('ArrowRight');
+    const gaveUp = 'This took too long and was given up. Nothing was changed: send it again.';
+    const json = (status: number, said: object, headers = {}) => (route: Route) => route.fulfill({ status, json: said, headers });
+    for (const [answers, says] of [
+        [(route: Route) => route.abort(), "The site didn't answer. Look at your connection and try again."],
+        [(route: Route) => route.fulfill({ status: 502, body: '<h1>Bad gateway</h1>' }), 'Something went wrong, so nothing was saved. Try again.'],
+        [json(504, { message: gaveUp, nothing_changed: true }), gaveUp],
+        [json(409, { message: 'Nothing was changed.', nothing_changed: true }), 'Nothing was changed.'],
+        [json(403, { message: 'Forbidden' }), 'You may not change the menus any more, so nothing was saved.'],
+        [json(401, { message: 'A code first' }, { 'x-admin-asks': 'code' }), 'A code is needed first, so nothing was saved.'],
+    ] as const) {
+        await page.route((url) => url.pathname === '/admin/nav-menus', answers, { times: 1 });
+        await press(page, 'Save Menu');
+        await expect(answer(page)).toContainText(says);
+        await expect(page.getByRole('button', { name: 'Save Menu' })).toBeEnabled();
+        await stands(page, 'About, -Team');
+    }
+    await expect(answer(page).getByRole('link', { name: 'Type the code' })).toBeVisible();
+    await save(page, '“Answers” has been updated.');
     await stands(page, 'About, -Team');
 });
 
