@@ -292,39 +292,38 @@ async fn a_preview_is_the_sites_own_page_with_the_words_that_are_typed(app: Appl
         .post("/admin/login")
         .form([("email", "eve@example.test"), ("password", "only-for-this-test-1")])
         .await;
-    let add = async |screen: &str, id: i64, more: &[(&str, &str)]| {
-        let mut sent = vec![
-            ("values[title]", "Summer & sun"),
-            ("values[body]", "<p>At <em>noon</em>.</p>"),
-            ("values[excerpt]", "In short <b>"),
-            ("values[featured_media]", "2"),
-            ("values[status]", "draft"),
-        ];
-        sent.extend_from_slice(more);
+    let add = async |screen: &str, more: (&'static str, &'static str)| {
         app.post(format!("/admin/{screen}"))
-            .form(sent)
+            .form([
+                ("values[title]", "Summer & sun"),
+                ("values[body]", "<p>At <em>noon</em>.</p>"),
+                ("values[excerpt]", "In short <b>"),
+                ("values[featured_media]", "2"),
+                ("values[status]", "draft"),
+                more,
+            ])
             .with_cookies_from(&session)
             .await
-            .assert_redirect_to(format!("/admin/{screen}/{id}/edit"));
     };
-    add("posts", 1, &[("values[tags]", "Beach, R&B")]).await;
-    add("pages", 2, &[("values[menu_order]", "0")]).await;
 
-    for (kind, screen, address, filed) in [
+    for (kind, screen, address, filed, more) in [
         (
             Kind::Post,
             "posts",
             "/blog/summer-sun",
             "<p>In <a href=\"/category/uncategorized\">Uncategorized</a></p><p>Tagged <a href=\"/tag/beach\">Beach</a>, <a \
              href=\"/tag/rb\">R&amp;B</a></p>",
+            ("values[tags]", "Beach, R&B"),
         ),
-        (Kind::Page, "pages", "/summer-sun", ""),
+        (Kind::Page, "pages", "/summer-sun", "", ("values[menu_order]", "0")),
     ] {
+        let added = add(screen, more).await;
         let entry = Entry::query()
             .filter(Entry::kind.eq(kind))
             .first()
             .await?
             .expect("added");
+        added.assert_redirect_to(format!("/admin/{screen}/{}/edit", entry.id));
         let drawn = |title: &str, excerpt: &str, body: &str| {
             let head = if kind == Kind::Post {
                 format!("<title>{title}</title>")
