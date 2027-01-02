@@ -147,7 +147,7 @@ impl Site {
             format!("In `src/app.rs`, name it in the place of the theme that is there:\n\n    {theme}")
         } else {
             format!(
-                "In `src/app.rs`, give it to the provider of posts and pages:\n\n    providers.add(\n        \
+                "In `src/app.rs`, give it to the provider of Content:\n\n    providers.add(\n        \
                  {PACKAGE}::service_provider::<User>()\n            {theme},\n    );"
             )
         }];
@@ -177,8 +177,8 @@ impl Site {
         }
         if !self.themed {
             steps.push(
-                "Run `cargo run -- admin:install` once. It gives the administrators the right to change what a theme lets \
-                 them choose, which is under Appearance."
+                "Run `admin:install` once. It gives the administrators the right to change what a theme lets them choose, \
+                 which is under Appearance."
                     .to_owned(),
             );
         }
