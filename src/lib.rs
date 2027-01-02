@@ -89,7 +89,9 @@ pub use path::{
 pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_term, post_counts, tags};
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
-pub use search::Search;
+pub use search::{
+    Matches, Piece, PieceHeading, Search, SearchFor, SearchIsBusy, SearchResult, SearchResults, search_for,
+};
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
 pub use term::TermKind;

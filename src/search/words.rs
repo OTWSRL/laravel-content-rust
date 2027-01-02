@@ -374,7 +374,7 @@ const fn written_as(letter: char) -> Option<&'static str> {
 }
 
 /// Whether `letter` is of a script that puts no space between its words, or glues to a word what belongs to it, as Korean does.
-const fn is_written_without_spaces(letter: char) -> bool {
+pub(super) const fn is_written_without_spaces(letter: char) -> bool {
     matches!(letter,
         // Thai and Lao, Burmese, Khmer, and their neighbours.
         '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' | '\u{1950}'..='\u{19DF}'

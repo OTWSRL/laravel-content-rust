@@ -39,8 +39,8 @@ impl Kept {
         let body = Plain::of(body);
         let mut headings = body.headings.iter().peekable();
         words.read(&body.text, |at| {
-            while headings.next_if(|heading| heading.end <= at).is_some() {}
-            let is_in_one = headings.peek().is_some_and(|heading| heading.start <= at);
+            while headings.next_if(|heading| heading.place.end <= at).is_some() {}
+            let is_in_one = headings.peek().is_some_and(|heading| heading.place.start <= at);
 
             if is_in_one { Place::Lead } else { Place::Text }
         });

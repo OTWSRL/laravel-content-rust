@@ -46,12 +46,13 @@ mod xml;
 
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
-pub(crate) use html::Plain;
+pub(crate) use html::{Body, Plain};
 pub(crate) use make::MakeTheme;
 pub use mark::redraw_pages;
 pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
+pub(crate) use record::escaped;
 pub use theme::Theme;
 
 /// What was said of the public side while the application starts.
