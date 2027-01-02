@@ -219,6 +219,8 @@ impl NewMenuItem {
     }
 
     /// Leads to the page with the latest posts, where the site has one.
+    ///
+    /// Until somebody chooses a page as the homepage, that is the front page: beside [`front`](Self::front) it is the same page twice.
     pub const fn posts() -> Self {
         Self::to(Leads::Posts)
     }

@@ -1679,6 +1679,9 @@ menu of its own names a place for it in the same way, and whoever uses the packa
   (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is.
 - **A program makes a menu with `NewMenu`:** the example of a site, a package that is set up, an import. The three tables are no
   interface, and their columns may change.
+- **`NewMenuItem::posts()` leads to the front page until somebody chooses a page as the homepage:** there the latest posts are on a new
+  site. A menu with `front()` and `posts()` has the same page twice then, and marks both as the one somebody is on. So a menu that a
+  new site begins with has one of the two.
 
 ```rust
 use otwdesign_content::{NewMenu, NewMenuItem};
