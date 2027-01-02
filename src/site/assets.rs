@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use laravel::axum::body::Bytes;
 use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS};
 use laravel::http::{HeaderMap, StatusCode};
 use laravel::prelude::Response;
@@ -41,7 +42,8 @@ pub(crate) struct Assets {
 /// A file as a browser is sent it.
 #[derive(Debug)]
 pub(crate) struct Made {
-    content: Cow<'static, [u8]>,
+    /// All answers share it.
+    content: Bytes,
     /// What its address ends in.
     version: String,
 }
@@ -102,6 +104,11 @@ impl Assets {
             .map(|byte| format!("{byte:02x}"))
             .collect();
 
+        let content = match content {
+            Cow::Borrowed(of_the_program) => Bytes::from_static(of_the_program),
+            Cow::Owned(read) => Bytes::from(read),
+        };
+
         Some(Made { content, version })
     }
 
@@ -139,7 +146,7 @@ impl Assets {
             if asked.is_some_and(|asked| asked.split(',').any(|one| one.trim().trim_start_matches("W/") == tag)) {
                 Response::new("").with_status(StatusCode::NOT_MODIFIED)
             } else {
-                Response::new(made.content.clone().into_owned())
+                Response::new(made.content.clone())
             };
         let all = answer.headers_mut();
         let told = if named_right { FOR_A_YEAR } else { ASK_AGAIN };
