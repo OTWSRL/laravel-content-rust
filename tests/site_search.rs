@@ -323,7 +323,6 @@ async fn nothing_of_a_search_is_kept() -> laravel::Result<()> {
     .await
 }
 
-/// Where others look for too much, a visitor is told so on a page of the theme, and every other page is there as ever.
 /// A program saves outside of a transaction, and the search can't write its words: the entry is saved by then, so the page that was kept
 /// of it is no more.
 #[laravel::test]
@@ -354,6 +353,7 @@ async fn what_the_search_fails_at_is_on_no_kept_page() -> laravel::Result<()> {
     .await
 }
 
+/// Where others look for too much, a visitor is told so on a page of the theme, and every other page is there as ever.
 #[laravel::test]
 async fn too_many_searches_are_said_on_a_page_of_the_theme() -> laravel::Result<()> {
     with_a_site(

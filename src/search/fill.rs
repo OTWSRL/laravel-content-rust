@@ -12,7 +12,7 @@ use laravel::console::{Command, Console, clap};
 use laravel::db::{self, DatabaseError, Driver, ErrorKind, col};
 use laravel::task::sleep;
 use laravel::time::ToSpan;
-use otwdesign_admin::transaction_within;
+use otwdesign_admin::{NotKnown, transaction_within};
 
 use crate::entry::{Loose, Status, TABLE as ENTRIES, driver, has_status, of_kind};
 use crate::kind::Kind;
@@ -216,7 +216,7 @@ impl Filled {
                 self.in_a_row = 0;
                 return Ok(few.len());
             }
-            Err(error) if Refusal::of(&error) == Refusal::OfAnything => return Err(error),
+            Err(error) if refused(&error) == Refusal::OfAnything => return Err(error),
             Err(_) => {}
         }
         let mut written = 0;
@@ -226,7 +226,7 @@ impl Filled {
                 continue;
             };
             self.left += 1;
-            self.in_a_row = match Refusal::of(&error) {
+            self.in_a_row = match refused(&error) {
                 Refusal::OfThis => 0,
                 Refusal::ForNow if self.in_a_row + 1 < IN_A_ROW => self.in_a_row + 1,
                 Refusal::ForNow | Refusal::OfAnything => return Err(error),
@@ -235,6 +235,16 @@ impl Filled {
         }
 
         Ok(written)
+    }
+}
+
+/// What a change of the command's was refused for. One that nobody knows the end of is in the way for now alone: a small MySQL
+/// server can take longer over a commit than a change may, and whoever looks at the entry again sees whether its words were kept.
+fn refused(error: &laravel::Error) -> Refusal {
+    if error.is::<NotKnown>() {
+        Refusal::ForNow
+    } else {
+        Refusal::of(error)
     }
 }
 
