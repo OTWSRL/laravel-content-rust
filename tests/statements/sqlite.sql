@@ -20,14 +20,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -92,14 +92,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -163,14 +163,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -234,14 +234,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -312,14 +312,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -397,14 +397,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -475,14 +475,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -546,14 +546,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -618,14 +618,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -690,14 +690,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -762,14 +762,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -834,14 +834,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -902,14 +902,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -972,14 +972,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1044,14 +1044,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1112,14 +1112,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1180,14 +1180,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1247,14 +1247,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1313,14 +1313,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1380,14 +1380,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1444,14 +1444,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1510,14 +1510,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1577,14 +1577,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1645,14 +1645,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1711,14 +1711,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1778,14 +1778,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
@@ -1846,14 +1846,14 @@ and typeof(public_slug) in ('text', 'null')
 and typeof(trashed_status) in ('text', 'null')
 and typeof(parent_id) in ('integer', 'null')
 and typeof(featured_media) in ('integer', 'null')))
-and (((status = 'draft'
-and status glob +'draft'))
-or ((status = 'pending'
-and status glob +'pending'))
-or ((status = 'publish'
-and status glob +'publish'))
-or ((status = 'trash'
-and status glob +'trash')))
+and (((+status = 'draft'
+and +status glob +'draft'))
+or ((+status = 'pending'
+and +status glob +'pending'))
+or ((+status = 'publish'
+and +status glob +'publish'))
+or ((+status = 'trash'
+and +status glob +'trash')))
 and (`content_entries`.`trashed_status` is null
 or ((trashed_status = 'draft'
 and trashed_status glob +'draft'))
