@@ -54,10 +54,18 @@ fn unpacked(sent: &TestResponse) -> Vec<u8> {
     read
 }
 
-/// A style sheet is a quarter of its size when it is compressed, and no page is drawn before it is there.
-async fn is_sent_as_it_is_taken(app: &Application) -> laravel::Result<()> {
+/// The style sheet of the theme, as it is in its folder.
+const STYLE: &str = include_str!("../stubs/theme/assets/theme.css");
+
+/// The words of `style`, one after the other.
+fn words(style: &str) -> Vec<&str> {
+    style.split_whitespace().collect()
+}
+
+/// A style sheet is a quarter of its size when it is compressed, and no page is drawn before it is there. Once it is unpacked
+/// it has the words of `written`.
+async fn is_sent_as_it_is_taken(app: &Application, written: &str) -> laravel::Result<()> {
     let style = style(app).await;
-    let written = include_bytes!("../stubs/theme/assets/theme.css");
 
     let mut tags = Vec::new();
     for (encodings, form) in [
@@ -70,7 +78,8 @@ async fn is_sent_as_it_is_taken(app: &Application) -> laravel::Result<()> {
         let sent = taken(app, &style, encodings).await;
         sent.assert_ok();
         assert_eq!(sent.header("content-encoding"), form, "{encodings}");
-        assert_eq!(unpacked(&sent), written, "{encodings}");
+        let read = String::from_utf8(unpacked(&sent)).expect("text");
+        assert_eq!(words(&read), words(written), "{encodings}");
         assert!(form.is_none() || sent.bytes().len() * 2 < written.len(), "{encodings}");
         // Whoever keeps it for others keeps one of each form.
         assert_eq!(sent.header("vary"), Some("Accept-Encoding"), "{encodings}");
@@ -99,14 +108,21 @@ async fn is_sent_as_it_is_taken(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The comments of a style sheet are for whoever reads it in the folder of the theme. No visitor has to wait for them.
 #[laravel::test(app = create)]
-async fn a_style_is_compressed_for_whoever_takes_it_so(app: Application) -> laravel::Result<()> {
-    is_sent_as_it_is_taken(&app).await
+async fn a_style_is_sent_compressed_and_without_its_comments(app: Application) -> laravel::Result<()> {
+    let without: String = STYLE
+        .split("/*")
+        .map(|part| part.split_once("*/").map_or(part, |(_, behind)| behind))
+        .collect();
+    assert!(without.len() + 500 < STYLE.len());
+
+    is_sent_as_it_is_taken(&app, &without).await
 }
 
 #[laravel::test(app = at_work)]
-async fn a_style_is_compressed_while_somebody_works_on_it_too(app: Application) -> laravel::Result<()> {
-    is_sent_as_it_is_taken(&app).await
+async fn whoever_works_on_a_style_is_sent_it_compressed_and_whole(app: Application) -> laravel::Result<()> {
+    is_sent_as_it_is_taken(&app, STYLE).await
 }
 
 /// A file is fetched by its name below `assets`. What else the theme has, and what lies beside it, is at no address, whether the

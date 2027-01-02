@@ -1453,6 +1453,9 @@ The templates are written as all templates of the framework are, and each of the
   `a_visitor_is_told_nothing_of_it_and_the_log_everything`). One in `theme.json` stops the application as it starts, and says the
   line and what to write (`a_mistake_in_theme_json_stops_the_start`).
 - **What a template doesn't ask for isn't read from the database.** A list that prints no author asks for none.
+- **The files in `assets` are sent compressed, and a style sheet without its comments**
+  (`a_style_is_sent_compressed_and_without_its_comments`). One that begins with `/*!` stays. With `APP_DEBUG=true` a browser is
+  given the file as it is.
 - **The head is complete** with `head()`: title and description, the address that search engines keep, what a shared link shows,
   the feed, the icon, and a CSS variable for each colour of `theme.json`
   (`the_head_says_what_search_engines_and_shared_links_need`).
@@ -2284,6 +2287,32 @@ None of these numbers grows with what there is (`the_first_visit_asks_as_many_qu
 A change of something that visitors see runs one statement more on a site with a theme, and a change of a draft none
 (`a_save_runs_one_statement_more_for_the_site`). A bulk action runs one for all its entries
 (`many_entries_at_once_are_one_change`).
+
+Measured on 2 January 2027 with a release build on a twelve-core machine that was doing other work, each server in a container
+on it: a site with 20,000 posts, each in one of twelve categories and under two of two hundred tags, and 2,000 entries that
+stand under each other. A page is drawn for the first visitor after a change, and those after them are sent what is kept. What
+is drawn took this long in the middle of 25 times, and what is kept in the calmest of thirty rounds of 200:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| A page that is kept | 0.1 ms | 0.5 ms | 0.5 ms | 0.3 ms |
+| A post, drawn | 2 ms | 7 ms | 6 ms | 5 ms |
+| A page | 1 ms | 5 ms | 5 ms | 4 ms |
+| One of the 2,000 that stand under each other | 16 ms | 10 ms | 13 ms | 16 ms |
+| The front page | 100 ms | 15 ms | 62 ms | 57 ms |
+| Page 1,000 of the posts | 154 ms | 20 ms | 114 ms | 96 ms |
+| A category with 1,700 posts | 15 ms | 42 ms | 106 ms | 22 ms |
+| A tag with 200 | 7 ms | 75 ms | 8 ms | 7 ms |
+| The feed | 2 ms | 5 ms | 5 ms | 4 ms |
+| 10,000 addresses of the site map | 420 ms | 110 ms | 380 ms | 320 ms |
+
+Nearly all the time of a page that is kept is the way to the server and back: a file of the theme, for which nothing is asked,
+takes 0.1 ms. What takes long to draw goes through all that is published, for the number of pages below a list and for the site
+map. PostgreSQL makes one plan for all categories and tags once a connection has asked for a few of them, and the two take that
+long with it; before that it is 20 and 7 ms. The process had 55 to 66 MB in the end.
+
+A change takes the time of its one statement more: 0.2 to 0.4 ms of a save in the admin, which takes 6 to 7 ms on a server, and
+0.02 of 0.6 ms on SQLite.
 
 With a `before` callback on Spatie's registrar, or wildcard permissions, the admin asks Spatie about each
 capability by itself (see "What a request costs" in its README), once in a request. A list and a form then ask
