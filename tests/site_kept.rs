@@ -12,7 +12,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::view::Html;
-use otwdesign_content::{Entry, Kind, Place, RegistersContent, Status, redraw_pages};
+use otwdesign_content::{Entry, Kind, Part, Place, RegistersContent, Status, redraw_pages};
 
 mod common;
 
@@ -472,6 +472,38 @@ async fn a_page_without_a_part_that_failed_is_kept_for_a_minute() -> laravel::Re
             assert!(!html(&app, "/").await.contains("the part"), "it is kept a while");
             app.travel(1.minute());
             assert!(html(&app, "/").await.contains("<p>the part</p>"));
+        }
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_part_that_ends_at_a_known_moment_is_gone_then() -> laravel::Result<()> {
+    let app = drawn_by(probe())
+        .with_services(|app| {
+            app.content().place(Place::Foot, async |_| {
+                let ends = moment("2026-12-20T09:05:00Z");
+                let is_over = laravel::now().timestamp() >= ends;
+
+                Ok(if is_over {
+                    Part::default()
+                } else {
+                    Part::from(Html::raw("<p>today only</p>")).until(ends)
+                })
+            });
+        })
+        .create();
+    app.scope(async || {
+        for (now, is_there) in [
+            ("2026-12-20T09:00:00Z", true),
+            ("2026-12-20T09:04:59Z", true),
+            ("2026-12-20T09:05:00Z", false),
+            ("2026-12-20T09:06:00Z", false),
+        ] {
+            app.travel_to(moment(now));
+            assert_eq!(html(&app, "/").await.contains("today only"), is_there, "{now}");
         }
 
         Ok::<_, laravel::Error>(())

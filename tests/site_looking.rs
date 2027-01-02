@@ -13,6 +13,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::head::Head;
 use laravel::model::update;
 use laravel::prelude::*;
+use laravel::session::csrf_token;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::Html;
@@ -365,6 +366,46 @@ async fn what_is_of_one_visitor_is_shown_to_that_one() -> laravel::Result<()> {
             (said(&page, "edit").len(), line(&page, "basket")),
             (1, "0 at /blog/hello")
         );
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+fn token() -> laravel::Result<Html> {
+    Ok(Html::raw(format!("token: {}\n", csrf_token()?)))
+}
+
+/// The token of a form is the secret of one session. A page that everybody is given has none, whatever a package tries.
+#[laravel::test]
+async fn the_token_of_a_session_gets_into_no_page_that_others_see() -> laravel::Result<()> {
+    let app = drawn_by(probe())
+        .with_services(|app| {
+            app.content()
+                .place(Place::Foot, async |_| token())
+                .place(Place::AfterEntry, async |_| view("host::form", ()).render())
+                .place_for_each_visit(Place::BeforeEntry, async |_, _: Arc<Request>| token());
+            app.views().namespace("host", laravel::embed!("tests/views"));
+        })
+        .create();
+    app.scope(async || {
+        let people = people().await?;
+        plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+        // Neither of them may edit the post, and both have a session.
+        let (cy, sue) = (enter(&app, "Cy").await, enter(&app, "Sue").await);
+        let mut tokens = Vec::new();
+        for session in [&cy, &sue, &cy] {
+            let page = seen(&app, session, "/blog/hello").await.text();
+            assert!(!page.contains("_token"), "{page}");
+            assert_eq!(said(&page, "token").len(), 1, "{page}");
+            tokens.push(line(&page, "token").to_owned());
+        }
+        assert!(tokens[0].len() >= 32, "{tokens:?}");
+        assert!(tokens[0] == tokens[2] && tokens[0] != tokens[1], "{tokens:?}");
+        // The front page shows no entry, so nothing of it is drawn for each visit.
+        let front = app.get("/").with_cookies_from(&cy).await;
+        assert!(said(&front.text(), "token").is_empty());
+        assert_eq!(front.header("cache-control"), Some("public, no-cache"));
 
         Ok::<_, laravel::Error>(())
     })
