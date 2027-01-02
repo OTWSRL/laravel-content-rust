@@ -22,6 +22,7 @@ use crate::actor::{self, Actor, Door, Entered};
 use crate::author::{self, AUTHOR, AUTHOR_ID, NO_AUTHOR};
 use crate::bulk::{held_by_key, rows_held_by_key};
 use crate::changes::{self, Change};
+use crate::check::{Check, Unsaved};
 use crate::entry::{
     Entry, Kind, Loose, Status, TABLE, binned, driver, earliest, in_its_place, is_in_its_place, its_own_part, known_as,
     latest, not_in_the_column, of_kind, shown_to,
@@ -1452,6 +1453,50 @@ async fn featured(
     }))
 }
 
+/// What the site's own `check` says of an entry that somebody is about to save as `values` say. It is asked once, with nothing
+/// held, about what this person may save and a save would take, as far as that is known by now: the change asks all of it again
+/// behind its hold, but for this. `entry` is the entry as it was when the request arrived, and `None` for a new one.
+async fn checked(
+    check: Option<&Check>,
+    of: &Type,
+    editing: &Editing,
+    entry: Option<&Stored>,
+    values: &Values,
+) -> laravel::Result<Result<(), Invalid>> {
+    let Some(check) = check else {
+        return Ok(Ok(()));
+    };
+    let (status, was) = (asked_status(values)?, entry.map(|entry| entry.standing().status));
+    if !editing.may_set(was, status) {
+        laravel::abort!(403);
+    }
+    let stored = entry.and_then(Stored::date);
+    let chosen = titled(values).and_then(|()| chosen_date(editing, &Zone::of_application(), values, stored));
+    let chosen = match chosen {
+        Ok(chosen) => chosen,
+        Err(invalid) => return Ok(Err(invalid)),
+    };
+    let is_published = status == Status::Publish;
+    let now = laravel::now().timestamp();
+    let date = date_after_save(now, stored, chosen, was == Some(Status::Publish), is_published);
+    let typed = |key: &str| value(values, key).to_owned();
+
+    check
+        .judges(Unsaved {
+            id: entry.map(|entry| entry.id),
+            kind: of.kind,
+            title: typed(TITLE),
+            slug: typed(SLUG),
+            body: typed(BODY),
+            excerpt: typed(EXCERPT),
+            parent_id: asked_parent(values).ok().flatten(),
+            status,
+            published_at: is_published.then_some(date),
+            saved_by: editing.me,
+        })
+        .await
+}
+
 /// A few characters no other save has: the time, to the microsecond, in letters and digits.
 pub(crate) fn last_resort(now: Timestamp) -> String {
     let mut left = now.as_microsecond().unsigned_abs();
@@ -1819,10 +1864,11 @@ async fn add<U: AdminUser>(
 /// `POST {admin}/posts`: adds an entry and returns its id.
 pub(crate) async fn create<U: AdminUser>(
     of: &Type,
+    check: Option<&Check>,
     request: &Request,
     values: &Values,
 ) -> laravel::Result<Result<String, Invalid>> {
-    added::<U>(of, request, values.clone(), From::Form).await
+    added::<U>(of, check, request, values.clone(), From::Form).await
 }
 
 /// `POST {admin}/posts/autosave`: makes a draft of the title, the body and the excerpt somebody typed into the form
@@ -1835,7 +1881,7 @@ pub(crate) async fn start<U: AdminUser>(
     let mut values = Values::from([(STATUS.to_owned(), Status::Draft.name().to_owned())]);
     values.extend([TITLE, BODY, EXCERPT].map(|key| (key.to_owned(), value(typed, key).to_owned())));
 
-    added::<U>(of, request, values, From::Typing).await
+    added::<U>(of, None, request, values, From::Typing).await
 }
 
 /// Whom the entry is given to, inside the change: asked of whoever saves it as they are now, and of the one who gets it. `None`
@@ -1857,6 +1903,7 @@ async fn given_to<U: AdminUser>(
 
 async fn added<U: AdminUser>(
     of: &Type,
+    check: Option<&Check>,
     request: &Request,
     values: Values,
     from: From,
@@ -1867,12 +1914,15 @@ async fn added<U: AdminUser>(
         Err(invalid) => return Ok(Err(invalid)),
     };
 
+    let editing = Actor::of(request)?.editing(of.kind).await?;
     // What nobody may choose is refused before anything is held: see `hold_the_parent`.
-    if let Some(parent) = an_added_types_parent(of, &values) {
-        let editing = Actor::of(request)?.editing(of.kind).await?;
-        if let Err(invalid) = takes_a_new_page(of, &editing, laravel::now().timestamp(), parent).await? {
-            return Ok(Err(invalid));
-        }
+    if let Some(parent) = an_added_types_parent(of, &values)
+        && let Err(invalid) = takes_a_new_page(of, &editing, laravel::now().timestamp(), parent).await?
+    {
+        return Ok(Err(invalid));
+    }
+    if let Err(invalid) = checked(check, of, &editing, None, &values).await? {
+        return Ok(Err(invalid));
     }
 
     let its = of.clone();
@@ -2297,6 +2347,7 @@ async fn save<U: AdminUser>(
 /// `PUT {admin}/posts/{id}/edit`: saves an entry.
 pub(crate) async fn update<U: AdminUser>(
     of: &Type,
+    check: Option<&Check>,
     request: &Request,
     id: &str,
     values: &Values,
@@ -2323,6 +2374,9 @@ pub(crate) async fn update<U: AdminUser>(
         Ok(author) => author,
         Err(invalid) => return Ok(Some(Err(invalid))),
     };
+    if let Err(invalid) = checked(check, &of, &editing, Some(&entry), values).await? {
+        return Ok(Some(Err(invalid)));
+    }
     let (values, drawn, featured) = (values.clone(), seen(request).map(str::to_owned), entry.featured());
 
     let saved = actor::to_the_end(async move {

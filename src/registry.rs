@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use laravel::container::Registrar;
 use laravel::prelude::*;
-use otwdesign_admin::SiteAddress;
+use otwdesign_admin::{Invalid, SiteAddress};
 
+use crate::check::{Check, Unsaved};
 use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
 use crate::on_site::{Page, in_the_log};
@@ -40,6 +41,8 @@ pub struct ContentType {
     pub(crate) page: Option<Page>,
     /// Whether a program writes the entries, and nobody in the admin: see [`read_only`](Self::read_only).
     pub(crate) read_only: bool,
+    /// What says whether an entry may be saved, for a type that was added. What was handed to the provider comes before it.
+    pub(crate) check: Option<Check>,
 }
 
 static POSTS: ContentType = ContentType {
@@ -53,6 +56,7 @@ static POSTS: ContentType = ContentType {
     address: None,
     page: None,
     read_only: false,
+    check: None,
 };
 
 static PAGES: ContentType = ContentType {
@@ -66,6 +70,7 @@ static PAGES: ContentType = ContentType {
     address: None,
     page: None,
     read_only: false,
+    check: None,
 };
 
 impl fmt::Debug for ContentType {
@@ -124,6 +129,7 @@ impl ContentType {
             address: None,
             page: None,
             read_only: false,
+            check: None,
         }
     }
 
@@ -184,6 +190,39 @@ impl ContentType {
         Answer: IntoResponse,
     {
         self.page = Some(Page::of(page));
+        self
+    }
+
+    /// Hands over the function that says whether an entry may be saved, each time somebody saves or adds one in the admin. What it
+    /// refuses isn't saved, and the person is told why with everything they typed still there: at the field it is about, or above
+    /// the form ([`Invalid::form`]).
+    ///
+    /// ```ignore
+    /// ContentType::new("docs", "Docs").checks(async |doc: Unsaved| {
+    ///     Ok(match links::first_that_leads_nowhere(&doc.body).await? {
+    ///         Some(link) => Err(Invalid::field("body", format!("The link to {link} leads nowhere."))),
+    ///         None => Ok(()),
+    ///     })
+    /// })
+    /// ```
+    ///
+    /// A field is named by its key: `title`, `slug`, `body`, `excerpt`, `status`, `published_at`, and for a nested type `parent`.
+    ///
+    /// **It is asked before anything is held,** once for each save. So it may read what it likes and take its time, within that of
+    /// the request, and nobody waits for it but whoever is saving. What it read can have changed by the time the entry is stored: a
+    /// rule that has to hold in that moment belongs to the database, or to a listener inside the change
+    /// ([`ContentChanged`](crate::ContentChanged)).
+    ///
+    /// **It is asked about what somebody sends in the form,** an earlier version that is put back among it. Nobody asks it about what
+    /// is kept while they type, about the actions of the list, or about what a program writes. Where it fails nothing is saved
+    /// either, and the log says why.
+    #[must_use]
+    pub fn checks<F, Answer>(mut self, check: F) -> Self
+    where
+        F: Fn(Unsaved) -> Answer + Send + Sync + 'static,
+        Answer: Future<Output = laravel::Result<Result<(), Invalid>>> + Send + 'static,
+    {
+        self.check = Some(Check::of(check));
         self
     }
 
