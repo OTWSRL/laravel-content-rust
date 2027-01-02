@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::few::{Wanted, those_of};
 pub use crate::kind::Kind;
 use crate::on_site::refuse_to_save;
+use crate::path::{all_above_are_public, is_a_part};
 use crate::reading::carries;
 use crate::rules::{Sight, Standing};
 use crate::term::TermKind;
@@ -96,6 +97,10 @@ pub struct Entry {
     /// The slug the public finds the entry by: [`slug`](Self::slug) while the entry is published
     /// or scheduled, and nothing otherwise. No two entries of one kind share one, by the table's
     /// unique index. It follows the status and the slug whenever the entry is saved.
+    ///
+    /// Two entries of a [nested](crate::ContentType::nested) type may have the same slug, each under another one. So this
+    /// says for one under another which that is, by its key: `12/install`. For a link to it ask
+    /// [`path_of`](crate::path_of).
     pub public_slug: Option<String>,
     /// The body, as HTML to print as it is. It is what its writer saved through the admin:
     /// whoever holds the admin's `unfiltered_html` capability saves the HTML they wrote, scripts
@@ -112,9 +117,9 @@ pub struct Entry {
     pub trashed_status: Option<Status>,
     /// The key of the application's user who wrote it.
     pub author_id: i64,
-    /// A page's parent page.
+    /// The one it stands under: a page's parent page, and for an entry of a nested type one of that type.
     pub parent_id: Option<i64>,
-    /// A page's place among its siblings: lower numbers first.
+    /// Its place among its siblings, for a page and an entry of a nested type: lower numbers first.
     #[default]
     pub menu_order: i32,
     /// The entry's featured image: the id of a picture in the admin's library, or nothing. The
@@ -166,8 +171,9 @@ impl Hooks for Entry {
         if let Some(date) = entry.get(Self::published_at).copied() {
             entry.set(Self::month, Zone::of_application().month(date));
         }
-        let public = match (entry.get(Self::status), entry.get(Self::slug)) {
-            (Some(status), Some(slug)) => public_slug(*status, slug),
+        let parent = entry.get(Self::parent_id).copied().flatten();
+        let public = match (entry.get(Self::kind), entry.get(Self::status), entry.get(Self::slug)) {
+            (Some(kind), Some(status), Some(slug)) => a_public_slug(*kind, parent, *status, slug)?,
             _ => None,
         };
         entry.set(Self::public_slug, public);
@@ -178,17 +184,52 @@ impl Hooks for Entry {
     async fn updating(&mut self, _: &Changes<Self>) -> laravel::Result<()> {
         refuse_to_save()?;
         self.month = Zone::of_application().month(self.published_at);
-        self.public_slug = public_slug(self.status, &self.slug);
+        self.public_slug = a_public_slug(self.kind, self.parent_id, self.status, &self.slug)?;
 
         Ok(())
     }
 }
 
-/// The slug the public finds an entry by, from its status and its slug: the slug while the entry
-/// is published or scheduled, and nothing otherwise. The one place that says so, for a row
-/// written through the model and for one the admin's save writes.
-pub(crate) fn public_slug(status: Status, slug: &str) -> Option<String> {
-    (status == Status::Publish).then(|| slug.to_owned())
+/// The slug the public finds an entry by, from its status, its slug and where it stands: the slug
+/// while the entry is published or scheduled, and nothing otherwise. The one place that says so,
+/// for a row written through the model and for one the admin's save writes.
+pub(crate) fn public_slug(kind: Kind, parent: Option<i64>, status: Status, slug: &str) -> Option<String> {
+    (status == Status::Publish).then(|| in_its_place(kind, parent, slug))
+}
+
+/// `slug` as the table's unique index has it for an entry of `kind` that stands under `parent`.
+///
+/// A page and a post have their slug alone: no two of them share one, wherever they stand. In an added type two entries may
+/// share one, each under another one. So what the index has for an entry under another begins with that one's key, and the
+/// index holds apart what stands under one entry and nothing else. No slug has a `/` in it, so what stands before it is
+/// always the key.
+pub(crate) fn in_its_place(kind: Kind, parent: Option<i64>, slug: &str) -> String {
+    match (kind, parent) {
+        (Kind::Own(_), Some(parent)) => format!("{parent}/{slug}"),
+        _ => slug.to_owned(),
+    }
+}
+
+/// The slug within `public_slug`, as an entry of `kind` has it there: what [`in_its_place`] was given.
+pub(crate) fn its_own_part(kind: Kind, public_slug: &str) -> &str {
+    match (kind, public_slug.split_once('/')) {
+        (Kind::Own(_), Some((_, slug))) => slug,
+        _ => public_slug,
+    }
+}
+
+/// [`public_slug`] for what a program writes. An entry of an added type is found part by part, so one that is to be public
+/// has a slug that can be a part of an address. What posts and pages are written with was never asked for that.
+fn a_public_slug(kind: Kind, parent: Option<i64>, status: Status, slug: &str) -> laravel::Result<Option<String>> {
+    if matches!(kind, Kind::Own(_)) && status == Status::Publish && !is_a_part(slug) {
+        return Err(laravel::Error::msg(format!(
+            "an entry of the type `{}` was to be published under the slug {slug:?}, which can't be a part of an address: \
+             write letters, digits and hyphens, without a `/`",
+            kind.name()
+        )));
+    }
+
+    Ok(public_slug(kind, parent, status, slug))
 }
 
 impl Entry {
@@ -664,7 +705,9 @@ impl Published {
 
     /// These entries as `entries` reads them, a query for all there are.
     pub(crate) fn of<M>(self, entries: Builder<M>) -> Builder<M> {
-        let mut entries = entries.filter(self.words().public_now(self.kind, self.now));
+        let mut entries = entries
+            .filter(self.words().public_now(self.kind, self.now))
+            .filter(all_above_are_public(self.kind, self.now));
         for narrowed in self.narrowed {
             entries = entries.filter(match narrowed {
                 Narrowed::By(condition) => condition,
@@ -771,7 +814,7 @@ pub(crate) fn not_in_the_column(error: &laravel::Error) -> bool {
 }
 
 /// `entries` with the columns an [`Entry`] is read from.
-fn whole(entries: Builder) -> Builder {
+pub(crate) fn whole(entries: Builder) -> Builder {
     entries.select(ALL_BUT_THE_BODY).add_select(["body"])
 }
 
@@ -790,10 +833,17 @@ fn whole(entries: Builder) -> Builder {
 /// with a space after it too; the row it finds is then held against the slug asked for, so
 /// none of those answers for another.
 ///
+/// Of a [nested](crate::ContentType::nested) type it finds what stands at the top. What stands under another one is found by
+/// the whole of its path: see [`find_by_path`](crate::find_by_path).
+///
 /// # Errors
 ///
 /// Returns the database's error when the query fails.
 pub async fn find_published(kind: Kind, slug: &str) -> laravel::Result<Option<Entry>> {
+    // What stands in the index for one under another is no address: see `in_its_place`.
+    if matches!(kind, Kind::Own(_)) && slug.contains('/') {
+        return Ok(None);
+    }
     // Asked in no order and without a limit: one entry at most has the slug, by the unique
     // index, and the database then goes straight to it by that index. Asked for "the newest,
     // one", PostgreSQL walked the entries by their dates instead (8 ms where this takes 3, with
@@ -869,9 +919,43 @@ mod tests {
 
     #[test]
     fn a_public_slug_goes_with_being_published() {
-        assert_eq!(public_slug(Status::Publish, "hello").as_deref(), Some("hello"));
-        for status in [Status::Draft, Status::Pending, Status::Trash, Status::Unknown] {
-            assert_eq!(public_slug(status, "hello"), None, "{status:?}");
+        let docs = Kind::own("docs");
+        for (kind, parent, expected) in [
+            (Kind::Post, None, "hello"),
+            (Kind::Page, None, "hello"),
+            // A page is found by its slug wherever it stands.
+            (Kind::Page, Some(12), "hello"),
+            (docs, None, "hello"),
+            (docs, Some(12), "12/hello"),
+        ] {
+            assert_eq!(
+                public_slug(kind, parent, Status::Publish, "hello").as_deref(),
+                Some(expected)
+            );
+            assert_eq!(its_own_part(kind, expected), "hello");
+            for status in [Status::Draft, Status::Pending, Status::Trash, Status::Unknown] {
+                assert_eq!(public_slug(kind, parent, status, "hello"), None, "{status:?}");
+            }
+        }
+        // Something else may have stored one for a page.
+        assert_eq!(its_own_part(Kind::Page, "a/b"), "a/b");
+    }
+
+    #[test]
+    fn an_added_type_is_published_under_what_can_be_a_part_of_an_address() {
+        let docs = Kind::own("docs");
+        for slug in ["", ".", "..", "a/b", "/", "12/install"] {
+            assert!(a_public_slug(docs, None, Status::Publish, slug).is_err(), "{slug:?}");
+            assert_eq!(a_public_slug(docs, None, Status::Draft, slug).unwrap(), None);
+            assert_eq!(
+                a_public_slug(Kind::Page, None, Status::Publish, slug)
+                    .unwrap()
+                    .as_deref(),
+                Some(slug)
+            );
+        }
+        for slug in ["install", "té am 100%", "...", "a.b"] {
+            assert!(a_public_slug(docs, Some(7), Status::Publish, slug).is_ok(), "{slug:?}");
         }
     }
 }

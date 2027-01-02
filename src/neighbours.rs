@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::brief::{Brief, in_brief};
 use crate::entry::{Entry, Narrowed, Published, TABLE, driver, earliest, latest, public_by_its_date, public_now};
 use crate::few::FEW;
+use crate::path::all_above_are_public;
 use crate::reading::{carriers, carries_one};
 use crate::term;
 
@@ -84,6 +85,7 @@ impl Published {
         };
         let mut found = by_their_keys
             .filter(public_now(self.kind, self.now))
+            .filter(all_above_are_public(self.kind, self.now))
             .filter(Entry::id.is_in(keys))
             .filter(Entry::id.ne(entry.id));
         for narrowed in self.narrowed {
@@ -199,6 +201,7 @@ impl Published {
         };
         others = others
             .filter(public_by_its_date(self.kind))
+            .filter(all_above_are_public(self.kind, self.now))
             .filter(Entry::id.ne(entry.id));
         for narrowed in self.narrowed.clone() {
             others = others.filter(match narrowed {

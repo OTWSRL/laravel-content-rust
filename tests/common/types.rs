@@ -13,9 +13,43 @@ pub fn docs() -> ContentType {
         .previews(show)
 }
 
-/// The kind of [`docs`].
+/// The same type with its entries under each other.
+pub fn nested_docs() -> ContentType {
+    docs().nested().at("/docs/{path}")
+}
+
+/// The kind of [`docs`] and of [`nested_docs`].
 pub fn doc() -> Kind {
     Kind::own("docs")
+}
+
+/// A public entry of `kind` that is titled `title` and stands under `parent`, written through the model.
+pub async fn under(kind: Kind, author: &Account, title: &str, parent: Option<i64>) -> laravel::Result<Entry> {
+    let slug = title.to_lowercase().replace(' ', "-");
+
+    create!(Entry {
+        kind: kind,
+        title: title,
+        slug: slug,
+        body: format!("<p>{title}</p>"),
+        excerpt: "",
+        status: Status::Publish,
+        author_id: author.id,
+        parent_id: parent,
+        published_at: laravel::now().timestamp(),
+        month: 0,
+    })
+    .await
+}
+
+/// Writes to the row `id` past the model, as something else may.
+pub async fn set(id: i64, values: laravel::db::Values) -> laravel::Result<()> {
+    laravel::db::table(otwdesign_content::TABLE)
+        .filter(Entry::id.eq(id))
+        .update(values)
+        .await?;
+
+    Ok(())
 }
 
 /// The host with `types` beside posts and pages.

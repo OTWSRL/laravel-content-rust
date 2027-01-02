@@ -68,7 +68,9 @@ pub use entry::{Entry, Kind, Published, Status, TABLE, find_published, published
 pub use filing::listen;
 pub use kind::OwnKind;
 pub use neighbours::Neighbours;
-pub use path::{FoundPage, PageInTree, find_page, page_tree, path_of};
+pub use path::{
+    EntryLink, Found, FoundPage, PageInTree, find_by_path, find_page, links_to, page_tree, path_of, paths_of, tree_of,
+};
 pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_term, post_counts, tags};
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;

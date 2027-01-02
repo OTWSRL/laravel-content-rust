@@ -1194,7 +1194,7 @@ pub(crate) async fn find<U: AdminUser>(
                 parent_id,
                 public_slug,
             };
-            path::paths(&[page], now).await?.remove(&id)
+            path::paths(kind, &[page], now).await?.remove(&id)
         } else {
             Some(public_slug)
         };

@@ -364,7 +364,7 @@ fn columns(entries: Builder) -> Builder {
 }
 
 /// The paths of those among `rows` that a visitor finds.
-async fn paths_of(rows: &[Listed], now: Timestamp) -> laravel::Result<BTreeMap<i64, String>> {
+async fn paths_of(kind: Kind, rows: &[Listed], now: Timestamp) -> laravel::Result<BTreeMap<i64, String>> {
     let public: Vec<Step> = rows
         .iter()
         .filter(|row| row.standing().is_public(now))
@@ -377,7 +377,7 @@ async fn paths_of(rows: &[Listed], now: Timestamp) -> laravel::Result<BTreeMap<i
         })
         .collect();
 
-    path::paths(&public, now).await
+    path::paths(kind, &public, now).await
 }
 
 impl Listed {
@@ -486,7 +486,7 @@ async fn listed<U: AdminUser>(
         None => (None, in_a_line(entries, &query).await?),
     };
     let mut paths = if by_path {
-        paths_of(&page, now).await?
+        paths_of(kind, &page, now).await?
     } else {
         BTreeMap::new()
     };
