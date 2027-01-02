@@ -329,7 +329,10 @@ async fn list(facts: &Facts, asked: Asked<'_>, address: &str, page: Page, all: P
         all.limit(each).offset((number - 1) * each).in_brief().await?
     };
     let list = Listed {
-        entries: entries.into_iter().map(|brief| by_its_slug(facts, brief)).collect(),
+        entries: entries
+            .into_iter()
+            .filter_map(|brief| by_its_slug(facts, brief))
+            .collect(),
         number,
         last,
         total,

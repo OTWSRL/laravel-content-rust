@@ -174,7 +174,7 @@ impl Source for Database {
             };
             let beside = published(shown.kind).next_to(shown).await?;
 
-            Ok([beside.older, beside.newer].map(|brief| brief.map(|brief| by_its_slug(facts, brief))))
+            Ok([beside.older, beside.newer].map(|brief| brief.and_then(|brief| by_its_slug(facts, brief))))
         })
     }
 
@@ -217,7 +217,7 @@ impl Source for Database {
                 .in_brief()
                 .await?
                 .into_iter()
-                .map(|brief| by_its_slug(facts, brief))
+                .filter_map(|brief| by_its_slug(facts, brief))
                 .collect())
         })
     }
@@ -250,12 +250,12 @@ fn entries(ids: Vec<i64>) -> Builder {
     db::table(TABLE).filter(Entry::id.is_in(ids))
 }
 
-/// An entry of a type whose entries stand under no other, where its slug leads to it.
-pub(crate) fn by_its_slug(facts: &Facts, brief: Brief) -> Listing {
-    Listing {
-        url: facts.url_of(brief.kind, brief.id, &brief.public_slug),
-        brief,
-    }
+/// An entry of a type whose entries stand under no other, where its slug leads to it. One that no address leads to is given to no
+/// template: a link to it would lead nowhere.
+pub(crate) fn by_its_slug(facts: &Facts, brief: Brief) -> Option<Listing> {
+    let url = facts.url_of(brief.kind, brief.id, &brief.public_slug);
+
+    (!url.is_empty()).then_some(Listing { brief, url })
 }
 
 /// The entries of `nodes` of a tree of `kind`, in the order of the tree.

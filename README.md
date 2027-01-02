@@ -1375,6 +1375,9 @@ A site that names no theme has none of this: no address, no screen, no query, an
   before](#an-address-that-an-entry-had-before) leads to the one it has now.
 - **What isn't public is at no address,** in no list, in no feed and in no sitemap, and nobody is told that it is there
   (`what_is_not_public_is_at_no_address`, `nobody_is_told_of_an_entry_that_is_not_on_the_site`).
+- **Whatever the site names leads somewhere.** An entry that another program stored with a slug that no address has, none at all
+  or one with a `/` in it, is in no list, no menu, no feed and no sitemap (`whatever_is_on_the_site_leads_somewhere`). A page of a
+  list shows one fewer then.
 - **Types that share an address have one list there,** that of the type that was added first
   (`types_at_one_address_are_one_part_of_the_site`).
 - **The admin leads to these pages and shows a draft in them:** View and Preview are there without another line. An entry that the

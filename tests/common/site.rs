@@ -1,5 +1,6 @@
 //! A host whose site is drawn by a theme.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,36 @@ pub fn html(app: &Application, path: &str) -> impl Future<Output = String> {
 
         answered.text()
     }
+}
+
+/// Every page of the site that its front page, its feed or its sitemap leads to, by way of others or at once, each by its address.
+/// Everything that one of them leads to is there.
+pub async fn walked(app: &Application) -> BTreeMap<String, String> {
+    let mut pages = BTreeMap::new();
+    let mut ways: Vec<(String, String)> = ["/", "/feed", "/sitemap.xml"]
+        .map(|to| ("the site".to_owned(), to.to_owned()))
+        .into();
+    while let Some((from, to)) = ways.pop() {
+        if pages.contains_key(&to) {
+            continue;
+        }
+        let answered = app.get(&*to).await;
+        assert_eq!(answered.status(), 200, "{from} leads to `{to}`");
+        let page = answered.text();
+        for (before, behind) in [("href=\"", '"'), ("<loc>", '<'), ("<link>", '<')] {
+            for rest in page.split(before).skip(1) {
+                let written = rest.split(behind).next().unwrap_or_default().replace("&amp;", "&");
+                assert!(!written.is_empty(), "`{to}` has a link that leads nowhere: {page}");
+                let here = written.strip_prefix(SITE).unwrap_or(&written);
+                if here.starts_with('/') {
+                    ways.push((to.clone(), here.to_owned()));
+                }
+            }
+        }
+        pages.insert(to, page);
+    }
+
+    pages
 }
 
 /// The lines of a page of [`probe`] that begin with `name: `, each without that.

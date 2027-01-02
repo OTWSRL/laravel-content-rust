@@ -1,5 +1,6 @@
 //! The public side: a site whose posts and pages a theme draws.
 
+use laravel::db::values;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
@@ -7,7 +8,7 @@ use otwdesign_content::{ContentConfig, ContentServiceProvider, ContentType, Kind
 
 mod common;
 
-use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown};
+use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked};
 use common::types::{doc, nested_docs, set, under};
 use common::{Account, add, add_category, bare, enter, moment, page, people, plant, titled};
 
@@ -318,6 +319,70 @@ async fn a_page_has_one_address_and_every_other_spelling_leads_there(app: Applic
     }
 
     Ok(())
+}
+
+/// Another program may store an entry with any slug, or with none. One that no address leads to is nowhere on the site, and
+/// everything that is somewhere leads to what it names.
+#[laravel::test]
+async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
+    let notes = Kind::own("notes");
+    let app = shown(
+        service_provider()
+            .theme(begun())
+            .content_type(nested_docs())
+            .content_type(ContentType::new("notes", "Notes").at("/notes/{slug}")),
+    )
+    .create();
+    app.scope(async || {
+        let people = people().await?;
+        let found = [
+            "why?",
+            "50%",
+            "a b&c",
+            "\"it's\"<b>",
+            "c:\\d",
+            "\u{442}\u{435}\u{441}\u{442}",
+            "...",
+            "#top",
+        ];
+        let lost = ["", ".", "..", "one/two", "/", "three\tfour", "five\u{85}"];
+        // One of each beside one of the others, whichever way they are in order.
+        for kind in [Kind::Post, Kind::Page, doc(), notes] {
+            for (day, slug) in (1..).step_by(2).zip(found).chain((2..).step_by(2).zip(lost)) {
+                let name = if lost.contains(&slug) { "Lost" } else { "Found" };
+                let at = moment(&format!("2026-11-{day:02}T10:00:00Z"));
+                let entry = plant(
+                    kind,
+                    &people.author,
+                    &format!("{name} {day:02} {}", kind.name()),
+                    Status::Publish,
+                    at,
+                )
+                .await?;
+                set(entry.id, values! { slug: slug, public_slug: slug }).await?;
+            }
+        }
+
+        let pages = walked(&app).await;
+        for (begins, kind) in [("/blog/", "post"), ("/docs/", "docs"), ("/notes/", "notes")] {
+            let there = pages.keys().filter(|address| address.starts_with(begins)).count();
+            assert_eq!(there, found.len(), "{kind}: {:?}", pages.keys());
+        }
+        assert!(
+            pages.contains_key("/50%25") && pages.contains_key("/why%3F"),
+            "{:?}",
+            pages.keys()
+        );
+        for (address, page) in &pages {
+            assert!(
+                !page.contains("Lost"),
+                "`{address}` names one that no address leads to: {page}"
+            );
+        }
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
 }
 
 #[laravel::test(app = create)]

@@ -257,9 +257,13 @@ impl Addresses {
         self.entries.iter().find(|(there, _)| *there == kind).map(|(_, at)| at)
     }
 
-    /// The address of the entry of `kind` with this slug, or this path. Nothing for a name that is no part of an address.
+    /// The address of the entry of `kind` with this slug, or this path. Nothing where no address of the site leads to it, as
+    /// another program can have stored one: without a slug, or with a `/` in the slug where that is a single part.
     pub(crate) fn entry(&self, kind: Kind, name: &str) -> Option<String> {
-        self.of_kind(kind)?.address.of(name)
+        let address = &self.of_kind(kind)?.address;
+        let is_here = name.split('/').all(is_a_name) && (address.takes_a_path() || !name.contains('/'));
+
+        is_here.then(|| address.of(name)).flatten()
     }
 
     /// The address of the list of a category or of a tag.
@@ -353,7 +357,7 @@ pub(crate) fn plain(path: &str) -> Option<String> {
     let mut plain = String::with_capacity(path.len());
     for part in path.split('/').filter(|part| !part.is_empty()) {
         let part = percent_decode_str(part).decode_utf8().ok()?;
-        if matches!(&*part, "." | "..") || part.chars().any(|one| one == '/' || one.is_control()) {
+        if part.contains('/') || !is_a_name(&part) {
             return None;
         }
         plain.push('/');
@@ -364,6 +368,11 @@ pub(crate) fn plain(path: &str) -> Option<String> {
     }
 
     Some(plain)
+}
+
+/// Whether something on the site can be called `part`, which stands between two `/` of an address, decoded.
+fn is_a_name(part: &str) -> bool {
+    !matches!(part, "" | "." | "..") && !part.chars().any(char::is_control)
 }
 
 /// The address of page `number` of the list at `list`. The first one is at the list's own.
@@ -425,7 +434,12 @@ mod tests {
         assert_eq!(site.term(TermKind::Category, "news").as_deref(), Some("/category/news"));
         assert_eq!(site.term(TermKind::Tag, "rust").as_deref(), Some("/tag/rust"));
         assert_eq!(site.absolute("/blog/hello"), "https://www.example.com/blog/hello");
-        assert_eq!(site.entry(Kind::Post, "..").as_deref(), None);
+        for lost in ["", ".", "..", "one/two", "/", "a\tb"] {
+            assert_eq!(site.entry(Kind::Post, lost).as_deref(), None, "{lost:?}");
+        }
+        for lost in ["about/", "/team", "about/../team", "about//team", "about/a\u{85}b"] {
+            assert_eq!(site.entry(Kind::Page, lost).as_deref(), None, "{lost:?}");
+        }
     }
 
     #[test]
