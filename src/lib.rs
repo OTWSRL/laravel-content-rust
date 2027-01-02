@@ -394,6 +394,8 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             }
         }
         app.migrations().add(migrations());
+        // Behind the site: a program that saves outside of a transaction has saved where the search fails, and whoever is behind it isn't
+        // told any more. The pages are drawn anew by then.
         if let Some(search) = &self.search {
             search.register(app);
         }

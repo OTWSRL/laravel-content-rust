@@ -2085,7 +2085,9 @@ deleted), and whether a visitor may see a difference (`public`), which they don'
   writes through the model (`what_changes_behind_the_screens_is_told_of`).
 - **`listen` is told once the change is kept,** and never of one that wasn't. **`listen_at_dispatch` is told inside the change:** what
   that listener writes is kept or undone with it, and where it fails the change is undone. So a mark that it sets is never missing
-  for a change that was made (`a_listener_inside_the_change_is_part_of_it`).
+  for a change that was made in the admin (`a_listener_inside_the_change_is_part_of_it`). A program that writes through the model has the
+  same within a `db::transaction` of its own. Outside of one its entry is written by the time that the listener is told, and stays so where
+  that one fails: the program is told of the error (`a_program_has_its_change_undone_within_a_transaction_alone`).
 - **A query tells nobody,** as everywhere in Laravel. An import that writes with `Entry::insert` says it itself, in the same
   transaction: `ContentChanged::entries(Kind::Post, Change::Added, ids).dispatch().await?`.
 - **What changes along isn't named:** the entries under a category that is renamed, or those that stood under a deleted one.

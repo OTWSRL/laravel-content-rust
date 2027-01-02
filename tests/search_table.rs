@@ -9,7 +9,7 @@ mod table;
 
 use std::sync::{Arc, Mutex};
 
-use common::searching::{content, having_word};
+use common::searching::{content, drop_it, having_word};
 use common::server::{with_a_host, with_any_host};
 use common::types::under;
 use common::*;
@@ -25,14 +25,6 @@ fn on_mysql() -> bool {
 
 async fn run(sql: &'static str) -> laravel::Result<()> {
     db::default_connection()?.query(sql).statement().await?;
-
-    Ok(())
-}
-
-async fn drop_it() -> laravel::Result<()> {
-    for table in ["content_search_words", "content_search"] {
-        db::default_connection()?.schema().drop_if_exists(table).await?;
-    }
 
     Ok(())
 }

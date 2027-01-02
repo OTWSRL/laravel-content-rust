@@ -73,6 +73,15 @@ pub fn asked_of_the_table() -> impl Fn() -> Vec<String> {
     move || std::mem::take(&mut *seen.lock().unwrap())
 }
 
+/// Takes the table out, with the second one that it has on SQLite.
+pub async fn drop_it() -> laravel::Result<()> {
+    for table in ["content_search_words", "content_search"] {
+        db::default_connection()?.schema().drop_if_exists(table).await?;
+    }
+
+    Ok(())
+}
+
 /// A public post with this title and text.
 pub async fn post(author: &Account, title: &str, body: &str) -> laravel::Result<Entry> {
     let mut post = under(Kind::Post, author, title, None).await?;

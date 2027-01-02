@@ -47,6 +47,10 @@ use crate::term::TermKind;
 /// [`listen`](Dispatcher::listen) runs once the change is kept, and never for one that wasn't. A
 /// [queued](laravel::event::listener) one may take its time.
 ///
+/// The forms and lists of the admin make each change in a transaction. A program that writes through the model has the same within a
+/// [transaction](laravel::db::transaction) of its own. Outside of one its entry is written by the time that a listener inside the change
+/// is told, and stays so where that one fails: the program is told of the error.
+///
 /// What changes along with what the event is about isn't named in it: the entries under a category that was renamed, and
 /// those that stood under a deleted one, have no end of numbers. Autosaves and earlier versions are no content: nobody is
 /// told of them.
