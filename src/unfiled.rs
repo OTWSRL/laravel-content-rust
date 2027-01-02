@@ -26,7 +26,7 @@ use spatie_tags::{Tag, Taggable};
 
 use crate::actor;
 use crate::bulk::rows_held_by_key;
-use crate::changes::{self, Change};
+use crate::changes;
 use crate::entry::{Kind, Loose, Status, TABLE, driver, of_kind};
 use crate::filing::{self, LeftBehind, Made};
 use crate::mending;
@@ -623,7 +623,7 @@ async fn file(posts: &[i64]) -> laravel::Result<(usize, Option<Made>)> {
         .iter()
         .any(|post| posts.contains(&post.id) && post.status.0 == Status::Publish.name());
     changes::terms_made(made.as_slice()).await?;
-    changes::entries(Kind::Post, Change::Saved, posts.iter().copied(), published).await?;
+    changes::beside_the_texts(Kind::Post, posts.iter().copied(), published).await?;
 
     Ok((posts.len(), made))
 }

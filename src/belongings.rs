@@ -7,7 +7,7 @@ use otwdesign_admin::{Belongings, Given, Person, Piece};
 
 use crate::actor::spelled;
 use crate::bulk::holds_what_it_passes;
-use crate::changes::{self, Change};
+use crate::changes;
 use crate::entry::{Entry, Kind, Loose, Status, TABLE, binned, of_kind};
 use crate::registry::{Registry, Type};
 
@@ -110,7 +110,7 @@ impl Belongings for Written {
         }
         for (kind, these) in by_kind {
             let published = these.iter().any(|one| one.status.0 == Status::Publish.name());
-            changes::entries(kind, Change::Saved, these.iter().map(|one| one.id), published).await?;
+            changes::beside_the_texts(kind, these.iter().map(|one| one.id), published).await?;
         }
 
         Ok(piece.given(given, &place))

@@ -74,7 +74,7 @@ fn the_rule_for_a_companys_name_reads_words_not_letters() {
 fn nothing_a_database_keeps_names_the_company() {
     // `migrate` writes a migration's file name into the application's database, and the file
     // names the table and its indexes.
-    for file in shipped("database/migrations") {
+    for file in shipped("database") {
         let name = file.file_name().expect("a file's name").to_string_lossy().into_owned();
         assert_eq!(names_the_company(&name), None, "the migration {name}");
         let text = fs::read_to_string(&file).expect("a migration");

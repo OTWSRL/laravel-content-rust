@@ -136,7 +136,7 @@ pub(crate) fn holds_what_it_passes() -> bool {
 /// row than its key, which the kind sees to; and not for a delete ([`delete_held`]).
 /// PostgreSQL holds the rows a read returns, in the order it returns them, and a write holds the
 /// rows it writes: it needs no telling.
-fn by_key() -> Builder {
+pub(crate) fn by_key() -> Builder {
     if holds_what_it_passes() {
         // The table's own name and a hint: nothing here was typed by anyone.
         db::table(db::raw!(AssertSqlSafe(format!("{TABLE} force index (primary)"))))
@@ -272,18 +272,23 @@ fn as_a_table(ids: &[i64]) -> String {
 /// meanwhile. So these two get the keys as a table, and look for an entry for each of them. The read and the updates
 /// above take the telling (`a_change_of_many_holds_those_and_no_others`).
 async fn delete_held(ids: Vec<i64>) -> laravel::Result<()> {
+    delete_by_key(TABLE, "id", ids).await
+}
+
+/// Deletes the rows of `table` that have one of `ids` in `key`, its primary key, in the same way: both are names of this
+/// package's own.
+pub(crate) async fn delete_by_key(table: &'static str, key: &'static str, ids: Vec<i64>) -> laravel::Result<()> {
     if holds_what_it_passes() {
         let keys = as_a_table(&ids);
         let deletion = db::default_connection()?.query(AssertSqlSafe(format!(
-            "delete entries from ({keys}) held \
-             straight_join content_entries entries force index (primary) on entries.id = held.id"
+            "delete these from ({keys}) held straight_join {table} these force index (primary) on these.{key} = held.id"
         )));
         ids.into_iter()
             .fold(deletion, |deletion, id| deletion.bind(id))
             .delete()
             .await?;
     } else {
-        Entry::query().filter(Entry::id.is_in(ids)).delete().await?;
+        db::table(table).filter(db::col(key).is_in(ids)).delete().await?;
     }
 
     Ok(())

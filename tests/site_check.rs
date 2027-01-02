@@ -5,8 +5,9 @@ mod common;
 use std::fs;
 use std::path::Path;
 
+use laravel::testing::TestCommandResult;
 use laravel::testing::prelude::*;
-use otwdesign_content::{ContentServiceProvider, Theme, service_provider, theme};
+use otwdesign_content::{ContentServiceProvider, Search, Theme, service_provider, theme};
 
 use common::site::{Statements, begun};
 use common::types::{docs, nested_docs};
@@ -180,6 +181,91 @@ async fn a_mistake_in_a_part_is_said_of_the_part() {
     checked.assert_error_output_contains("resources/views/vendor/theme/parts/entry.html:2: ");
     checked.assert_error_output_missing("could not render include");
     checked.assert_error_output_contains(" pages were drawn, and one thing is wrong.");
+}
+
+/// A site's theme with `files` in the place of its own, as `theme:check` sees it on a site that says `content`.
+async fn checked_with(
+    name: &str,
+    content: ContentServiceProvider<Account>,
+    files: &[(&str, &str)],
+) -> TestCommandResult {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let of_the_site = folder.join("resources/views/vendor/theme");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&of_the_site).unwrap();
+    for (file, text) in files {
+        fs::write(of_the_site.join(file), text).unwrap();
+    }
+    let app = with(content)
+        .with_env("APP_BASE_PATH", folder.to_str().unwrap())
+        .create();
+
+    app.command("theme:check").await
+}
+
+const RESULTS: &str = "{% extends \"layout.html\" %}\n{% block content %}<h1>{{ here.title }}</h1>\n\
+     {% for entry in entries %}<a href=\"{{ entry.url }}\">{{ entry.title or entry.url }}</a> {{ entry.excerpt }}\n{% endfor %}\n\
+     {% if pagination.next %}<a href=\"{{ pagination.next }}\">On</a>{% endif %}{% endblock %}\n";
+
+/// The page of a search is drawn with what was found, with nothing, and where there are too many searches.
+#[laravel::test]
+async fn a_template_for_a_search_is_drawn_too() {
+    let site = || with_the_theme(begun()).search(Search::new());
+    let right = checked_with("check-search", site(), &[("search.html", RESULTS)]).await;
+    right.assert_exit_code(0);
+    right.assert_error_output_missing("search.html");
+
+    let typed = RESULTS.replace("<h1>", "<input name=\"s\" value={{ search.text }}><h1>");
+    let cut = RESULTS.replace("entry.excerpt", "entry.excerpt[:60]");
+    let as_html = RESULTS.replace("{{ here.title }}", "{{ here.title }}{{ search.text|safe }}");
+    let no_way_on = RESULTS.replace("pagination.next", "pagination.previous");
+    for (wrong, says) in [
+        (
+            typed,
+            "search.html:2: what somebody looks for stands in an attribute and ends it",
+        ),
+        (
+            cut,
+            "search.html: a piece of a text that a search found shows its tags: `entry.excerpt` is HTML there",
+        ),
+        (
+            as_html,
+            "search.html:2: what somebody looks for is printed as HTML, and it is a text",
+        ),
+        (no_way_on, "search.html: nothing leads to the next page of this list"),
+    ] {
+        let checked = checked_with("check-search-wrong", site(), &[("search.html", &wrong)]).await;
+        checked.assert_exit_code(1);
+        checked.assert_error_output_contains(says);
+        checked.assert_error_output_contains(" pages were drawn, and one thing is wrong.");
+    }
+}
+
+/// A site may have no search, and the same theme is for both.
+#[laravel::test]
+async fn a_form_for_a_search_is_only_where_there_is_one() {
+    let form =
+        "<form action=\"{{ search.url }}\"><input name=\"s\" aria-label=\"Search\" value=\"{{ search.text }}\"></form>";
+    let frame = "{% extends \"layout.html\" %}{% block content %}<h1>{{ here.title }}</h1>";
+    for (asks, code) in [(false, 1), (true, 0)] {
+        let form = if asks {
+            format!("{{% if search %}}{form}{{% endif %}}")
+        } else {
+            form.to_owned()
+        };
+        let page = format!("{frame}\n{form}{{% endblock %}}\n");
+        let files = [("404.html", page.as_str()), ("search.html", RESULTS)];
+        for content in [with_the_theme(begun()), with_the_theme(begun()).search(Search::new())] {
+            let checked = checked_with("check-search-form", content, &files).await;
+            checked.assert_exit_code(code);
+            if !asks {
+                checked.assert_error_output_contains(
+                    "404.html:2: there is no `search` on this page. Where a template is for other pages too, ask first: \
+                     `{% if search %}`",
+                );
+            }
+        }
+    }
 }
 
 #[laravel::test]

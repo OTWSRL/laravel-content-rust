@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::view::view;
 use otwdesign_content::{
-    ContentServiceProvider, Kind, MenuItem, RegistersContent, Status, in_theme, menu, redraw_pages,
+    ContentServiceProvider, Kind, MenuItem, RegistersContent, Search, Status, in_theme, menu, redraw_pages,
 };
 use serde_json::json;
 
@@ -326,6 +326,50 @@ async fn a_package_names_a_place_in_any_order_and_what_is_wrong_with_it_stops_th
     let failed = twice.create().boot().await.expect_err("one name twice").to_string();
     assert!(
         failed.ends_with("two places for a menu have the name `top`: `At the top` and `In the bar`"),
+        "{failed}"
+    );
+
+    Ok(())
+}
+
+/// A search has a page where a theme draws one. A site without a theme looks for its content in its own way, so the address of that
+/// page is in nobody's way there.
+#[laravel::test]
+async fn a_search_stands_in_the_way_of_no_menu_on_a_site_without_a_theme() -> laravel::Result<()> {
+    let of = |theme: bool| {
+        let content = otwdesign_content::service_provider()
+            .content_type(nested_docs())
+            .search(Search::new().at("/docs"));
+        let content = if theme { content.theme(probe()) } else { content };
+
+        common::with(content).with_services(|app| {
+            app.content().menu_place("aside", "At the side");
+        })
+    };
+    let app = of(false).create();
+    app.boot().await?;
+    app.scope(async || {
+        let people = people().await?;
+        let guides = under(doc(), &people.author, "Guides", None).await?.id;
+        stored("Main", &["aside"], &[front(), entry(guides), link("All", "/docs")]).await?;
+        assert_eq!(
+            said(&menu("aside").at("/docs/guides").await?),
+            "[Home > /][Guides! > /docs/guides][All* > /docs]"
+        );
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // With a theme both have a page there.
+    let failed = of(true)
+        .create()
+        .boot()
+        .await
+        .expect_err("one address twice")
+        .to_string();
+    assert!(
+        failed.ends_with("the search is at `/docs`, which is the address of something else on the site"),
         "{failed}"
     );
 

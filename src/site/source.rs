@@ -276,7 +276,14 @@ fn entries(ids: Vec<i64>) -> Builder {
 /// An entry of a type whose entries stand under no other, where its slug leads to it. One that no address leads to is given to no
 /// template: a link to it would lead nowhere.
 pub(crate) fn by_its_slug(facts: &Facts, brief: Brief) -> Option<Listing> {
-    let url = facts.url_of(brief.kind, brief.id, &brief.public_slug);
+    let slug = brief.public_slug.clone();
+
+    at_its_path(facts, brief, &slug)
+}
+
+/// An entry that is found by `path`, where an address leads to it.
+pub(crate) fn at_its_path(facts: &Facts, brief: Brief, path: &str) -> Option<Listing> {
+    let url = facts.url_of(brief.kind, brief.id, path);
 
     (!url.is_empty()).then_some(Listing { brief, url })
 }

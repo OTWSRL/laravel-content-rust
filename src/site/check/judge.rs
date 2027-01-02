@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 
 use otwdesign_admin::{HtmlPiece, HtmlTag, read_html};
 
-use super::super::address::page_of;
+use super::super::address::{list_of, page_of};
 use super::super::html::plain;
 use super::super::page::{Page, What};
+use super::super::record::escaped;
 use super::super::words::{for_html, runs_from_the_right};
 use super::made_up::{A_WORD, BODY, MARKS, Mark};
 use super::samples::Scene;
@@ -198,6 +199,13 @@ pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -
         entry(&seen, template, &mut add);
     }
     list(&seen, page, scene, template, &mut add);
+    if matches!(page.what, What::Search) && html.contains("&lt;mark&gt;") {
+        add(
+            At::Template,
+            "a piece of a text that a search found shows its tags: `entry.excerpt` is HTML there, in which each word stands in \
+             a `<mark>`. Print it as it is, `{{ entry.excerpt }}`, and leave the cutting to the style sheet",
+        );
+    }
     for mark in &seen.printed_as_html {
         add(
             At::PrintingAsItIs(mark.part),
@@ -396,8 +404,9 @@ fn list(seen: &Seen<'_>, page: &Page, scene: &Scene, template: &str, add: &mut i
         return;
     };
     let addresses = &scene.facts.engine.addresses;
-    let leads_to =
-        |address: &str| seen.values.contains(address) || seen.values.contains(addresses.absolute(address).as_str());
+    // What was looked for stands in an address behind a `&`, which HTML has as `&amp;`.
+    let is_written = |address: &str| seen.values.contains(address) || seen.values.contains(escaped(address).as_str());
+    let leads_to = |address: &str| is_written(address) || is_written(&addresses.absolute(address));
     if !list.entries.is_empty() && !list.entries.iter().any(|entry| leads_to(&entry.url)) {
         add(
             At::Template,
@@ -405,7 +414,7 @@ fn list(seen: &Seen<'_>, page: &Page, scene: &Scene, template: &str, add: &mut i
              to `{{ entry.url }}`",
         );
     }
-    let address = page.url.split('?').next().unwrap_or_default();
+    let address = list_of(&page.url);
     let goes_on = list.number == list.last || leads_to(&page_of(address, list.number + 1));
     // A list of chapters may have all of them, as the tree has.
     if !goes_on && !scene.addresses_listed(page).iter().all(|address| leads_to(address)) {

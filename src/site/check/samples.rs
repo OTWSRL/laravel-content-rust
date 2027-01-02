@@ -16,6 +16,7 @@ use super::super::drawing::Viewer;
 use super::super::engine::Engine;
 use super::super::facts::{Chosen, Facts, Read, Settings};
 use super::super::page::{Listed, Page, What};
+use super::super::searching::{self, Sought};
 use super::super::words::Words;
 use super::made_up::{Has, LOGO, MANY, Made, MadeUp, category, tag};
 
@@ -86,6 +87,17 @@ impl Scene {
             made: Arc::clone(made),
             called,
         })
+    }
+
+    /// The site of `engine`, which has no search, where others have one.
+    pub(super) fn without_a_search(engine: &Arc<Engine>, locale: &str, zone: &Zone) -> Result<Self, String> {
+        let made = MadeUp::of(&engine.types, MANY, laravel::now().timestamp());
+
+        Self::of(
+            (engine, zone),
+            (&Arc::new(made), locale, Settings::default()),
+            ", on a site without a search",
+        )
     }
 
     /// The site as it is before anybody has chosen anything, and then with whatever somebody can choose.
@@ -169,6 +181,7 @@ impl Scene {
             );
         }
         samples.extend(self.term(&category(0).0).into_iter().take(1));
+        samples.extend(self.a_search().into_iter().take(1));
 
         samples
     }
@@ -189,6 +202,45 @@ impl Scene {
             samples.extend(self.of_kind(of.kind));
         }
         samples.extend(self.seen_by_an_editor());
+
+        samples
+    }
+
+    /// The page of the search: with what was found, each with the piece around the words, with nothing, before anybody has
+    /// looked for anything, and where there are too many searches at the moment. None where the site has no search.
+    pub(super) fn a_search(&self) -> Vec<Sample> {
+        let Some(at) = self.facts.engine.addresses.search() else {
+            return Vec::new();
+        };
+        let posts = self.made.of_kind(Kind::Post);
+        let sought = Sought {
+            text: LOOKED_FOR.to_owned(),
+            pieces: posts.iter().map(|made| (made.brief.id, made.found())).collect(),
+            ..Sought::default()
+        };
+        let alone = Sought {
+            kind: Some(Kind::Post),
+            ..sought.clone()
+        };
+        let busy = Sought {
+            busy: true,
+            ..sought.clone()
+        };
+        let found = searching::of_it(at, sought, Listed::default());
+        let mut samples = self.list(&found, &found.url, ("what a search found", posts));
+        let called = [
+            (
+                Sought::default(),
+                "the page of the search before anybody looks for anything",
+            ),
+            (alone, "a search in the posts alone that found nothing"),
+            (busy, "a search while there are too many others"),
+        ];
+        samples.extend(called.map(|(sought, called)| {
+            let page = searching::of_it(at, sought, Listed::default());
+
+            Sample::of(self.part(&page, &page.url, (1, &[])), called)
+        }));
 
         samples
     }
@@ -431,6 +483,9 @@ impl Scene {
 }
 
 const NOTHING: &str = "an address where nothing is";
+
+/// What somebody looks for.
+const LOOKED_FOR: &str = "\"warm\" & <x-search>";
 
 /// What is typed for a text of a theme.
 const TYPED: &str = "Fish & \"chips\" <x-setting>";

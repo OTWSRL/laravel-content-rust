@@ -25,6 +25,7 @@ pub mod menus;
 pub mod pictures;
 pub mod proxy;
 pub mod reading;
+pub mod searching;
 pub mod server;
 pub mod site;
 pub mod types;

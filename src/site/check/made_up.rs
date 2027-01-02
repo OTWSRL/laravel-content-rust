@@ -21,6 +21,7 @@ use super::super::drawing::Filing;
 use super::super::facts::Facts;
 use super::super::html::first_words;
 use super::super::page::{Listing, Shown};
+use super::super::record::escaped;
 use super::super::source::{Latest, Reading, Source};
 use super::super::tree::{Node, Tree};
 
@@ -40,7 +41,7 @@ const fn mark(element: &'static str, part: &'static str, called: &'static str) -
     Mark { element, part, called }
 }
 
-pub(super) const MARKS: [Mark; 11] = [
+pub(super) const MARKS: [Mark; 12] = [
     mark("x-title", "title", "the title of an entry"),
     mark("x-excerpt", "excerpt", "the excerpt of an entry"),
     mark("x-author", "author", "the name of an author"),
@@ -52,6 +53,7 @@ pub(super) const MARKS: [Mark; 11] = [
     mark("x-tagline", "tagline", "the tagline of the site"),
     mark("x-setting", "theme", "what somebody typed for a setting"),
     mark("x-menu", "title", "the words of an item of a menu"),
+    mark("x-search", "text", "what somebody looks for"),
 ];
 
 /// What an item of a menu is called that has no address: a word for what stands below it.
@@ -126,6 +128,14 @@ impl Made {
         Listing {
             url: facts.url_of(self.brief.kind, self.brief.id, &self.path),
             brief: self.brief.clone(),
+        }
+    }
+
+    /// The piece of its text that a search shows, as HTML. One that was found by its title alone may have no text.
+    pub(super) fn found(&self) -> String {
+        match first_words(&self.body) {
+            Some(words) if !words.is_empty() => format!("<mark>Warm</mark> {}", escaped(&words)),
+            _ => String::new(),
         }
     }
 

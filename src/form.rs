@@ -2475,7 +2475,7 @@ async fn save_beside<U: AdminUser>(
                 return Ok(false);
             }
             entered.boxes.save(id).await?;
-            changes::entries(kind, Change::Saved, [id], standing.status == Status::Publish).await?;
+            changes::beside_the_texts(kind, [id], standing.status == Status::Publish).await?;
 
             Ok(true)
         })

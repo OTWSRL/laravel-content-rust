@@ -6,7 +6,9 @@ use std::time::Duration;
 use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::{Application, ApplicationBuilder};
 use laravel::model;
+use laravel::task::sleep;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use otwdesign_content::ContentServiceProvider;
 
 use super::{Account, database, driver, migrations};
@@ -65,6 +67,14 @@ fn on(connection: &str, url: String, content: ContentServiceProvider<Account>) -
             providers.add(otwdesign_admin::service_provider::<Account>());
             providers.add(content);
         })
+}
+
+/// The host on the database `name` that is on the tests' server already, with what `content` says of this package.
+pub fn on_the_database(name: &str, content: ContentServiceProvider<Account>) -> Application {
+    let (connection, url) = database();
+    let (server, _) = url.rsplit_once('/').expect("a database's name");
+
+    on(&connection, format!("{server}/{name}"), content).create()
 }
 
 /// Runs `test` with the host application on a database `name` that is made for it and dropped after it. The server is
@@ -208,4 +218,32 @@ pub fn another_host(
             config.database.connections.insert(name, connection);
         })
         .create()
+}
+
+/// Waits until a change waits for what another holds, a row or a table. SQLite has one writer and says nothing of who waits for
+/// it: there it is given the time to come to that.
+pub async fn until_somebody_waits() -> laravel::Result<()> {
+    let waits = match &*driver() {
+        "sqlite" => {
+            sleep(400.milliseconds()).await;
+
+            return Ok(());
+        }
+        "postgres" => {
+            "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+        }
+        _ => {
+            "select count(*) from information_schema.processlist left join information_schema.innodb_trx on id = trx_mysql_thread_id \
+             where db = database() and (trx_state = 'LOCK WAIT' or state = 'Waiting for table metadata lock')"
+        }
+    };
+    for _ in 0..20 {
+        // MySQL and MariaDB answer with what they last said where somebody asked within the tenth of a second before.
+        sleep(150.milliseconds()).await;
+        let many: Option<(i64,)> = db::default_connection()?.query(waits).select_one_as().await?;
+        if many.is_some_and(|(many,)| many > 0) {
+            return Ok(());
+        }
+    }
+    panic!("nobody waits");
 }

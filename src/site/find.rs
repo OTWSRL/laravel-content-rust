@@ -18,6 +18,7 @@ use super::feed::{RSS, feed};
 use super::mark;
 use super::numbers::{List, Numbers};
 use super::page::{Listed, Page, Shown, What};
+use super::searching;
 use super::sitemap::{TEXT, XML, robots, sitemap};
 use super::source::{Database, by_its_slug, in_their_order};
 use super::stored;
@@ -122,6 +123,14 @@ pub(crate) async fn at(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found
 async fn look(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found> {
     if asked.path == FRONT {
         return front(facts, asked).await;
+    }
+    if let Some(search) = facts.engine.addresses.the_search(asked.path) {
+        // Whoever looks for something there is answered before this: see `serve`.
+        return Ok(match asked.number {
+            _ if asked.written != search => Found::There(search.to_owned()),
+            Some(1) => searching::empty(facts).into(),
+            _ => Found::Nothing,
+        });
     }
     if let Some(file) = File::at(asked.path) {
         return if asked.written == asked.path {

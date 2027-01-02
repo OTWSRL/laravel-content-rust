@@ -10,7 +10,7 @@ use otwdesign_admin::Attachment;
 
 use crate::entry::Kind;
 
-use super::address::{FEED, page_of};
+use super::address::{FEED, list_of, page_of};
 use super::definition::Chosen;
 use super::drawing::Drawing;
 use super::page::What;
@@ -92,7 +92,7 @@ impl Said {
             }
             head = head.icon(icon).apple_touch_icon(whole(url));
         }
-        if facts.settings.discouraged || matches!(page.what, What::Nothing) {
+        if facts.settings.discouraged || matches!(page.what, What::Nothing | What::Search) {
             head = head.hidden_from_robots();
         }
 
@@ -112,8 +112,8 @@ impl Said {
         if !self.description.is_empty() {
             head = head.description(&self.description);
         }
-        // Nowhere is no address.
-        if !matches!(page.what, What::Nothing) {
+        // Nowhere is no address, and there are as many of a search as people think of.
+        if !matches!(page.what, What::Nothing | What::Search) {
             head = head.canonical_url(whole(&page.url)).meta("og:url", whole(&page.url));
         }
         head = match page.entry.as_ref().filter(|entry| entry.brief.kind == Kind::Post) {
@@ -137,7 +137,7 @@ impl Said {
             }
             head = head.og_image(picture).twitter_card(TwitterCard::SummaryLargeImage);
         }
-        if let Some(list) = &page.list {
+        if let Some(list) = page.list.as_ref().filter(|_| !matches!(page.what, What::Search)) {
             let at = list_of(&page.url);
             if list.number > 1 {
                 head = head.prev_page(whole(&page_of(at, list.number - 1)));
@@ -149,11 +149,6 @@ impl Said {
 
         head
     }
-}
-
-/// The address of a list without the number of its page.
-pub(crate) fn list_of(url: &str) -> &str {
-    url.split_once('?').map_or(url, |(list, _)| list)
 }
 
 /// What a browser's tab and a search engine call the page, as WordPress has it: the page, then the site.

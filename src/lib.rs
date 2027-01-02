@@ -47,6 +47,7 @@ mod reading;
 mod registry;
 mod rules;
 mod screen;
+mod search;
 mod search_engines;
 mod settings;
 mod site;
@@ -90,6 +91,9 @@ pub use path::{
 pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_term, post_counts, tags};
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
+pub use search::{
+    Matches, Piece, PieceHeading, Search, SearchFor, SearchIsBusy, SearchResult, SearchResults, search_for,
+};
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
 pub use term::TermKind;
@@ -105,6 +109,7 @@ pub struct ContentServiceProvider<U> {
     public: Option<Arc<dyn Public>>,
     /// Whether the scripts of a text run on the pages of the theme.
     scripts: bool,
+    search: Option<Search>,
     checks: BTreeMap<Kind, Check>,
     user: PhantomData<fn() -> U>,
 }
@@ -125,6 +130,7 @@ pub const fn service_provider<U: AdminUser>() -> ContentServiceProvider<U> {
         behind: None,
         public: None,
         scripts: true,
+        search: None,
         checks: BTreeMap::new(),
         user: PhantomData,
     }
@@ -221,6 +227,21 @@ impl<U: AdminUser> ContentServiceProvider<U> {
     #[must_use]
     pub const fn without_scripts(mut self) -> Self {
         self.scripts = false;
+        self
+    }
+
+    /// Has visitors find what is published by its words.
+    ///
+    /// ```ignore
+    /// providers.add(otwdesign_content::service_provider::<User>().search(Search::new()));
+    /// ```
+    ///
+    /// Run `migrate` after this: the words are kept in a table of their own, which an application without a search doesn't have. Each
+    /// save of an entry writes them, in the same change. Those of the entries that are there already are written by
+    /// `content:search`.
+    #[must_use]
+    pub fn search(mut self, search: Search) -> Self {
+        self.search = Some(search);
         self
     }
 
@@ -376,6 +397,9 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
             }
         }
         app.migrations().add(migrations());
+        if let Some(search) = &self.search {
+            search.register(app);
+        }
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
         app.commands().add::<prune::PruneRevisions>();

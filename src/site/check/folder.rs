@@ -12,6 +12,7 @@ use crate::when::Zone;
 
 use super::super::assets::{addresses_in, beside};
 use super::super::date::{FORM, wrong_form};
+use super::super::searching::{BUSY, RESULTS, SEARCH};
 use super::super::theme::Files;
 use super::super::words::Words;
 use super::Mistake;
@@ -271,9 +272,14 @@ impl Folder {
         found
     }
 
-    /// For each language, the words of the templates that it doesn't have, and those it has that no template asks for.
-    pub(super) fn words_left_over(&self) -> Vec<String> {
-        let mut asked: BTreeSet<String> = OF_THE_ENGINE.map(str::to_owned).into();
+    /// For each language, the words of the templates that it doesn't have, and those it has that no template asks for. What the
+    /// package says of a search is missing only where the theme is drawn with one.
+    pub(super) fn words_left_over(&self, has_a_search: bool) -> Vec<String> {
+        let mut asked: BTreeSet<String> = OF_THE_ENGINE
+            .iter()
+            .chain(&OF_THE_SEARCH)
+            .map(|text| (*text).to_owned())
+            .collect();
         for template in self.templates.values() {
             asked.extend(
                 template
@@ -294,7 +300,11 @@ impl Folder {
             let Ok(words) = serde_json::from_str::<BTreeMap<String, Value>>(written) else {
                 continue;
             };
-            let missing: Vec<&String> = asked.iter().filter(|text| !words.contains_key(*text)).collect();
+            let missing: Vec<&String> = asked
+                .iter()
+                .filter(|text| !words.contains_key(*text))
+                .filter(|text| has_a_search || !OF_THE_SEARCH.contains(&text.as_str()))
+                .collect();
             if !missing.is_empty() {
                 notes.push(format!("{path} doesn't have {}", in_quotes(&missing)));
             }
@@ -321,6 +331,9 @@ const OF_THE_ENGINE: [&str; 6] = [
     "Page :number",
     "Page not found",
 ];
+
+/// What it says on the page of the search.
+const OF_THE_SEARCH: [&str; 3] = [SEARCH, RESULTS, BUSY];
 
 /// Whether the template engine says with this that an end is missing, or that one is there for nothing.
 fn is_about_an_end(says: &str) -> bool {

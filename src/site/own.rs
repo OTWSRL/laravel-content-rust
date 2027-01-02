@@ -16,6 +16,7 @@ use super::functions::with_everything;
 use super::mark;
 use super::page::{Page, What};
 use super::places::for_this_visit;
+use super::searching::typed_on_an_own_page;
 use super::serve::facts_of;
 use super::shelf::Shelf;
 
@@ -51,6 +52,7 @@ pub async fn in_theme(request: Request, title: impl Into<String>, view: View) ->
     let facts = known_of(&engine).await?;
     let page = Page {
         title: Some(title.into()),
+        sought: typed_on_an_own_page(&engine, &request).await?,
         ..Page::of(What::Own, request.path().to_owned())
     };
     let drawing = Drawing::new(facts, page, Viewer::Everybody);
