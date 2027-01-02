@@ -108,7 +108,8 @@ pub struct Entry {
     /// (`otwdesign_admin::filter_html`). What the application writes here itself is the
     /// application's to filter.
     pub body: String,
-    /// A short summary, as plain text.
+    /// A short summary, as plain text. An entry that a program adds without one has none.
+    #[default]
     pub excerpt: String,
     /// Where it stands.
     pub status: Status,
@@ -131,7 +132,8 @@ pub struct Entry {
     /// its last save, or the later time chosen for it.
     pub published_at: Timestamp,
     /// The year and month of [`published_at`](Self::published_at) in the application's time
-    /// zone, as 202612. It is kept in step with the date whenever the entry is saved.
+    /// zone, as 202612. It is kept in step with the date whenever the entry is saved, so a program leaves it out.
+    #[default]
     pub month: i32,
     /// When it was added.
     pub created_at: Timestamp,
@@ -170,6 +172,10 @@ impl Hooks for Entry {
     async fn creating(entry: &mut Draft<Self>) -> laravel::Result<()> {
         if let Some(date) = entry.get(Self::published_at).copied() {
             entry.set(Self::month, Zone::of_application().month(date));
+        }
+        // The table asks for one, and has none of its own to give.
+        if entry.get(Self::excerpt).is_none() {
+            entry.set(Self::excerpt, String::new());
         }
         let parent = entry.get(Self::parent_id).copied().flatten();
         let public = match (entry.get(Self::kind), entry.get(Self::status), entry.get(Self::slug)) {

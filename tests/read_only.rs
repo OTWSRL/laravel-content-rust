@@ -11,7 +11,7 @@ use common::*;
 use laravel::db;
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use otwdesign_admin::{Admin, Extension, Field, Invalid, Person, RegistersAdmin, Values};
@@ -78,6 +78,16 @@ impl Extension for Note {
         } else {
             Ok(())
         })
+    }
+
+    async fn gone(&self, ids: &[String]) -> laravel::Result<()> {
+        let ids: Vec<i64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+        db::table("kept_words")
+            .filter(db::col("screen").eq("references") & db::col("record").is_in(ids))
+            .delete()
+            .await?;
+
+        Ok(())
     }
 }
 
@@ -385,6 +395,41 @@ async fn a_program_writes_them_through_the_model(app: Application) -> laravel::R
     let id = text.id;
     above.delete().await?;
     assert_eq!(stored(id).await?.expect("it is there").parent_id, None);
+
+    // One that is nobody's, with no more said of it than there is to say.
+    let number = create!(Entry {
+        kind: reference(),
+        title: "Number",
+        slug: "number",
+        body: "<p>A number</p>",
+        status: Status::Publish,
+        author_id: 0,
+        published_at: moment(NOW),
+    })
+    .await?;
+    let id = number.id;
+    assert_eq!(
+        (&*number.excerpt, number.month, number.public_slug.as_deref()),
+        ("", 202_612, Some("number"))
+    );
+    assert!(find_by_path(&[reference()], "number").await?.is_some());
+    let adas = enter(&app, "Ada").await;
+    let listed = page(&app, &adas, "/admin/references").await;
+    let rows = listed["rows"].as_array().expect("rows");
+    let its = rows
+        .iter()
+        .find(|row| row["cells"]["title"] == "Number")
+        .expect("its row");
+    assert_eq!(its["cells"]["author"], "—");
+    let edit = format!("/admin/references/{id}/edit");
+    assert_eq!(page(&app, &adas, &edit).await["values"]["body"], "<p>A number</p>");
+    // What a box keeps of it goes with it, whoever deletes it.
+    save(&app, &adas, "references", id, &[("box-note", &note("Look here"))])
+        .await
+        .assert_redirect_to(&edit);
+    assert_eq!(noted(id).await?.as_deref(), Some("Look here"));
+    number.delete().await?;
+    assert_eq!(noted(id).await?, None);
 
     Ok(())
 }
