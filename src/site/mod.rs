@@ -54,6 +54,7 @@ pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};
 pub(crate) use public::{Public, Site};
 pub(crate) use record::escaped;
+pub(crate) use searching::{Runs, as_it_is_read, looked_for};
 pub use theme::Theme;
 
 /// What was said of the public side while the application starts.
