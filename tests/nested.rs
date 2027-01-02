@@ -3,10 +3,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
-
-use common::types::{doc, having, nested_docs, set, under};
+use common::types::{counted, doc, having, nested_docs, set, under};
 use common::*;
 use laravel::db::{self, values};
 use laravel::model::{create, update};
@@ -15,6 +12,7 @@ use otwdesign_content::{
     ContentType, Entry, EntryLink, Found, Kind, Status, TABLE, find_by_path, find_page, find_published, links_to,
     page_tree, path_of, paths_of, published, tree_of,
 };
+use std::collections::BTreeSet;
 
 const NOW: &str = "2026-12-22T10:00:00Z";
 const LATER: &str = "2099-01-01T00:00:00Z";
@@ -23,15 +21,6 @@ const NOBODY: i64 = 987_654;
 
 fn handbook() -> Application {
     having([nested_docs()]).create()
-}
-
-/// How many statements ran since the last asking.
-fn counted() -> impl Fn() -> usize {
-    let ran: Arc<Mutex<usize>> = Arc::default();
-    let seen = Arc::clone(&ran);
-    db::listen(move |_| *seen.lock().unwrap_or_else(PoisonError::into_inner) += 1);
-
-    move || std::mem::take(&mut *ran.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The title of the entry at `path`, which is at that path and no other.

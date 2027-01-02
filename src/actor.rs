@@ -57,6 +57,11 @@ impl Actor {
             laravel::abort!(403);
         };
 
+        Self::with(access)
+    }
+
+    /// The person whose `access` it is.
+    pub(crate) fn with(access: Access) -> laravel::Result<Self> {
         Ok(Self {
             id: id_of(&access)?,
             access,
