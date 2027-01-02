@@ -21,11 +21,11 @@ pub(crate) fn visibility() -> Group {
     )
 }
 
-/// What is ticked there.
-pub(crate) async fn stored_visibility() -> laravel::Result<Values> {
-    let ticked = if search_engines::load().await? { "1" } else { "" };
+/// What the box says where search engines are `discouraged`, or aren't.
+pub(crate) fn ticked(discouraged: bool) -> Values {
+    let ticked = if discouraged { "1" } else { "" };
 
-    Ok(Values::from([(DISCOURAGED.to_owned(), ticked.to_owned())]))
+    Values::from([(DISCOURAGED.to_owned(), ticked.to_owned())])
 }
 
 /// Keeps what is ticked there.
@@ -53,7 +53,7 @@ impl SettingsScreen for Reading {
     }
 
     async fn load(&self) -> laravel::Result<Values> {
-        stored_visibility().await
+        Ok(ticked(search_engines::load().await?))
     }
 
     async fn save(&self, values: Values, _: &Person) -> laravel::Result<Result<(), Invalid>> {

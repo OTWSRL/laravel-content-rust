@@ -13,7 +13,7 @@ use crate::brief::{Brief, in_brief};
 use crate::capability::MANAGE_READING;
 use crate::entry::{Entry, Kind, TABLE, not_in_the_column, public_now};
 use crate::path::paths_of;
-use crate::settings::{SLUG, keep_visibility, stored_visibility, visibility};
+use crate::settings::{SLUG, keep_visibility, ticked, visibility};
 
 use super::facts::PER_PAGE;
 use super::stored::{Front, MOST_PER_PAGE, front, keep_front};
@@ -42,7 +42,8 @@ impl SettingsScreen for Reading {
     }
 
     async fn groups(&self, request: &Request) -> laravel::Result<Vec<Group>> {
-        let [homepages, posts_pages] = offered(request, &front().await?).await?;
+        let (front, _) = front().await?;
+        let [homepages, posts_pages] = offered(request, &front).await?;
         let is_a_page = || When::is(FRONT, A_PAGE);
 
         Ok(vec![
@@ -92,10 +93,10 @@ impl SettingsScreen for Reading {
     }
 
     async fn load(&self) -> laravel::Result<Values> {
-        let front = front().await?;
+        let (front, discouraged) = front().await?;
         let displays = if front.page.is_some() { A_PAGE } else { LATEST_POSTS };
         let key = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
-        let mut values = stored_visibility().await?;
+        let mut values = ticked(discouraged);
         values.extend([
             (FRONT.to_owned(), displays.to_owned()),
             (HOMEPAGE.to_owned(), key(front.page)),
@@ -139,16 +140,20 @@ fn chosen(values: &Values) -> Front {
 /// first ones by their titles.
 async fn offered(request: &Request, front: &Front) -> laravel::Result<[Vec<(String, String)>; 2]> {
     let asked = [(HOMEPAGE, front.page), (POSTS_PAGE, front.posts_page)];
+    // Both offer the same pages until somebody types something, and so they are read once.
+    let first = on_the_site(front.page.into_iter().chain(front.posts_page).collect(), None).await?;
     let mut pages = Vec::new();
     for (field, chosen) in asked {
-        let typed = searched(request, field);
-        let is_a_search = typed.is_some();
-        let found = on_the_site(chosen, typed);
-        // No index knows what is in a title, so a search is read in its turn.
-        pages.push(if is_a_search {
-            look_in_turn(request, found).await?
-        } else {
-            found.await?
+        pages.push(match searched(request, field) {
+            // No index knows what is in a title, so a search is read in its turn.
+            Some(typed) => look_in_turn(request, on_the_site(chosen.into_iter().collect(), Some(typed))).await?,
+            None => {
+                let mut first = first.clone();
+                // It keeps the order of the others.
+                first.sort_by_key(|page| Some(page.id) != chosen);
+
+                first
+            }
         });
     }
     let all: Vec<Brief> = pages.iter().flatten().cloned().collect();
@@ -158,20 +163,14 @@ async fn offered(request: &Request, front: &Front) -> laravel::Result<[Vec<(Stri
     Ok([choices.next().unwrap_or_default(), choices.next().unwrap_or_default()])
 }
 
-/// The pages that are on the site, as far as a field offers them at once.
-async fn on_the_site(chosen: Option<i64>, typed: Option<String>) -> laravel::Result<Vec<Brief>> {
+/// The pages that are on the site, as far as a field offers them at once: those that are `chosen` first.
+async fn on_the_site(chosen: Vec<i64>, typed: Option<String>) -> laravel::Result<Vec<Brief>> {
     let now = laravel::now().timestamp();
-    let found = typed.as_ref().map(|typed| Entry::title.contains(typed));
     let mut pages = in_brief(db::table(TABLE)).filter(public_now(Kind::Page, now));
-    if let Some(found) = found {
-        pages = match chosen {
-            Some(chosen) => pages.filter(Entry::id.eq(chosen) | found),
-            None => pages.filter(found),
-        };
+    if let Some(typed) = &typed {
+        pages = pages.filter(Entry::title.contains(typed) | Entry::id.is_in(chosen.clone()));
     }
-    if let Some(chosen) = chosen {
-        pages = pages.in_order_of("id", [chosen]);
-    }
+    let pages = pages.in_order_of("id", chosen);
     // A count of choices: it is a hundred.
     let most = u64::try_from(MAX_LOOKUP_OPTIONS).unwrap_or(100);
     let pages = pages

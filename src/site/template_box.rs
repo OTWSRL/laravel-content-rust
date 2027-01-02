@@ -5,7 +5,6 @@ use laravel::prelude::Request;
 use otwdesign_admin::{Extension, Field, Invalid, Person, Values};
 
 use super::appearance::definition;
-use super::mark;
 
 /// Where the template is kept that was chosen for a page.
 const TEMPLATES: &str = "content_templates";
@@ -69,22 +68,14 @@ impl Extension for TemplateBox {
             return Ok(Ok(()));
         };
         let id: i64 = id.parse()?;
-        let chosen = Some(chosen.as_str()).filter(|chosen| *chosen != DEFAULT);
-        if chosen == chosen_for(id).await?.as_deref() {
-            return Ok(Ok(()));
+        // That the page is another now is said by its own save, in the same change.
+        if chosen != DEFAULT {
+            db::table(TEMPLATES)
+                .upsert(values! { entry_id: id, template: chosen }, ["entry_id"], [TEMPLATE])
+                .await?;
+        } else if chosen_for(id).await?.is_some() {
+            db::table(TEMPLATES).filter(col("entry_id").eq(id)).delete().await?;
         }
-        match chosen {
-            Some(chosen) => {
-                db::table(TEMPLATES)
-                    .upsert(values! { entry_id: id, template: chosen }, ["entry_id"], [TEMPLATE])
-                    .await?;
-            }
-            None => {
-                db::table(TEMPLATES).filter(col("entry_id").eq(id)).delete().await?;
-            }
-        }
-        // The page is another now, whether anything else of it was changed or not.
-        mark::changed().await?;
 
         Ok(Ok(()))
     }

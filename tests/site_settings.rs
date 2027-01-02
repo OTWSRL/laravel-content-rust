@@ -12,7 +12,8 @@ mod common;
 
 use common::server::{another_host, with_any_host};
 use common::site::{
-    HILLS, PAPER, SECRET, as_visitors_see_it, begun, changes, drawn_by, html, line, probe, said, set, with_files,
+    HILLS, PAPER, SECRET, Statements, as_visitors_see_it, begun, changes, drawn_by, html, line, probe, said, set,
+    with_files,
 };
 use common::{enter, errors, moment, page, people, plant, stored, visit};
 
@@ -67,6 +68,46 @@ async fn put_first(app: &Application, session: &TestResponse, page: i64, posts: 
     ];
 
     set(app, session, READING, &values).await
+}
+
+/// What the README says of these screens, under "What a page costs".
+#[laravel::test(app = create)]
+async fn the_screens_of_the_site_cost_what_the_readme_says(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let welcome = plant(Kind::Page, &people.editor, "Welcome", Status::Publish, moment(THEN)).await?;
+    let news = plant(Kind::Page, &people.editor, "News", Status::Publish, moment(THEN)).await?;
+    let session = enter(&app, "Ada").await;
+    let form = format!("/admin/pages/{}/edit", welcome.id);
+    let statements = Statements::listen();
+    let they_cost = async || {
+        // The form of a page asks for its template beside what it asks for without a theme.
+        for (screen, expected) in [(READING, 5), (THEME, 3), (form.as_str(), 7)] {
+            statements.take();
+            page(&app, &session, screen).await;
+            let asked = statements.take();
+            assert_eq!(asked.len(), expected, "{screen}: {asked:#?}");
+        }
+    };
+    they_cost().await;
+    put_first(&app, &session, welcome.id, Some(news.id))
+        .await
+        .assert_redirect_to(READING);
+    they_cost().await;
+
+    let saved_with = async |template: &str| {
+        statements.take();
+        choose(&app, &session, &form, template).await.assert_redirect_to(&form);
+
+        statements.take().len()
+    };
+    let as_it_was = saved_with("default").await;
+    assert_eq!(
+        saved_with("wide.html").await,
+        as_it_was + 2,
+        "the template, and the mark"
+    );
+
+    Ok(())
 }
 
 /// Who a page is for and what it is: the lines of the probe that say so.

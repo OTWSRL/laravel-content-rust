@@ -78,23 +78,32 @@ pub(crate) struct Front {
     pub(crate) per_page: u64,
 }
 
-/// What is chosen now. It is asked where the application writes: a form shows what was saved a moment ago.
-pub(crate) async fn front() -> laravel::Result<Front> {
-    let row: Option<(Option<i64>, Option<i64>, Option<i32>)> = db::table(TABLE)
+type FrontRow = (Option<i64>, Option<i64>, Option<i32>, bool);
+
+/// What is chosen there now, and whether search engines are discouraged. It is asked where the application writes: a form shows
+/// what was saved a moment ago.
+pub(crate) async fn front() -> laravel::Result<(Front, bool)> {
+    let row: Option<FrontRow> = db::table(TABLE)
         .use_write_connection()
         .filter(col("id").eq(ROW))
-        .select(["front_page_id", "posts_page_id", "posts_per_page"])
+        .select([
+            "front_page_id",
+            "posts_page_id",
+            "posts_per_page",
+            "discourages_search_engines",
+        ])
         .get()
         .await?
         .into_iter()
         .next();
-    let (page, posts_page, per_page) = row.unwrap_or_default();
-
-    Ok(Front {
+    let (page, posts_page, per_page, discouraged) = row.unwrap_or_default();
+    let front = Front {
         page,
         posts_page,
         per_page: per_page.and_then(|each| u64::try_from(each).ok()).unwrap_or(PER_PAGE),
-    })
+    };
+
+    Ok((front, discouraged))
 }
 
 /// Keeps what is chosen under Settings > Reading, and has the site drawn by it.
