@@ -49,6 +49,14 @@ impl Tree {
         &self.0
     }
 
+    /// What is on the page `number` of a list of them all, where each shows as many as `each`. The first page is 1.
+    pub(crate) fn page(&self, number: u64, each: u64) -> Vec<&Node> {
+        let before = number.saturating_sub(1).saturating_mul(each);
+        let [before, each] = [before, each].map(|nodes| usize::try_from(nodes).unwrap_or(usize::MAX));
+
+        self.0.iter().skip(before).take(each).collect()
+    }
+
     /// Gives each one the title that `titled` has for what somebody typed.
     pub(crate) fn fill_in_titles(&mut self, titled: impl Fn(&str) -> String) {
         for node in &mut self.0 {
@@ -219,6 +227,15 @@ mod tests {
         assert_eq!(right_below(Some(1)), [2, 4], "those below them stand in between");
         assert_eq!(right_below(Some(2)), [3]);
         assert_eq!((right_below(Some(5)), right_below(Some(99))), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_page_of_it_has_as_many_as_it_shows_and_one_behind_the_last_has_none() {
+        let tree = tree();
+        let page = |number, each| tree.page(number, each).iter().map(|node| node.id).collect::<Vec<_>>();
+
+        assert_eq!((page(1, 2), page(2, 2), page(3, 2)), (vec![1, 2], vec![3, 4], vec![5]));
+        assert_eq!((page(4, 2), page(u64::MAX, u64::MAX)), (vec![], vec![]));
     }
 
     #[test]

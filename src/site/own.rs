@@ -49,7 +49,7 @@ pub async fn in_theme(request: Request, title: impl Into<String>, view: View) ->
         .into();
     let locale = laravel::lang::locale();
     let facts = if engine.files.can_change() {
-        find::facts(&engine, 0).await?
+        find::facts(&engine, 0, Arc::default()).await?
     } else {
         let shelf = on_each::here::<Shelf>().await?;
         let mark = mark::now().await?;

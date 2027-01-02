@@ -78,6 +78,7 @@ impl Scene {
             mark: 0,
             until: now.saturating_add(1.hour()).unwrap_or(now),
             read: Read::default(),
+            numbers: Arc::default(),
         };
 
         Ok(Self {

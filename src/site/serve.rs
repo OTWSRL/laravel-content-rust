@@ -135,11 +135,14 @@ impl<U: AdminUser> Middleware for Answers<U> {
         let address = Address::of(&request);
         // While somebody works on the theme, each visit shows what they wrote last. And a page that has the nonce of one
         // answer's content security policy in it is right for that answer alone.
-        let is_kept = !engine.files.can_change() && csp_nonce().is_none();
-        let come = if is_kept {
-            once_for_all(&engine, &address, &request).await?
+        let shelf = if engine.files.can_change() || csp_nonce().is_some() {
+            None
         } else {
-            drawn(&engine, None, &address, other_origin(&request, &engine), 0).await?
+            Some(on_each::here::<Shelf>().await?)
+        };
+        let come = match &shelf {
+            Some(shelf) => once_for_all(&engine, shelf, &address, &request).await?,
+            None => drawn(&engine, None, &address, other_origin(&request, &engine), 0).await?,
         };
         let kept = match come {
             Come::Kept(kept) => kept,
@@ -148,10 +151,10 @@ impl<U: AdminUser> Middleware for Answers<U> {
         };
         let asks_who = !kept.editable.is_empty() && has_cookie(request.headers(), &engine.session);
         if asks_who || kept.for_each_visit.is_some() {
-            return for_this_visitor::<U>(&engine, &address, &kept, asks_who, request, next).await;
+            return for_this_visitor::<U>(&engine, shelf.as_deref(), &address, &kept, asks_who, request, next).await;
         }
 
-        Ok(if is_kept {
+        Ok(if shelf.is_some() {
             kept.send(request.headers())
         } else {
             kept.send_to_one(kept.text().to_owned(), request.headers())
@@ -168,10 +171,14 @@ fn file_of_the_theme(engine: &Engine, request: &Request) -> Option<Response> {
 }
 
 /// What is at `address` as everybody sees it: what was kept of it, or else drawn once for all who ask for it now.
-async fn once_for_all(engine: &Arc<Engine>, address: &Address, request: &Request) -> laravel::Result<Come> {
-    let shelf = on_each::here::<Shelf>().await?;
+async fn once_for_all(
+    engine: &Arc<Engine>,
+    shelf: &Arc<Shelf>,
+    address: &Address,
+    request: &Request,
+) -> laravel::Result<Come> {
     let mark = mark::now().await?;
-    if let Some(kept) = address.on(&shelf, mark) {
+    if let Some(kept) = address.on(shelf, mark) {
         return Ok(Come::Kept(kept));
     }
     let name = address.named(&page_of(&address.written, address.number.unwrap_or(0)));
@@ -181,7 +188,7 @@ async fn once_for_all(engine: &Arc<Engine>, address: &Address, request: &Request
         Turn::Draws(landing) => {
             let arrives = landing.arrives();
             let (engine, shelf, address, other) =
-                (Arc::clone(engine), Arc::clone(&shelf), address.clone(), other.clone());
+                (Arc::clone(engine), Arc::clone(shelf), address.clone(), other.clone());
             let drawing = async move {
                 let drawing = drawn(&engine, Some(&shelf), &address, other, mark);
                 let come = match task::timeout(TAKES.seconds(), drawing).await {
@@ -267,12 +274,12 @@ pub(crate) async fn facts_of(
     // A copy of the database may be behind, and the page would be older than the changes it goes by.
     db::default_connection()?.use_write_connection_when_reading(true);
     let Some(shelf) = shelf else {
-        return find::facts(engine, mark).await;
+        return find::facts(engine, mark, Arc::default()).await;
     };
     if let Some(facts) = shelf.facts(locale, mark, laravel::now().timestamp()) {
         return Ok(facts);
     }
-    let facts = find::facts(engine, mark).await?;
+    let facts = find::facts(engine, mark, shelf.numbers()).await?;
     shelf.learn(Arc::clone(&facts), laravel::now().timestamp());
 
     Ok(facts)
@@ -308,6 +315,7 @@ async fn as_drawn(facts: &Arc<Facts>, page: Page, viewer: Viewer, other: Option<
 /// them, and with the parts that are drawn for every visit.
 async fn for_this_visitor<U: AdminUser>(
     engine: &Arc<Engine>,
+    shelf: Option<&Shelf>,
     address: &Address,
     kept: &Arc<Kept>,
     asks_who: bool,
@@ -324,7 +332,7 @@ async fn for_this_visitor<U: AdminUser>(
         };
         let mut page = Arc::clone(kept);
         if !forms.is_empty() {
-            let facts = facts_of(engine, None, &address.locale, kept.mark).await?;
+            let facts = facts_of(engine, shelf, &address.locale, kept.mark).await?;
             // What was found a moment ago may be gone. They are shown what was there then.
             if let Found::Page(found) = found(&facts, address).await? {
                 page = Arc::new(as_drawn(&facts, *found, Viewer::Editor(forms), other.as_deref()).await?);
@@ -353,7 +361,7 @@ async fn for_this_visitor<U: AdminUser>(
 /// What is wrong in a template, or what the database said.
 pub(crate) async fn preview(entry: Entry) -> laravel::Result<Response> {
     let engine: Arc<Engine> = laravel::resolve::<Engine>().await?.into();
-    let facts = find::facts(&engine, 0).await?;
+    let facts = find::facts(&engine, 0, Arc::default()).await?;
     let page = find::preview(&facts, entry).await?;
     let drawn = draw(&facts, page, Viewer::Writer, None).await?;
     let html = for_this_visit(&engine.places, &drawn.html, drawn.drawing.shown(), None).await;

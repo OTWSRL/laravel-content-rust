@@ -14,7 +14,9 @@ use crate::when::Zone;
 use super::address::FRONT;
 use super::definition::Definition;
 use super::engine::Engine;
+use super::numbers::Numbers;
 use super::page::Listing;
+use super::shelf::Lasting;
 use super::source::{Latest, Source};
 use super::tree::Tree;
 use super::words::Words;
@@ -95,6 +97,18 @@ pub(crate) struct Facts {
     /// When the next planned entry is public, or when this is old.
     pub(crate) until: Timestamp,
     pub(crate) read: Read,
+    /// How many entries each list has. Where pages are kept, these are beside them, for every language.
+    pub(crate) numbers: Arc<Numbers>,
+}
+
+impl Lasting for Arc<Facts> {
+    fn mark(&self) -> i64 {
+        self.mark
+    }
+
+    fn until(&self) -> Timestamp {
+        self.until
+    }
 }
 
 impl std::fmt::Debug for Facts {
@@ -197,9 +211,14 @@ impl Facts {
 
     /// All public entries of `kind` as they stand under each other. One that nobody has given a title has what stands for it.
     pub(crate) async fn tree(&self, kind: Kind) -> laravel::Result<Arc<Tree>> {
-        if let Some(tree) = self.read.trees.get(&kind) {
-            return Ok(tree);
+        match self.read.trees.get(&kind) {
+            Some(tree) => Ok(tree),
+            None => self.tree_as_it_is(kind).await,
         }
+    }
+
+    /// The same as it is now, whatever was known of it, for the other pages too.
+    pub(crate) async fn tree_as_it_is(&self, kind: Kind) -> laravel::Result<Arc<Tree>> {
         let mut tree = self.source.tree(self, kind).await?;
         tree.fill_in_titles(|title| self.titled(title));
         let tree = Arc::new(tree);

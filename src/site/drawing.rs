@@ -277,7 +277,7 @@ impl Drawing {
         let known = self.known();
         let parts = known.parts.all().filter_map(|part| part.until);
 
-        parts.chain([self.facts.until]).min().unwrap_or(self.facts.until)
+        parts.chain(self.page.until).fold(self.facts.until, Ord::min)
     }
 
     // What is said of the site and of the page itself.

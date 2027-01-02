@@ -1482,6 +1482,12 @@ yet kept is missed by none (`what_one_copy_of_the_site_changes_the_other_shows_a
   is there at its minute (`a_planned_post_is_there_at_its_minute`). What nobody tells of, such as an author's new name, a row
   that was changed by hand or a database that was put back to an earlier day, shows after ten minutes at the most
   (`no_page_is_older_than_ten_minutes`, `a_database_that_was_put_back_has_its_pages_kept_again`).
+- **The entries of a list are counted once for all its pages,** in every language: whoever comes to the second page of a
+  category, or to the thousandth of the posts, asks for what is on it alone (`a_list_is_counted_once_for_all_its_pages`). The
+  number is kept beside the pages and goes with them: at the next change, at the minute of a planned entry, and after ten
+  minutes (`a_planned_post_is_counted_from_its_minute_on_in_every_copy`). What is on a page is held against it, so one whose
+  entries were deleted by hand is a `404` and no page of nothing (`a_page_is_gone_with_its_entries_whoever_deleted_them`).
+  4,000 such numbers are kept at the most, beside the 24 MB.
 - **While the database has no answer there is no page,** not even one that is kept: it may have been taken back since
   (`while_the_database_has_no_answer_there_is_no_page_and_then_it_is_back`).
 - **A program that writes past the models** calls `otwdesign_content::redraw_pages().await?` at the end of its transaction.
@@ -2277,6 +2283,8 @@ Without a theme nothing is cached or kept between requests. With one, [what was 
 | The same, for somebody who is signed in, where the page has an Edit link | 2 to 5 | that one, their session where it is in the database, who they are and what they may do |
 | One that is drawn: the front page, a post, a page | 9, 8, 7 | what its template asks for, here that of the tests, which asks for everything there is. Four of them are of the whole site, and are asked once after each change, whatever page comes first |
 | A category, a tag | 10; 12 on SQLite | the same |
+| A page of a list that somebody has seen another page of since the last change | 1 less; 2 less on SQLite for a category or a tag | its entries are counted once for all its pages |
+| One that is drawn for an editor, with its Edit links | 1 to 4 more | their session, who they are and what they may do. What is known of the whole site isn't asked again |
 | The feed, the sitemap, `robots.txt` | 6, 9, 3 | |
 | An address where nothing is | 3 to 5 | whether something is there, and whether something was there once |
 | A file of the theme | 0 | |
