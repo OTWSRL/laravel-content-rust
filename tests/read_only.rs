@@ -5,10 +5,11 @@ mod common;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use common::pictures::{HILLS, with_pictures};
 use common::server::{another, with_any_site};
-use common::types::{docs, under};
+use common::types::{docs, set, under};
 use common::*;
-use laravel::db;
+use laravel::db::{self, values};
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::{create, update};
@@ -348,6 +349,35 @@ async fn its_form_shows_where_it_stands_and_offers_nothing_else(app: Application
     );
 
     Ok(())
+}
+
+/// Nobody chooses an image there, so the box is for the one that is shown.
+#[laravel::test]
+async fn an_image_is_shown_where_there_is_one() {
+    let app = with(with_pictures().0, true).create();
+    app.scope(async || {
+        let ada = account_as("Ada", "administrator").await?;
+        let adas = enter(&app, "Ada").await;
+        let with_one = under(reference(), &ada, "Seen", None).await?.id;
+        let without = under(reference(), &ada, "Unseen", None).await?.id;
+        let hills: i64 = HILLS.parse()?;
+        set(with_one, values! { featured_media: hills }).await?;
+        for (id, shown) in [(with_one, Some("hills.png")), (without, None)] {
+            let drawn = page(&app, &adas, &format!("/admin/references/{id}/edit")).await;
+            let fields = drawn["fields"].as_array().expect("fields");
+            let image = fields.iter().find(|field| field["key"] == "featured_media");
+            assert_eq!(image.map(|image| &image["disabled"]), shown.map(|_| &Value::Bool(true)));
+            assert_eq!(
+                image.and_then(|image| image["attachment"]["name"].as_str()),
+                shown,
+                "{image:?}"
+            );
+        }
+
+        laravel::Result::<()>::Ok(())
+    })
+    .await
+    .expect("the forms are drawn");
 }
 
 /// Two things of the admin that are about something else write to them as to all others: whose an entry is when a user is deleted,

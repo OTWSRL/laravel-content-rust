@@ -1201,13 +1201,15 @@ pub(crate) async fn fields<U: AdminUser>(
             Some(field.required().initial(actor.id.to_string()))
         }
     };
+    // Where nobody chooses an image, the box is for the one that is shown.
+    let has_one = entry.as_ref().is_some_and(|entry| !entry.featured().is_empty());
     let mut fields = form_fields(
         of,
         &editing,
         current.as_ref(),
         parents,
         categories,
-        library.is_some(),
+        library.is_some() && (has_one || !of.read_only),
         address,
     );
     // Only a form that is drawn shows the picture. An entry without one names nothing, and the
