@@ -3,6 +3,7 @@ use laravel::{Application, model};
 use otwdesign_admin::RegistersAdmin;
 use otwdesign_content::{ContentConfig, Kind};
 
+use crate::docs::{self, DocsServiceProvider};
 use crate::models::Account;
 use crate::pages;
 use crate::pictures::{self, Pictures};
@@ -11,7 +12,7 @@ use crate::seo::SeoServiceProvider;
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 /// Where a post is seen, and a page: under those above it.
-const POST: &str = "/blog/{slug}";
+pub const POST: &str = "/blog/{slug}";
 pub const PAGE: &str = "/{path}";
 
 pub fn configure() -> ApplicationBuilder {
@@ -30,6 +31,8 @@ pub fn configure() -> ApplicationBuilder {
             );
             // Another package, with a box on the form of a post and a column on their list.
             providers.add(SeoServiceProvider);
+            // And one with types of content of its own, which brings them itself.
+            providers.add(DocsServiceProvider);
         })
         // Where the site shows a post and a page: what the admin links to. It is the routes below again.
         .with_config(|config, _| {
@@ -47,6 +50,7 @@ pub fn configure() -> ApplicationBuilder {
             routing.web(|route| {
                 route.get("/", pages::home);
                 route.get(POST, pages::post);
+                route.get("/docs/{*path}", docs::show);
                 route.get("/category/{slug}", pages::category);
                 route.get("/tag/{slug}", pages::tag);
                 route.get("/pictures/{name}", pictures::drawing);

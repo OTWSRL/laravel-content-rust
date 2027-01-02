@@ -1,6 +1,9 @@
 //! The example site's own pages: what they print of an entry that something else wrote.
 
+mod common;
+
 use app::models::Account;
+use common::create;
 use laravel::db::{self, values};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -9,28 +12,6 @@ use otwdesign_content::{Entry, Kind, Status, TABLE, published};
 use serde_json::json;
 use spatie_permission::HasRoles;
 use spatie_tags::{HasTags, Tags};
-
-/// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
-/// names, as the package's own tests take it.
-fn create() -> Application {
-    let (connection, url) = match std::env::var("CONTENT_TEST_DATABASE_URL") {
-        Ok(url) if !url.is_empty() => {
-            let connection = match url.split("://").next().unwrap_or_default() {
-                "postgresql" => "postgres",
-                scheme => scheme,
-            };
-            (connection.to_owned(), url)
-        }
-        _ => ("sqlite".to_owned(), "sqlite::memory:".to_owned()),
-    };
-
-    app::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("DB_CONNECTION", &connection)
-        .with_env("DATABASE_URL", &url)
-        .refresh_database()
-        .create()
-}
 
 async fn row(title: &str, slug: &str, body: &str) -> laravel::Result<()> {
     row_at(title, slug, slug, body).await

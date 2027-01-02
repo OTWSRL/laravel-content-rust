@@ -1,5 +1,5 @@
 //! What search engines show of a post: a package of its own, that adds a box to the form of a post and a column to
-//! their list.
+//! their list. What a program writes has them too (`docs.rs`): the box is filled in by people, and the text isn't.
 //!
 //! It is the example of an [`Extension`]. The content package knows nothing of it. It keeps what it adds in a table of
 //! its own, which the site's pages read ([`listing`]).
@@ -22,11 +22,13 @@ pub struct SeoServiceProvider;
 impl ServiceProvider for SeoServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.migrations().add(migrations());
-        app.admin().extend("posts", Seo);
+        for screen in ["posts", "functions"] {
+            app.admin().extend(screen, Seo);
+        }
     }
 }
 
-/// What was written for one post.
+/// What was written for one entry.
 #[derive(Debug, db::FromRow)]
 pub struct Listing {
     post_id: i64,
@@ -34,7 +36,7 @@ pub struct Listing {
     pub description: String,
 }
 
-/// What was written for the post `id`, for the head of its page.
+/// What was written for the entry `id`, for the head of its page.
 pub async fn listing(id: i64) -> laravel::Result<Option<Listing>> {
     Ok(listings(vec![id]).await?.pop())
 }
@@ -43,7 +45,7 @@ async fn listings(ids: Vec<i64>) -> laravel::Result<Vec<Listing>> {
     db::table(LISTINGS).filter(db::col("post_id").is_in(ids)).get().await
 }
 
-/// The admin hands an id over as its address has it. A post's is a number.
+/// The admin hands an id over as its address has it. An entry's is a number.
 fn keys(ids: &[String]) -> Vec<i64> {
     ids.iter().filter_map(|id| id.parse().ok()).collect()
 }
@@ -63,10 +65,10 @@ impl Extension for Seo {
         Ok(vec![
             Field::text("title", "Title")
                 .max(60)
-                .help("Left empty, it is the post's own."),
+                .help("Left empty, it is the title above."),
             Field::textarea("description", "Description")
                 .max(160)
-                .help("Left empty, a search engine picks a few words of the post."),
+                .help("Left empty, a search engine picks a few words of the text."),
         ])
     }
 

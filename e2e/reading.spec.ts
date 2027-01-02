@@ -42,7 +42,8 @@ test('an administrator discourages search engines, and the site says so until th
     await expect(page.getByText('Settings saved.')).toBeVisible();
     expect(await told(page)).toBeUndefined();
     await page.goto('/admin');
-    await expect(page.getByText('Nothing is published yet.')).toBeVisible();
+    // What the site's own program writes is published from the start.
+    await expect(page.getByRole('link', { name: 'Published functions' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Search engines discouraged' })).toHaveCount(0);
 });
 
