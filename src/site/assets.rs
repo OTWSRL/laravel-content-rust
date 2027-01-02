@@ -1,19 +1,21 @@
 //! The theme's own files for a browser: what its folder `assets` has, and nothing else of the theme.
 //!
 //! Each address ends in what the file holds, as a number. So a browser keeps a file for a year and never asks again, and a
-//! file that was changed has another address.
+//! file that was changed has another address. What is a text, such as a style sheet, is sent compressed, as the pages are: it
+//! is a quarter of its size then, and no page is drawn before it is there.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::axum::body::Bytes;
-use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS};
+use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, X_CONTENT_TYPE_OPTIONS};
 use laravel::http::{HeaderMap, StatusCode};
-use laravel::prelude::Response;
+use laravel::prelude::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 
+use super::packed::{Packed, is_had, is_worth_it, varies};
 use super::theme::{Files, is_plain};
 
 /// Where the theme's files are on the site. It is where the framework has the files of a package, so a site can put one of its
@@ -42,10 +44,12 @@ pub(crate) struct Assets {
 /// A file as a browser is sent it.
 #[derive(Debug)]
 pub(crate) struct Made {
-    /// All answers share it.
-    content: Bytes,
+    /// All answers share it, in each of its forms.
+    content: Packed,
     /// What its address ends in.
     version: String,
+    /// The same, as a browser says that it has the file. A weak one: every form of it is the same file.
+    tag: HeaderValue,
 }
 
 impl Assets {
@@ -98,18 +102,21 @@ impl Assets {
             },
             _ => content,
         };
-        let version = Sha256::digest(&content)
+        let version: String = Sha256::digest(&content)
             .iter()
             .take(8)
             .map(|byte| format!("{byte:02x}"))
             .collect();
-
         let content = match content {
             Cow::Borrowed(of_the_program) => Bytes::from_static(of_the_program),
             Cow::Owned(read) => Bytes::from(read),
         };
 
-        Some(Made { content, version })
+        Some(Made {
+            content: Packed::of(content),
+            tag: HeaderValue::from_str(&format!("W/\"{version}\"")).ok()?,
+            version,
+        })
     }
 
     /// `style` with the version of each file behind the address by which it names it, or `None` where it names none.
@@ -139,23 +146,25 @@ impl Assets {
     /// The answer to a request for `path`, which stands behind [`ASSETS`] in its address. `None` where there is no such file.
     pub(crate) fn answer(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> Option<Response> {
         let made = self.made(path)?;
-        let tag = format!("\"{}\"", made.version);
         let named_right = query.and_then(|query| query.strip_prefix("v=")) == Some(&*made.version);
-        let asked = headers.get(IF_NONE_MATCH).and_then(|asked| asked.to_str().ok());
-        let mut answer =
-            if asked.is_some_and(|asked| asked.split(',').any(|one| one.trim().trim_start_matches("W/") == tag)) {
-                Response::new("").with_status(StatusCode::NOT_MODIFIED)
-            } else {
-                Response::new(made.content.clone())
-            };
+        let kind = kind_of(path);
+        let is_packed = is_a_text(kind) && is_worth_it(made.content.plain());
+        let mut answer = if is_had(headers, &made.tag) {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else if is_packed {
+            made.content.answer(headers)
+        } else {
+            made.content.plain().clone().into_response()
+        };
         let all = answer.headers_mut();
         let told = if named_right { FOR_A_YEAR } else { ASK_AGAIN };
         all.insert(CACHE_CONTROL, HeaderValue::from_static(told));
-        all.insert(CONTENT_TYPE, HeaderValue::from_static(kind_of(path)));
+        all.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
         // What is sent is what its name says, whatever somebody wrote into it.
         all.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        if let Ok(tag) = HeaderValue::from_str(&tag) {
-            all.insert(ETAG, tag);
+        all.insert(ETAG, made.tag.clone());
+        if is_packed {
+            varies(all);
         }
 
         Some(answer)
@@ -279,6 +288,11 @@ pub(crate) fn beside(folder: &str, address: &str) -> Option<String> {
     Some(path.join("/"))
 }
 
+/// Whether what has this type is a text. Pictures, films and most fonts are compressed in themselves.
+fn is_a_text(kind: &str) -> bool {
+    kind.starts_with("text/") || kind.ends_with("json") || kind.ends_with("xml")
+}
+
 /// The type of a file, by what its name ends in.
 fn kind_of(path: &str) -> &'static str {
     match path
@@ -293,6 +307,7 @@ fn kind_of(path: &str) -> &'static str {
         "json" | "map" => "application/json",
         "webmanifest" => "application/manifest+json",
         "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
         "ttf" => "font/ttf",
@@ -368,6 +383,27 @@ mod tests {
             ("noname", "application/octet-stream"),
         ] {
             assert_eq!(kind_of(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn what_is_a_text_is_sent_compressed_and_nothing_else() {
+        for path in [
+            "a.css",
+            "a.js",
+            "a.json",
+            "a.map",
+            "a.svg",
+            "a.txt",
+            "a.xml",
+            "a.webmanifest",
+        ] {
+            assert!(is_a_text(kind_of(path)), "{path}");
+        }
+        for path in [
+            "a.woff2", "a.woff", "a.ttf", "a.png", "a.jpg", "a.webp", "a.ico", "a.mp4", "a.pdf", "a",
+        ] {
+            assert!(!is_a_text(kind_of(path)), "{path}");
         }
     }
 }

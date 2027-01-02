@@ -24,6 +24,7 @@ mod kept;
 mod make;
 mod mark;
 mod own;
+mod packed;
 mod page;
 mod picture;
 mod places;

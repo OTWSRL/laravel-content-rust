@@ -1,0 +1,129 @@
+//! What a site sends besides its pages: the files of its theme.
+
+use std::io::Read as _;
+
+use laravel::prelude::*;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+mod common;
+
+use common::site::{begun, drawn_by, html, probe};
+
+fn create() -> Application {
+    drawn_by(begun()).create()
+}
+
+/// The same while somebody works on the theme: each file is read again for every answer.
+fn at_work() -> Application {
+    drawn_by(begun()).with_env("APP_DEBUG", "true").create()
+}
+
+/// The address of the theme's style sheet, as its pages have it.
+async fn style(app: &Application) -> String {
+    let page = html(app, "/").await;
+    let (_, address) = page
+        .split_once("<link rel=\"stylesheet\" href=\"")
+        .expect("a style sheet");
+
+    address.split('"').next().unwrap().to_owned()
+}
+
+/// The file at `path` for somebody who takes `encodings`.
+async fn taken(app: &Application, path: &str, encodings: &str) -> TestResponse {
+    app.get(path).header("accept-encoding", encodings).await
+}
+
+/// What `sent` has in it once it is unpacked.
+fn unpacked(sent: &TestResponse) -> Vec<u8> {
+    let mut read = Vec::new();
+    match sent.header("content-encoding") {
+        Some("br") => brotli::BrotliDecompress(&mut &sent.bytes()[..], &mut read).unwrap(),
+        Some("gzip") => drop(
+            flate2::read::GzDecoder::new(&sent.bytes()[..])
+                .read_to_end(&mut read)
+                .unwrap(),
+        ),
+        Some(other) => panic!("nobody asked for {other}"),
+        None => read.extend_from_slice(sent.bytes()),
+    }
+
+    read
+}
+
+/// A style sheet is a quarter of its size when it is compressed, and no page is drawn before it is there.
+async fn is_sent_as_it_is_taken(app: &Application) -> laravel::Result<()> {
+    let style = style(app).await;
+    let written = include_bytes!("../stubs/theme/assets/theme.css");
+
+    let mut tags = Vec::new();
+    for (encodings, form) in [
+        ("gzip, deflate, br, zstd", Some("br")),
+        ("gzip", Some("gzip")),
+        ("br;q=0", None),
+        ("", None),
+        ("br", Some("br")),
+    ] {
+        let sent = taken(app, &style, encodings).await;
+        sent.assert_ok();
+        assert_eq!(sent.header("content-encoding"), form, "{encodings}");
+        assert_eq!(unpacked(&sent), written, "{encodings}");
+        assert!(form.is_none() || sent.bytes().len() * 2 < written.len(), "{encodings}");
+        // Whoever keeps it for others keeps one of each form.
+        assert_eq!(sent.header("vary"), Some("Accept-Encoding"), "{encodings}");
+        assert_eq!(sent.header("content-type"), Some("text/css; charset=utf-8"));
+        assert_eq!(
+            sent.header("cache-control"),
+            Some("public, max-age=31536000, immutable")
+        );
+        tags.push(sent.header("etag").expect("a tag").to_owned());
+    }
+    // It is one file in every form, and whoever has it in one has it.
+    tags.dedup();
+    assert!(tags.len() == 1 && tags[0].starts_with("W/\""), "{tags:?}");
+    for encodings in ["br", "gzip", ""] {
+        let had = app
+            .get(&*style)
+            .header("accept-encoding", encodings)
+            .header("if-none-match", &tags[0])
+            .await;
+        had.assert_status(304);
+        assert!(had.bytes().is_empty());
+        assert_eq!(had.header("vary"), Some("Accept-Encoding"));
+        assert_eq!(had.header("etag"), Some(&*tags[0]));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_style_is_compressed_for_whoever_takes_it_so(app: Application) -> laravel::Result<()> {
+    is_sent_as_it_is_taken(&app).await
+}
+
+#[laravel::test(app = at_work)]
+async fn a_style_is_compressed_while_somebody_works_on_it_too(app: Application) -> laravel::Result<()> {
+    is_sent_as_it_is_taken(&app).await
+}
+
+fn with_small_files() -> Application {
+    drawn_by(probe()).create()
+}
+
+/// A font and a picture are packed already, and of a few bytes the names of the form are more than what it saves.
+#[laravel::test(app = with_small_files)]
+async fn what_compressing_makes_no_smaller_is_sent_as_it_is(app: Application) -> laravel::Result<()> {
+    for path in ["/vendor/theme/probe.css", "/vendor/theme/fonts/probe.woff2"] {
+        let sent = taken(&app, path, "gzip, br").await;
+        sent.assert_ok();
+        assert_eq!(sent.header("content-encoding"), None, "{path}");
+    }
+    assert_eq!(
+        taken(&app, "/vendor/theme/fonts/probe.woff2", "br")
+            .await
+            .header("vary"),
+        None
+    );
+
+    Ok(())
+}
