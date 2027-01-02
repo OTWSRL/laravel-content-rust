@@ -3,8 +3,8 @@
 # It stops at the first failure and exits with that step's status.
 #
 # ./test-all.sh --quick runs the part that needs no database server, in a few minutes: format,
-# lint, the Rust tests on SQLite and the crate as it is packed. It is the check before a push;
-# the whole script is the check before a release.
+# lint, where an item of a menu can go, the Rust tests on SQLite and the crate as it is packed. It is
+# the check before a push; the whole script is the check before a release.
 #
 # ./test-all.sh --part <part> runs one of the parts the whole is in, for where a run may take only so
 # long: rust, races and browsers. The first two run each by itself, on its own copy of the servers,
@@ -76,6 +76,7 @@ parts_of() {
         "The start script takes a server's name and no address, and runs the binary cargo built") echo "$PARTS" ;;
         "Databases: PostgreSQL, MySQL and MariaDB") echo "${PARTS% browsers}" ;;
         "Rust: format, lint" | \
+            "Where an item of a menu can go" | \
             "The oldest Rust that Cargo.toml promises" | \
             "Rust tests on SQLite" | \
             "Rust tests on postgres" | \
@@ -199,6 +200,10 @@ if here; then
     cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 
+# The screen's script, without a browser: no other test goes through every menu there can be.
+step "Where an item of a menu can go"
+if here; then node --test tests/menus.mjs; fi
+
 # The crate as it would be published.
 packed_crate() {
     step "The crate as it is packed"
@@ -216,9 +221,9 @@ packed_crate() {
     done <<LIST
 $packed
 LIST
-    # Everything the build reads goes out: the sources, what `make:theme` writes a theme from, and the migrations the crate
-    # carries.
-    git ls-files -- src stubs database/migrations build.rs | while IFS= read -r file; do
+    # Everything the build reads goes out: the sources, what `make:theme` writes a theme from, the admin's screens, and the
+    # migrations the crate carries.
+    git ls-files -- src stubs resources database/migrations build.rs | while IFS= read -r file; do
         if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
             echo "The crate would be published without $file." >&2
             exit 1
