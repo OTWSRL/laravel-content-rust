@@ -23,6 +23,44 @@ const WITHIN_A_LINE: [&str; 29] = [
     "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "wbr",
 ];
 
+/// Elements that stand by themselves on a page: what one of them says goes on in no other. A cell of a table and a button are such,
+/// and a new line within a text and a picture are not.
+const BY_ITSELF: [&str; 30] = [
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "button",
+    "caption",
+    "dd",
+    "details",
+    "div",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "legend",
+    "li",
+    "main",
+    "nav",
+    "p",
+    "pre",
+    "section",
+    "td",
+    "th",
+];
+
+/// What stands in a [`Plain`] text where one of those begins or ends. It is a space as any other, for whoever looks for words.
+pub(crate) const PARAGRAPH: char = '\u{2029}';
+
 /// Elements whose content no visitor reads: code, and what stands there for a browser that knows no frames or runs no scripts.
 const UNREAD: [&str; 6] = ["script", "style", "iframe", "noscript", "noembed", "noframes"];
 
@@ -152,6 +190,15 @@ fn is_within_a_line(name: &str) -> bool {
     WITHIN_A_LINE.iter().any(|within| name.eq_ignore_ascii_case(within))
 }
 
+/// What stands between two words in the place of a tag of the element `name`, which isn't within a line.
+fn between(name: &str) -> char {
+    if BY_ITSELF.iter().any(|element| name.eq_ignore_ascii_case(element)) {
+        PARAGRAPH
+    } else {
+        ' '
+    }
+}
+
 /// An `id` for a heading that says `text`: its letters and digits, whatever the language, small and with a `-` between the
 /// words. Nothing in it means something in HTML or in an address but the letters themselves.
 fn an_id(text: &str) -> String {
@@ -201,7 +248,8 @@ impl Ids {
     }
 }
 
-/// What a text says, without its tags: a space stands where something begins that isn't within a line.
+/// What a text says, without its tags: a space stands where something begins that isn't within a line, and a [`PARAGRAPH`] where that
+/// is a part of its own.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plain {
     pub(crate) text: String,
@@ -230,7 +278,7 @@ impl Plain {
             match piece {
                 HtmlPiece::Text(text) => add_plain(text, &mut plain.text),
                 HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => {
-                    plain.text.push(' ');
+                    plain.text.push(between(tag.name()));
                     if is_a_heading(tag.name()) {
                         heading = Some((plain.text.len(), place(html, tag.name())));
                     }
@@ -242,7 +290,7 @@ impl Plain {
                             tag,
                         }));
                     }
-                    plain.text.push(' ');
+                    plain.text.push(between(name));
                 }
                 _ => {}
             }
