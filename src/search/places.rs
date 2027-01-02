@@ -25,8 +25,9 @@ use crate::on_each;
 
 /// So many searches of one copy of the application are on their way in one database at most.
 const AT_ONCE: u32 = 4;
-/// So many wait for a place, and for so long.
-const IN_LINE: usize = 16;
+/// So many wait for a place, and for so long. Fifty who search at the same moment all have their turn, and whoever waits holds no
+/// connection.
+const IN_LINE: usize = 64;
 const WAITS_FOR: Duration = Duration::from_secs(2);
 
 /// How long one statement may take: the database ends it then.
@@ -278,7 +279,66 @@ fn took_too_long(error: &laravel::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use tokio::task::{JoinSet, yield_now};
+
     use super::*;
+
+    /// Runs `test` in one thread, where each who asks comes as far as their turn goes before the next one does.
+    fn one_after_another(test: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    #[test]
+    fn fifty_who_search_at_once_all_have_their_turn() {
+        one_after_another(async {
+            let places = Arc::new(Places::default());
+            let mut asked = JoinSet::new();
+            for _ in 0..50 {
+                let places = Arc::clone(&places);
+                asked.spawn(async move {
+                    let place = places.take(100).await;
+                    // The others ask while this one searches.
+                    yield_now().await;
+
+                    place.is_ok()
+                });
+            }
+            assert!(asked.join_all().await.into_iter().all(|had_one| had_one));
+        });
+    }
+
+    #[test]
+    fn the_line_has_an_end_and_who_comes_behind_it_is_told_at_once() {
+        one_after_another(async {
+            let places = Arc::new(Places::default());
+            let mut searching = Vec::new();
+            for _ in 0..AT_ONCE {
+                searching.push(places.take(100).await.expect("a free place"));
+            }
+            let mut asked = JoinSet::new();
+            for _ in 0..IN_LINE + 3 {
+                let places = Arc::clone(&places);
+                asked.spawn(async move { places.take(100).await.map(drop) });
+            }
+            for _ in 0..IN_LINE + 3 {
+                yield_now().await;
+            }
+            let mut told = Vec::new();
+            while let Some(answer) = asked.try_join_next() {
+                told.push(answer.unwrap());
+            }
+            assert_eq!(told, [Err(SearchIsBusy); 3]);
+
+            // Whoever waits is still in line, and has their turn.
+            searching.clear();
+            assert_eq!(asked.join_all().await, vec![Ok(()); IN_LINE]);
+            assert_eq!(places.waiting.load(Ordering::Acquire), 0);
+        });
+    }
 
     #[test]
     fn searches_have_half_of_the_connections_at_most() {
