@@ -766,8 +766,6 @@ mod tests {
         );
     }
 
-    /// The longest texts there are, of the kinds that make a reader of texts slow: what is done with each takes as long as the
-    /// text is, and no longer for what is in it.
     #[test]
     fn nothing_is_left_of_a_script() {
         for (html, left) in [
@@ -801,6 +799,8 @@ mod tests {
         }
     }
 
+    /// The longest texts there are, of the kinds that make a reader of texts slow: what is done with each takes as long as the
+    /// text is, and no longer for what is in it.
     #[test]
     fn the_work_grows_with_the_length_and_nothing_else() {
         fn shapes(length: usize) -> Vec<(&'static str, String)> {
