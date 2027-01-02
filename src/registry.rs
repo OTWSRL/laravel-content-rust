@@ -14,6 +14,7 @@ use crate::check::{Check, Unsaved};
 use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
 use crate::on_site::{Page, in_the_log};
+use crate::search::Search;
 use crate::site;
 
 /// A type of content beside posts and pages: documents, products, events. What makes one is its key and what its entries
@@ -44,6 +45,8 @@ pub struct ContentType {
     pub(crate) read_only: bool,
     /// What says whether an entry may be saved, for a type that was added. What was handed to the provider comes before it.
     pub(crate) check: Option<Check>,
+    /// Whether the search for visitors finds its entries: see [`searchable`](Self::searchable).
+    pub(crate) searchable: bool,
 }
 
 static POSTS: ContentType = ContentType {
@@ -58,6 +61,7 @@ static POSTS: ContentType = ContentType {
     page: None,
     read_only: false,
     check: None,
+    searchable: true,
 };
 
 static PAGES: ContentType = ContentType {
@@ -72,6 +76,7 @@ static PAGES: ContentType = ContentType {
     page: None,
     read_only: false,
     check: None,
+    searchable: true,
 };
 
 impl fmt::Debug for ContentType {
@@ -131,6 +136,7 @@ impl ContentType {
             page: None,
             read_only: false,
             check: None,
+            searchable: true,
         }
     }
 
@@ -246,6 +252,17 @@ impl ContentType {
         self
     }
 
+    /// Whether visitors find the entries by their words, on a site that has a [search](crate::Search). Without this they do.
+    ///
+    /// `searchable(false)` is for what is public and stands on no page of its own: the questions of a list, the texts of a footer.
+    /// Nothing of such a type is kept for the search, and whoever asks for it alone finds nothing. For posts and pages
+    /// [`Search::without`](crate::Search::without) says the same.
+    #[must_use]
+    pub const fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
+    }
+
     /// What is wrong with what was said, in words for the developer.
     fn problem(&self) -> Option<String> {
         let (key, label) = (self.key, &self.label);
@@ -352,6 +369,8 @@ pub(crate) struct Registry {
     screens: Option<Screens>,
     /// What was said of the pages that a theme draws.
     pub(crate) site: site::Said,
+    /// What was said of the search, where there is one.
+    pub(crate) search: Option<Search>,
 }
 
 /// Registers the screens of a type with the admin, and what goes with them.
@@ -374,6 +393,7 @@ impl Default for Registry {
             seen_at: BTreeMap::new(),
             screens: None,
             site: site::Said::default(),
+            search: None,
         }
     }
 }
@@ -392,6 +412,14 @@ impl Registry {
     /// The type whose entries are of `kind`: `None` where the application has none such.
     pub(crate) fn of(&self, kind: Kind) -> Option<&Type> {
         self.types().iter().find(|one| one.kind == kind)
+    }
+
+    /// The types whose entries the search finds: none where there is no search.
+    pub(crate) fn searched(&self) -> impl Iterator<Item = Kind> {
+        let search = self.search.as_ref();
+        let is_searched = move |one: &&Type| one.searchable && search.is_some_and(|search| search.looks_in(one.kind));
+
+        self.types.iter().filter(is_searched).map(|one| one.kind)
     }
 
     /// What stops the application's start.
@@ -588,6 +616,23 @@ mod tests {
             let registry = with([right.clone()]);
             assert_eq!((registry.problem(), registry.types().len()), (None, 3), "{right:?}");
         }
+    }
+
+    #[test]
+    fn what_is_searched_is_what_every_side_lets_be_searched() {
+        let mut registry = with([
+            ContentType::new("docs", "Docs"),
+            ContentType::new("parts", "Parts").searchable(false),
+        ]);
+        let searched = |registry: &Registry| registry.searched().map(Kind::name).collect::<Vec<_>>();
+        assert!(searched(&registry).is_empty(), "no search was switched on");
+
+        registry.search = Some(Search::new());
+        assert_eq!(searched(&registry), ["post", "page", "docs"]);
+        // Also a type that is added later than the search.
+        registry.add(ContentType::new("events", "Events"));
+        registry.search = Some(Search::new().without(Kind::Page).without(Kind::own("docs")));
+        assert_eq!(searched(&registry), ["post", "events"]);
     }
 
     #[test]

@@ -1,10 +1,11 @@
-//! What the site's pages need of a text in HTML: its headings with an `id` each, its first words, and its addresses with the
-//! name of the site in front of them.
+//! What the site's pages and its search need of a text in HTML: its headings with an `id` each, what it says, its first words,
+//! and its addresses with the name of the site in front of them.
 //!
 //! All of it reads the text with the admin's own reader, so that a `<h2` in a comment, in a script or in the `alt` of a
 //! picture is none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use otwdesign_admin::{HtmlPiece, filter_html, read_html};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -192,6 +193,45 @@ impl Ids {
     }
 }
 
+/// What a text says, without its tags: a space stands where something begins that isn't within a line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Plain {
+    pub(crate) text: String,
+    /// Where its headings stand in it, from the first level to the last, one behind the other.
+    pub(crate) headings: Vec<Range<usize>>,
+}
+
+impl Plain {
+    pub(crate) fn of(html: &str) -> Self {
+        let is_a_heading = |name: &str| matches!(name.as_bytes(), [b'h' | b'H', b'1'..=b'6']);
+        let mut plain = Self {
+            text: String::with_capacity(html.len()),
+            headings: Vec::new(),
+        };
+        let mut heading = None;
+        for piece in read_html(html) {
+            match piece {
+                HtmlPiece::Text(text) => add_plain(text, &mut plain.text),
+                HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => {
+                    plain.text.push(' ');
+                    if is_a_heading(tag.name()) {
+                        heading = Some(plain.text.len());
+                    }
+                }
+                HtmlPiece::End(name) if !is_within_a_line(name) => {
+                    if is_a_heading(name) {
+                        plain.headings.extend(heading.take().map(|from| from..plain.text.len()));
+                    }
+                    plain.text.push(' ');
+                }
+                _ => {}
+            }
+        }
+
+        plain
+    }
+}
+
 /// What `html` says in its first words, as text. `None` where it says nothing.
 pub(crate) fn first_words(html: &str) -> Option<String> {
     let mut text = String::new();
@@ -243,6 +283,13 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 /// `text`, which stood between tags, as it is read: `&amp;` is `&`. A name that isn't known stays as it is written.
 pub(crate) fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
+    add_plain(text, &mut plain);
+
+    plain
+}
+
+/// The same behind what is in `plain` already.
+fn add_plain(text: &str, plain: &mut String) {
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         plain.push_str(&rest[..at]);
@@ -261,8 +308,6 @@ pub(crate) fn plain(text: &str) -> String {
         }
     }
     plain.push_str(rest);
-
-    plain
 }
 
 /// The character that `name` stands for between `&` and `;`.
@@ -613,6 +658,25 @@ mod tests {
     }
 
     #[test]
+    fn a_text_says_what_a_visitor_reads_of_it_and_where_its_headings_are() {
+        let said = Plain::of(
+            "<h1>One</h1><p>wa<b>ter</b> &amp; l&eacute;s<br>two</p><!-- no --><h6 class=x>Th<i>r</i>ee</H6>\
+             <script>var no</script><style>no</style><img alt=\"no\"><ul><li>a</li><li>b",
+        );
+        let words: Vec<&str> = said.text.split_whitespace().collect();
+        let headings: Vec<&str> = said.headings.iter().map(|place| &said.text[place.clone()]).collect();
+
+        assert_eq!(words, ["One", "water", "&", "l\u{e9}s", "two", "Three", "a", "b"]);
+        assert_eq!(headings, ["One", "Three"]);
+        // One that never ends would be all of the rest, and one that ends twice ends once.
+        assert!(Plain::of("<h2>a<p>b").headings.is_empty());
+        assert_eq!(Plain::of("<h2>a</h2>b</h2>").headings.len(), 1);
+        assert_eq!(Plain::of(""), Plain::default());
+        // What a text ends in the middle of says nothing.
+        assert_eq!(Plain::of("a <a href=\"/b").text.trim(), "a");
+    }
+
+    #[test]
     fn each_heading_gets_an_id_that_a_link_can_lead_to() {
         let body = Body::of(
             "<h1>Title</h1><h2>Who we <em>are</em></h2><p>x</p><H3 class=\"lead\">It's caf\u{e9} n\u{ba} 5 &amp; more!</H3>\
@@ -844,6 +908,7 @@ mod tests {
             let started = Instant::now();
             let _ = Body::of(text);
             let _ = first_words(text);
+            let _ = Plain::of(text);
             let _ = with_whole_addresses(text, "https://www.example.com");
             let _ = without_scripts(text);
             let _ = plain(text);

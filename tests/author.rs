@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::server::with_any_site;
+use common::server::{until_somebody_waits, with_any_site};
 use common::*;
 use laravel::db::{self, AssertSqlSafe, col};
 use laravel::task::sleep;
@@ -394,30 +394,6 @@ async fn two_of_one_name_are_told_apart(app: Application) -> laravel::Result<()>
     );
 
     Ok(())
-}
-
-/// Waits until a change waits for what another holds. SQLite has one writer and says nothing of who waits for it: there it is
-/// given the time to come to that.
-async fn until_somebody_waits() -> laravel::Result<()> {
-    let waits = match &*driver() {
-        "sqlite" => return sleep_a_while().await,
-        "postgres" => {
-            "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
-        }
-        _ => {
-            "select count(*) from information_schema.innodb_trx join information_schema.processlist on id = trx_mysql_thread_id \
-             where trx_state = 'LOCK WAIT' and db = database()"
-        }
-    };
-    for _ in 0..20 {
-        // MySQL and MariaDB answer with what they last said where somebody asked within the tenth of a second before.
-        sleep(150.milliseconds()).await;
-        let many: Option<(i64,)> = db::default_connection()?.query(waits).select_one_as().await?;
-        if many.is_some_and(|(many,)| many > 0) {
-            return Ok(());
-        }
-    }
-    panic!("nobody waits");
 }
 
 async fn sleep_a_while() -> laravel::Result<()> {

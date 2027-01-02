@@ -71,7 +71,29 @@ pub struct ContentChanged {
     /// that is published for a later date counts, since whatever is kept until then has to hear of it. `false` where drafts
     /// alone changed, entries that wait for a review or are in the Trash. A category and a tag are always for everybody.
     pub public: bool,
+    /// Whether the entries say what they said, for whoever keeps something of their texts in this package.
+    #[serde(default)]
+    texts: Texts,
 }
+
+/// What became of the title, the excerpt and the text of the entries that a change is about.
+///
+/// It is this package's alone, so two changes that differ in nothing else are the same.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Texts {
+    #[default]
+    MayBeOthers,
+    AreTheSame,
+}
+
+impl PartialEq for Texts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Texts {}
 
 /// What a [`ContentChanged`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -124,7 +146,13 @@ impl ContentChanged {
             ids: ids.into_iter().collect(),
             change,
             public: true,
+            texts: Texts::default(),
         }
+    }
+
+    /// Whether the title, the excerpt and the text of each of the entries are what they were.
+    pub(crate) const fn leaves_the_texts(&self) -> bool {
+        matches!(self.texts, Texts::AreTheSame)
     }
 
     /// Tells of it, inside the change. Of nothing there is nothing to tell.
@@ -180,6 +208,22 @@ pub(crate) async fn entries(
     ContentChanged {
         public: was_or_is_published,
         ..ContentChanged::entries(kind, change, ids)
+    }
+    .tell()
+    .await
+}
+
+/// The same of a save that wrote nothing into a title, an excerpt or a text: who wrote the entries has changed, what they are
+/// filed under, or what another package keeps of them.
+pub(crate) async fn beside_the_texts(
+    kind: Kind,
+    ids: impl IntoIterator<Item = i64>,
+    was_or_is_published: bool,
+) -> laravel::Result<()> {
+    ContentChanged {
+        public: was_or_is_published,
+        texts: Texts::AreTheSame,
+        ..ContentChanged::entries(kind, Change::Saved, ids)
     }
     .tell()
     .await

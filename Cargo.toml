@@ -9,7 +9,7 @@ license = "GPL-2.0-or-later"
 repository = "https://github.com/OTWSRL/laravel-content-rust"
 keywords = ["laravel", "admin", "cms", "content", "posts"]
 categories = ["web-programming"]
-include = ["/src/", "/stubs/", "/database/migrations/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
+include = ["/src/", "/stubs/", "/database/", "/build.rs", "/README.md", "/LICENSE", "/NOTICE", "!.DS_Store"]
 
 # The crate asks Laravel for its backend-neutral `database` feature, which builds only once
 # some crate picks a driver. An application does; a build of the crate alone has to.

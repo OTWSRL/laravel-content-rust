@@ -218,7 +218,7 @@ $packed
 LIST
     # Everything the build reads goes out: the sources, what `make:theme` writes a theme from, and the migrations the crate
     # carries.
-    git ls-files -- src stubs database/migrations build.rs | while IFS= read -r file; do
+    git ls-files -- src stubs database build.rs | while IFS= read -r file; do
         if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
             echo "The crate would be published without $file." >&2
             exit 1
