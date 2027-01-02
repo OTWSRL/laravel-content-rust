@@ -1,5 +1,6 @@
 //! The search for visitors: words that somebody types, and the public entries that have them.
 
+mod fill;
 mod kept;
 mod spelling;
 mod table;
@@ -43,10 +44,11 @@ impl Search {
         !self.without.contains(&kind)
     }
 
-    /// Gives the application its table and has each change of an entry written into it.
+    /// Gives the application its table, has each change of an entry written into it, and the command that fills it.
     pub(crate) fn register(&self, app: &mut Registrar) {
         app.content().registry().search = Some(self.clone());
         app.migrations().add(migrations());
         app.events().listen_at_dispatch(table::content_changed);
+        app.commands().add::<fill::FillSearch>();
     }
 }

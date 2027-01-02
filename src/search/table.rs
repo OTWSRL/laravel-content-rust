@@ -19,7 +19,7 @@ use super::spelling::Spelling;
 pub(crate) const TABLE: &str = "content_search";
 
 /// So many entries are read and written at a time: 16 MB of text at most, which is eight of the longest.
-const AT_ONCE: usize = 8;
+pub(super) const AT_ONCE: usize = 8;
 
 /// The most bytes of words that one statement brings, where it brings those of more than one entry. MariaDB takes none of more
 /// than 16 MB unless it is told to, and older servers none of more than 4.
@@ -28,13 +28,39 @@ const MOST_AT_ONCE: usize = 2_000_000;
 /// An entry as far as the search knows one. The form takes no body of more than 500,000 characters, and a program may have stored
 /// one of any length: what stands behind those isn't found.
 #[derive(db::FromRow)]
-struct Text {
-    id: i64,
+pub(super) struct Text {
+    pub(super) id: i64,
     kind: Loose<String>,
     status: Loose<String>,
     title: Loose<String>,
     excerpt: Loose<String>,
     body: Loose<String>,
+}
+
+impl Text {
+    /// What the search keeps of it.
+    pub(super) fn kept(&self) -> Kept {
+        let spelling = Spelling::of(driver().unwrap_or(Driver::Sqlite));
+
+        Kept::of(spelling, &self.title.0, &self.excerpt.0, &self.body.0)
+    }
+}
+
+/// The entries `ids`, each read by its key and in the order that every change holds them in.
+pub(super) fn texts(ids: &[i64]) -> db::Builder {
+    by_key()
+        .filter(Entry::id.is_in(ids.to_vec()))
+        .order_by(Entry::id.asc())
+        .select([col("id"), col("status"), col("title"), col("excerpt")])
+        .add_select([
+            col("type").alias("kind"),
+            db::raw!("substr(body, 1, 500000)").alias("body"),
+        ])
+}
+
+/// Whether an entry of this status and this type has a row: it is published, and the type is one of `searched`.
+pub(super) fn has_a_row(status: &Loose<String>, kind: &Loose<String>, searched: &[Kind]) -> bool {
+    status.0 == Status::Publish.name() && searched.iter().any(|one| one.name() == kind.0)
 }
 
 /// Writes what the entries of a change say now, inside that change.
@@ -69,35 +95,16 @@ pub(crate) async fn content_changed(event: Event<ContentChanged>) -> laravel::Re
 /// Brings the rows of the entries `ids` in step with what those say, inside a change: a row for each that is published and of a type
 /// that is `searched`, and none for any other.
 pub(crate) async fn write(ids: &[i64], searched: &[Kind]) -> laravel::Result<()> {
-    let spelling = Spelling::of(driver().unwrap_or(Driver::Sqlite));
     for ids in ids.chunks(AT_ONCE) {
-        // Held, and in the order every change holds them in: what is written below is what they say until this change ends.
-        let texts: Vec<Text> = by_key()
-            .filter(Entry::id.is_in(ids.to_vec()))
-            .order_by(Entry::id.asc())
-            .shared_lock()
-            .select([col("id"), col("status"), col("title"), col("excerpt")])
-            .add_select([
-                col("type").alias("kind"),
-                db::raw!("substr(body, 1, 500000)").alias("body"),
-            ])
-            .get()
-            .await?;
-        let (found, others): (Vec<Text>, Vec<Text>) = texts.into_iter().partition(|text| {
-            text.status.0 == Status::Publish.name() && searched.iter().any(|kind| kind.name() == text.kind.0)
-        });
+        // Held: what is written below is what they say until this change ends.
+        let texts: Vec<Text> = texts(ids).shared_lock().get().await?;
+        let (found, others): (Vec<Text>, Vec<Text>) = texts
+            .into_iter()
+            .partition(|text| has_a_row(&text.status, &text.kind, searched));
         if !others.is_empty() {
             forget(others.iter().map(|text| text.id).collect()).await?;
         }
-        let rows: Vec<(i64, Kept)> = found
-            .iter()
-            .map(|text| {
-                (
-                    text.id,
-                    Kept::of(spelling, &text.title.0, &text.excerpt.0, &text.body.0),
-                )
-            })
-            .collect();
+        let rows: Vec<(i64, Kept)> = found.iter().map(|text| (text.id, text.kept())).collect();
         drop(found);
         keep(rows).await?;
     }
