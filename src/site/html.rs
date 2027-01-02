@@ -5,6 +5,7 @@
 //! picture is none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::ops::Range;
 
 use otwdesign_admin::{HtmlPiece, filter_html, read_html};
@@ -17,48 +18,8 @@ const CHARACTERS: usize = 400;
 /// The longest `id` that is made of a heading, in characters.
 const LONGEST_ID: usize = 80;
 
-/// Elements that stand within a line: no word ends where one begins or ends.
-const WITHIN_A_LINE: [&str; 29] = [
-    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "font", "i", "ins", "kbd", "mark", "q",
-    "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "wbr",
-];
-
-/// Elements that stand by themselves on a page: what one of them says goes on in no other. A cell of a table and a button are such,
-/// and a new line within a text and a picture are not.
-const BY_ITSELF: [&str; 30] = [
-    "address",
-    "article",
-    "aside",
-    "blockquote",
-    "button",
-    "caption",
-    "dd",
-    "details",
-    "div",
-    "dt",
-    "figcaption",
-    "figure",
-    "footer",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "header",
-    "hr",
-    "legend",
-    "li",
-    "main",
-    "nav",
-    "p",
-    "pre",
-    "section",
-    "td",
-    "th",
-];
-
-/// What stands in a text without tags where one of those begins or ends. It is a space as any other, for whoever looks for words.
+/// What stands in a text without tags where a part of it begins or ends that stands by itself: see [`between`]. It is a space as any
+/// other, for whoever looks for words.
 const PARAGRAPH: char = '\u{2029}';
 /// What is shown between two parts of such a text, a heading and what stands under it say, where the first has no sign at its end.
 pub(crate) const BETWEEN: char = '\u{b7}';
@@ -101,7 +62,13 @@ pub struct Heading {
 /// ```
 #[must_use]
 pub fn headings(html: &str) -> Vec<Heading> {
-    Body::of(html).headings
+    read_headings(html, usize::MAX).0
+}
+
+/// The last of them up to the one whose tag stands at `tag`, with the `id` that it has on the page. What stands behind it is read for
+/// no more than the ids it has.
+pub(crate) fn heading_up_to(html: &str, tag: usize) -> Option<Heading> {
+    read_headings(html, tag).0.pop()
 }
 
 /// A text as a page prints it, and its headings.
@@ -114,71 +81,7 @@ pub(crate) struct Body {
 impl Body {
     /// `html` with an `id` on each heading from the second level to the fourth. One that has an `id` keeps it.
     pub(crate) fn of(html: &str) -> Self {
-        let mut headings = Vec::new();
-        // Where an `id` is written into the text, and which.
-        let mut written: Vec<(usize, String)> = Vec::new();
-        let mut ids = Ids {
-            taken: read_html(html)
-                .filter_map(|piece| match piece {
-                    HtmlPiece::Start(tag) => tag.attribute("id").map(str::to_owned),
-                    _ => None,
-                })
-                .collect(),
-            counted: BTreeMap::new(),
-        };
-        let mut open: Option<Open> = None;
-        for piece in read_html(html) {
-            match piece {
-                HtmlPiece::Start(tag) => {
-                    if let Some(level) = level(tag.name()) {
-                        open = Some(Open {
-                            level,
-                            id: tag.attribute("id").filter(|id| !id.is_empty()).map(str::to_owned),
-                            name: {
-                                let begins = place(html, tag.name());
-
-                                begins..begins + tag.name().len()
-                            },
-                            text: String::new(),
-                        });
-                    } else if let Some(open) = &mut open
-                        && !is_within_a_line(tag.name())
-                    {
-                        open.text.push(' ');
-                    }
-                }
-                HtmlPiece::Text(text) => {
-                    if let Some(open) = &mut open {
-                        open.text.push_str(text);
-                    }
-                }
-                HtmlPiece::End(name) => {
-                    if level(name).is_none() {
-                        continue;
-                    }
-                    let Some(heading) = open.take() else { continue };
-                    let text = plain(&heading.text).split_whitespace().collect::<Vec<_>>().join(" ");
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let id = match heading.id {
-                        Some(id) => plain(&id),
-                        None => {
-                            let id = ids.free(an_id(&text));
-                            written.push((heading.name.end, id.clone()));
-                            id
-                        }
-                    };
-                    headings.push(Heading {
-                        level: heading.level,
-                        id,
-                        text,
-                        tag: heading.name.start,
-                    });
-                }
-            }
-        }
-
+        let (headings, written) = read_headings(html, usize::MAX);
         let mut out = String::with_capacity(html.len() + written.iter().map(|(_, id)| id.len() + 6).sum::<usize>());
         let mut from = 0;
         for (at, id) in written {
@@ -192,6 +95,76 @@ impl Body {
 
         Self { html: out, headings }
     }
+}
+
+/// The headings of `html` up to the one whose tag stands at `last`. Besides, where an `id` is written into the text for one that has
+/// none, and which.
+fn read_headings(html: &str, last: usize) -> (Vec<Heading>, Vec<(usize, String)>) {
+    let mut headings = Vec::new();
+    let mut written: Vec<(usize, String)> = Vec::new();
+    let mut ids = Ids {
+        taken: read_html(html)
+            .filter_map(|piece| match piece {
+                HtmlPiece::Start(tag) => tag.attribute("id").map(str::to_owned),
+                _ => None,
+            })
+            .collect(),
+        counted: BTreeMap::new(),
+    };
+    let mut open: Option<Open> = None;
+    for piece in read_html(html) {
+        match piece {
+            HtmlPiece::Start(tag) => {
+                if let Some(level) = level(tag.name()) {
+                    let begins = place(html, tag.name());
+                    if begins > last {
+                        break;
+                    }
+                    open = Some(Open {
+                        level,
+                        id: tag.attribute("id").filter(|id| !id.is_empty()).map(str::to_owned),
+                        name: begins..begins + tag.name().len(),
+                        text: String::new(),
+                    });
+                } else if let Some(open) = &mut open
+                    && between(tag.name()).is_some()
+                {
+                    open.text.push(' ');
+                }
+            }
+            HtmlPiece::Text(text) => {
+                if let Some(open) = &mut open {
+                    open.text.push_str(text);
+                }
+            }
+            HtmlPiece::End(name) => {
+                if level(name).is_none() {
+                    continue;
+                }
+                let Some(heading) = open.take() else { continue };
+                let text = plain(&heading.text).split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    continue;
+                }
+                let id = match heading.id {
+                    Some(id) => plain(&id),
+                    None => {
+                        let id = ids.free(an_id(&text));
+                        written.push((heading.name.end, id.clone()));
+                        id
+                    }
+                };
+                headings.push(Heading {
+                    level: heading.level,
+                    id,
+                    text,
+                    tag: heading.name.start,
+                });
+            }
+        }
+    }
+
+    (headings, written)
 }
 
 /// A heading that has begun and hasn't ended yet.
@@ -215,16 +188,27 @@ fn level(name: &str) -> Option<u8> {
     }
 }
 
-fn is_within_a_line(name: &str) -> bool {
-    WITHIN_A_LINE.iter().any(|within| name.eq_ignore_ascii_case(within))
-}
+/// What stands between two words in the place of a tag of the element `name`. `None` where it stands within a line: no word ends
+/// where such a one begins or ends.
+fn between(name: &str) -> Option<char> {
+    // The longest of these names has ten letters.
+    let mut small = [0; 10];
+    let Some(small) = small.get_mut(..name.len()) else {
+        return Some(' ');
+    };
+    small.copy_from_slice(name.as_bytes());
+    small.make_ascii_lowercase();
 
-/// What stands between two words in the place of a tag of the element `name`, which isn't within a line.
-fn between(name: &str) -> char {
-    if BY_ITSELF.iter().any(|element| name.eq_ignore_ascii_case(element)) {
-        PARAGRAPH
-    } else {
-        ' '
+    match &*small {
+        b"a" | b"abbr" | b"b" | b"bdi" | b"bdo" | b"cite" | b"code" | b"data" | b"del" | b"dfn" | b"em" | b"font"
+        | b"i" | b"ins" | b"kbd" | b"mark" | b"q" | b"s" | b"samp" | b"small" | b"span" | b"strike" | b"strong"
+        | b"sub" | b"sup" | b"time" | b"tt" | b"u" | b"wbr" => None,
+        // What one of these says goes on in no other. A cell of a table and a button are such, and a new line within a text and
+        // a picture are not.
+        b"address" | b"article" | b"aside" | b"blockquote" | b"button" | b"caption" | b"dd" | b"details" | b"div"
+        | b"dt" | b"figcaption" | b"figure" | b"footer" | b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"header"
+        | b"hr" | b"legend" | b"li" | b"main" | b"nav" | b"p" | b"pre" | b"section" | b"td" | b"th" => Some(PARAGRAPH),
+        _ => Some(' '),
     }
 }
 
@@ -306,22 +290,21 @@ impl Plain {
         for piece in read_html(html) {
             match piece {
                 HtmlPiece::Text(text) => add_plain(text, &mut plain.text),
-                HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => {
-                    plain.text.push(between(tag.name()));
+                HtmlPiece::Start(tag) => {
+                    plain.text.extend(between(tag.name()));
                     if is_a_heading(tag.name()) {
                         heading = Some((plain.text.len(), place(html, tag.name())));
                     }
                 }
-                HtmlPiece::End(name) if !is_within_a_line(name) => {
+                HtmlPiece::End(name) => {
                     if is_a_heading(name) {
                         plain.headings.extend(heading.take().map(|(from, tag)| Headed {
                             place: from..plain.text.len(),
                             tag,
                         }));
                     }
-                    plain.text.push(between(name));
+                    plain.text.extend(between(name));
                 }
-                _ => {}
             }
         }
 
@@ -329,37 +312,68 @@ impl Plain {
     }
 }
 
-/// A word of a text without tags, for whoever writes its words one behind the other.
-pub(crate) struct Word<'a> {
-    pub(crate) word: &'a str,
-    /// Where it stands in the text.
+/// Some words of a text without tags, for whoever writes its words one behind the other: one, or several with a space between two
+/// of them.
+pub(crate) struct Words<'a> {
+    pub(crate) words: &'a str,
+    /// Where they stand in the text.
     pub(crate) at: usize,
-    /// What is written in front of it: nothing before the first, a space, and ` \u{b7} ` where a part has ended that says so by no
+    /// What is written in front of them: nothing before the first, a space, and ` \u{b7} ` where a part has ended that says so by no
     /// sign of its own.
     pub(crate) between: &'static str,
 }
 
 /// The words of `text`. A space that doesn't break a line is between two of them as well.
-pub(crate) fn words(text: &str) -> impl Iterator<Item = Word<'_>> {
-    let mut before = "";
-    text.split_whitespace().map(move |word| {
-        let at = place(text, word);
+///
+/// As many as stand in one row come together, since most of them do, and one copy of ten words takes as long as one of a word.
+pub(crate) fn words(text: &str) -> impl Iterator<Item = Words<'_>> {
+    let (mut at, mut before) = (0, "");
+    iter::from_fn(move || {
+        let words = text[at..].trim_start();
+        let (gap, begins) = (&text[at..text.len() - words.len()], text.len() - words.len());
+        let words = &words[..end_of_row(words)];
+        if words.is_empty() {
+            return None;
+        }
         let between = if before.is_empty() {
             ""
-        } else if text[place(text, before) + before.len()..at].contains(PARAGRAPH) && !has_an_end(before) {
+        } else if gap.contains(PARAGRAPH) && !has_an_end(before) {
             " \u{b7} "
         } else {
             " "
         };
-        before = word;
+        (at, before) = (begins + words.len(), words);
 
-        Word { word, at, between }
+        Some(Words {
+            words,
+            at: begins,
+            between,
+        })
     })
 }
 
-/// Whether `word`, the last of a part, has a sign behind it that ends what the part says.
-fn has_an_end(word: &str) -> bool {
-    word.trim_end_matches(CLOSES).ends_with(ENDS)
+/// Where the first words of `text` end that have one plain space between two of them.
+fn end_of_row(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        at += match byte {
+            b' ' if bytes.get(at + 1).is_some_and(u8::is_ascii_graphic) => 1,
+            b' ' | b'\t'..=b'\r' => break,
+            0x80.. => match text[at..].chars().next() {
+                Some(character) if !character.is_whitespace() => character.len_utf8(),
+                _ => break,
+            },
+            _ => 1,
+        };
+    }
+
+    at
+}
+
+/// Whether `words`, the last of a part, have a sign behind them that ends what the part says.
+fn has_an_end(words: &str) -> bool {
+    words.trim_end_matches(CLOSES).ends_with(ENDS)
 }
 
 /// What `html` says in its first words, as text. `None` where it says nothing.
@@ -368,9 +382,8 @@ pub(crate) fn first_words(html: &str) -> Option<String> {
     for piece in read_html(html) {
         match piece {
             HtmlPiece::Text(piece) => text.push_str(piece),
-            HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => text.push(between(tag.name())),
-            HtmlPiece::End(name) if !is_within_a_line(name) => text.push(between(name)),
-            _ => {}
+            HtmlPiece::Start(tag) => text.extend(between(tag.name())),
+            HtmlPiece::End(name) => text.extend(between(name)),
         }
         // Enough for the longest summary, however its characters are written: a text of a megabyte isn't read for it.
         if text.len() > CHARACTERS * 40 {
@@ -378,9 +391,13 @@ pub(crate) fn first_words(html: &str) -> Option<String> {
         }
     }
     let text = plain(&text);
-    let mut all = words(&text);
+    let mut all = words(&text).flat_map(|Words { words, between, .. }| {
+        let between = iter::once(between).chain(iter::repeat(" "));
+
+        between.zip(words.split(' '))
+    });
     let mut first = String::new();
-    for Word { word, between, .. } in all.by_ref().take(WORDS) {
+    for (between, word) in all.by_ref().take(WORDS) {
         let room = CHARACTERS.saturating_sub(first.chars().count());
         if between.chars().count() + word.chars().count() > room {
             if first.is_empty() {
@@ -801,6 +818,59 @@ mod tests {
         assert_eq!(Plain::of(""), Plain::default());
         // What a text ends in the middle of says nothing.
         assert_eq!(Plain::of("a <a href=\"/b").text.trim(), "a");
+    }
+
+    #[test]
+    fn the_words_come_as_they_stand_whatever_is_between_them() {
+        let spaces = [
+            " ",
+            "  ",
+            "\n",
+            "\t ",
+            "\u{b}",
+            "\u{a0}",
+            "\u{2003}",
+            "\u{2029}",
+            " \u{2029}\n",
+        ];
+        let written = [
+            "a",
+            "be.",
+            "l\u{e9}s",
+            "\u{6771}\u{4eac}",
+            "\u{1c}x",
+            "\u{7f}",
+            "\u{b7}",
+            "\u{200b}",
+        ];
+        for space in spaces {
+            for (number, word) in written.iter().enumerate() {
+                let next = written[(number + 1) % written.len()];
+                let text = format!("{space}one {word}{space}{next} {word}{space}");
+                let said: Vec<_> = words(&text).collect();
+                let together: Vec<&str> = said.iter().flat_map(|said| said.words.split(' ')).collect();
+                assert_eq!(together, text.split_whitespace().collect::<Vec<_>>(), "{text:?}");
+                for Words { words, at, .. } in &said {
+                    assert!(text[*at..].starts_with(words), "{text:?}");
+                }
+            }
+        }
+        assert_eq!(words(" \u{a0}\n").count(), 0);
+        assert_eq!(
+            words("one two  three").map(|said| said.words).collect::<Vec<_>>(),
+            ["one two", "three"]
+        );
+    }
+
+    #[test]
+    fn one_heading_by_itself_is_the_one_that_the_page_has() {
+        let html = "<h2>A</h2><h2></h2><h3>B<h4>A</h4><h5>c</h5><h2 id=own>D</h2><h2>A</h2><p id=a-2>x</p><h2>E";
+        let all = Body::of(html).headings;
+        assert_eq!(all.len(), 4);
+        for tag in 0..html.len() {
+            let last = all.iter().rfind(|heading| heading.tag <= tag);
+            assert_eq!(heading_up_to(html, tag).as_ref(), last, "{tag}");
+        }
     }
 
     #[test]

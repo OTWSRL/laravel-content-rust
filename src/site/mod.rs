@@ -52,7 +52,7 @@ mod xml;
 pub(crate) use address::{Addresses, At, FRONT, plain};
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
-pub(crate) use html::{BETWEEN, Body, Plain, Word, words};
+pub(crate) use html::{BETWEEN, Plain, Words, heading_up_to, words};
 pub use html::{Heading, headings};
 pub use made::kept_like_a_page;
 pub(crate) use make::MakeTheme;
