@@ -51,7 +51,7 @@ mod xml;
 pub(crate) use address::{Addresses, At, FRONT, plain};
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
-pub(crate) use html::{Body, PARAGRAPH, Plain};
+pub(crate) use html::{BETWEEN, Body, Plain, Word, words};
 pub use html::{Heading, headings};
 pub use made::kept_like_a_page;
 pub(crate) use make::MakeTheme;

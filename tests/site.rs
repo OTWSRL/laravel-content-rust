@@ -186,7 +186,7 @@ async fn a_post_says_everything_there_is_to_say_of_it(app: Application) -> larav
     );
     assert_eq!(
         line(&page, "excerpt"),
-        "One &amp; two Words of the text. Deeper | false",
+        "One &amp; two · Words of the text. Deeper | false",
         "nobody has typed one"
     );
     assert_eq!(line(&page, "categories"), "[Rust > /category/rust rust category]");

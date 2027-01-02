@@ -90,6 +90,8 @@ async fn the_feed_has_the_ten_latest_posts_and_what_is_said_of_them(app: Applica
     .await;
     sent.assert_redirect();
     let tea = common::titled("Tea & <cake>").await?;
+    let last = common::titled("Day 10").await?;
+    store(last.id, values! { body: "<h2>Hours</h2><p>Open all day</p>" }).await?;
 
     let answered = app.get("/feed").await;
     answered
@@ -134,7 +136,7 @@ async fn the_feed_has_the_ten_latest_posts_and_what_is_said_of_them(app: Applica
     assert_eq!(all_in(second, "pubDate"), ["Fri, 11 Dec 2026 10:00:00 +0000"]);
     assert_eq!(
         all_in(second, "description"),
-        ["Day 10"],
+        ["Hours · Open all day"],
         "the first words, where nobody typed an excerpt"
     );
 
