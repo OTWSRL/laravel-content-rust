@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use crate::brief::Brief;
 use crate::entry::{
-    ALL_BUT_THE_BODY, Entry, Kind, Loose, TABLE, driver, find_published, found_by_slug, its_own_part, of_kind,
-    public_at, public_now, whole,
+    ALL_BUT_THE_BODY, Entry, Kind, Loose, TABLE, driver, find_published, found_by_slug, is_in_its_place, its_own_part,
+    of_kind, public_at, public_now, whole,
 };
 use crate::form::MAX_DEPTH;
 use crate::old_addresses;
@@ -135,10 +135,16 @@ fn by_key(kind: Kind, steps: impl IntoIterator<Item = Step>) -> HashMap<i64, Ste
     steps.into_iter().map(|step| (step.id, its_part(kind, step))).collect()
 }
 
+/// `step` with its own part of the path alone. An entry of an added type that something else stored for another place has none: it
+/// isn't found at its own.
 fn its_part(kind: Kind, step: Step) -> Step {
-    let public_slug = match its_own_part(kind, &step.public_slug) {
-        own if own.len() < step.public_slug.len() => own.to_owned(),
-        _ => step.public_slug,
+    if !matches!(kind, Kind::Own(_)) {
+        return step;
+    }
+    let public_slug = if is_in_its_place(kind, step.parent_id, &step.public_slug) {
+        its_own_part(kind, &step.public_slug).to_owned()
+    } else {
+        String::new()
     };
 
     Step { public_slug, ..step }

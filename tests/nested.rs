@@ -470,6 +470,55 @@ async fn several_types_and_the_pages_share_an_address() -> laravel::Result<()> {
     .await
 }
 
+/// An entry that something else stored with the slug of another place isn't found at its own, and so neither is what stands under
+/// it. No way of asking says that they are.
+#[laravel::test(app = handbook)]
+async fn what_was_stored_for_another_place_has_no_path(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    let guides = under(doc(), &eve, "Guides", None).await?;
+    let install = under(doc(), &eve, "Install", Some(guides.id)).await?;
+    let linux = under(doc(), &eve, "Linux", Some(install.id)).await?;
+    for (id, stored) in [
+        (install.id, "install".to_owned()),
+        (install.id, format!("{NOBODY}/install")),
+        (install.id, format!("{}/", guides.id)),
+        (guides.id, format!("{NOBODY}/guides")),
+    ] {
+        let as_it_was = common::stored(id).await?.expect("the entry").public_slug;
+        set(id, values! { public_slug: stored.clone() }).await?;
+
+        let on_the_site: &[&str] = if id == guides.id { &[] } else { &["guides"] };
+        let tree = tree_of(doc()).await?;
+        assert_eq!(
+            tree.iter().map(|entry| &*entry.path).collect::<Vec<_>>(),
+            on_the_site,
+            "{stored}"
+        );
+        for path in ["guides", "guides/install", "guides/install/linux"] {
+            assert_eq!(
+                at(&[doc()], path).await?.is_some(),
+                on_the_site.contains(&path),
+                "{stored}: {path}"
+            );
+        }
+        let listed = published(doc()).in_brief().await?;
+        let paths: Vec<String> = paths_of(&listed).await?.into_values().collect();
+        assert_eq!(paths, on_the_site, "{stored}");
+        let links = links_to(&[guides.id, install.id, linux.id]).await?;
+        let links: Vec<&str> = links.values().map(|link| &*link.path).collect();
+        assert_eq!(links, on_the_site, "{stored}");
+
+        set(id, values! { public_slug: as_it_was }).await?;
+    }
+    assert_eq!(
+        on_the_site().await?,
+        ["guides", "guides/install", "guides/install/linux"]
+    );
+
+    Ok(())
+}
+
 /// A menu's entries are of any type, and each is linked to where it is found.
 #[laravel::test(app = handbook)]
 async fn links_say_where_each_of_them_is_by_one_statement(app: Application) -> laravel::Result<()> {
