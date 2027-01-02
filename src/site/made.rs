@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use laravel::http::Request;
 use laravel::prelude::Response;
-use laravel::{abort, lang};
+use laravel::{abort, db, lang};
 
 use crate::on_each;
 
@@ -45,6 +45,7 @@ use super::shelf::{Come, Shelf};
 /// - **It shares the 24 MB with the pages.** One of more than 2 MB isn't kept, since it would take the place of a hundred of
 ///   them: it is made for each who asks.
 /// - **`None` is a `404`,** and isn't kept: there are as many of those addresses as somebody can think of.
+/// - **Inside a transaction** it is made for this request alone.
 /// - **What it shows of other records** than entries changes it where whoever changes them says so, with
 ///   [`redraw_pages`](crate::redraw_pages). It is never older than ten minutes.
 ///
@@ -60,8 +61,9 @@ where
         .await
         .map_err(|error| laravel::Error::msg(format!("`kept_like_a_page` needs a site with a theme: {error:#}")))?
         .into();
-    // While somebody works on the site, each visit shows what they wrote last.
-    if engine.files.can_change() {
+    // While somebody works on the site, each visit shows what they wrote last. And what is made inside a change is for whoever
+    // makes that: it may be undone, and then the number it would be kept under is the next one's.
+    if engine.files.can_change() || db::in_transaction()? {
         let facts = facts_of(&engine, None, &lang::locale(), 0).await?;
         let Some(text) = make().await? else {
             abort!(404);

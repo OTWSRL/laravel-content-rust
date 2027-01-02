@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::Method;
 use laravel::lang;
@@ -81,6 +82,24 @@ async fn seen(request: Request) -> laravel::Result<Response> {
     .await
 }
 
+/// `GET /changing`: for `?undone` it is made inside a change that isn't kept.
+async fn changing(request: Request) -> laravel::Result<Response> {
+    if request.uri().query() != Some("undone") {
+        return kept_like_a_page(&request, "text/plain", || async { Ok(Some("as it is".to_owned())) }).await;
+    }
+    let mut answer = None;
+    let undone: laravel::Result<()> = db::transaction(async |_| {
+        redraw_pages().await?;
+        answer = Some(kept_like_a_page(&request, "text/plain", || async { Ok(Some("never was".to_owned())) }).await?);
+
+        Err(laravel::Error::msg("something else is wrong"))
+    })
+    .await;
+    assert!(undone.is_err());
+
+    Ok(answer.expect("an answer"))
+}
+
 /// `GET /large`: as long as a hundred pages.
 async fn large(request: Request) -> laravel::Result<Response> {
     kept_like_a_page(&request, "text/plain", || async {
@@ -116,6 +135,7 @@ fn with_answers(app: ApplicationBuilder) -> ApplicationBuilder {
             route.get("/twice", twice);
             route.get("/here", here);
             route.get("/seen", seen);
+            route.get("/changing", changing);
             route.get("/slow", slow);
             route.get("/large", large);
             route.get("/of/{name}", of_one);
@@ -251,6 +271,21 @@ async fn search_engines_are_told_to_leave_it_alone_with_the_pages(app: Applicati
     app.get("/twice")
         .await
         .assert_header("x-robots-tag", "noindex, nofollow");
+
+    Ok(())
+}
+
+/// The number that an answer is kept under is the next change's, where this one is undone.
+#[laravel::test(app = create)]
+async fn what_is_made_inside_a_change_is_for_whoever_made_it(app: Application) -> laravel::Result<()> {
+    let own = app.get("/changing?undone").await;
+    assert_eq!(own.text(), "never was");
+    own.assert_header("cache-control", "private, no-store");
+
+    redraw_pages().await?;
+    let after = app.get("/changing").await;
+    assert_eq!(after.text(), "as it is");
+    after.assert_header("cache-control", "public, no-cache");
 
     Ok(())
 }

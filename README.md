@@ -1565,6 +1565,8 @@ async fn pages(request: Request) -> laravel::Result<Response> {
 - **It shares the 24 MB with the pages.** One of more than 2 MB is sent and not kept: it would take the place of a hundred of them
   (`what_would_take_the_place_of_a_hundred_pages_is_sent_and_not_kept`).
 - **`None` is a `404`,** and isn't kept.
+- **Inside a transaction** it is made for that request alone, since a change may still be undone
+  (`what_is_made_inside_a_change_is_for_whoever_made_it`).
 
 `site/src/themed.rs` has one.
 
