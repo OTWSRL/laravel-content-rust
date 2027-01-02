@@ -136,6 +136,8 @@ pub(crate) struct Addresses {
     origin: String,
     entries: Vec<(Kind, Where)>,
     terms: [(TermKind, Where); 2],
+    /// The search, where the site has one.
+    search: Option<String>,
 }
 
 impl Addresses {
@@ -151,7 +153,36 @@ impl Addresses {
             .filter_map(|of| Some((of.kind, of.address.as_deref()?.to_owned())))
             .collect();
 
-        Self::new(config.section::<ContentConfig>(), &added, &config.app.url)
+        let addresses = Self::new(config.section::<ContentConfig>(), &added, &config.app.url)?;
+        match &registry.search {
+            Some(search) => addresses.with_a_search(search.address()),
+            None => Ok(addresses),
+        }
+    }
+
+    /// The same with the page of a search at `address`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with that address, for the start.
+    fn with_a_search(mut self, address: &str) -> Result<Self, String> {
+        let why = |why: &str| Err(format!("the search is at {}, which {why}", in_the_log(address)));
+        let is_written = |byte: u8| byte.is_ascii_alphanumeric() || b"/-_.~%".contains(&byte);
+        if !address.starts_with('/') || !address.bytes().all(is_written) {
+            return why(
+                "isn't the path of an address, such as `/search`: it begins with a `/`, and has letters, digits and \
+                 `- _ . ~` in it. Any other letter is percent-encoded",
+            );
+        }
+        if address.ends_with('/') || address.contains("//") || plain(address).is_none() {
+            return why("has a part without a name in it: write it without the last `/`, and not as `/` alone");
+        }
+        if File::at(address).is_some() || self.entries.iter().any(|(kind, _)| self.list(*kind) == Some(address)) {
+            return why("is the address of something else on the site");
+        }
+        self.search = Some(address.to_owned());
+
+        Ok(self)
     }
 
     /// What the settings say, and each type of content with its address, for an application that is at `url`.
@@ -218,6 +249,7 @@ impl Addresses {
             origin,
             entries,
             terms: [(TermKind::Category, categories), (TermKind::Tag, tags)],
+            search: None,
         })
     }
 
@@ -249,6 +281,7 @@ impl Addresses {
 
         [FRONT, FEED, SITEMAP, ROBOTS]
             .into_iter()
+            .chain(self.search())
             .chain(lists)
             .map(str::to_owned)
             .chain(here)
@@ -284,6 +317,16 @@ impl Addresses {
         let (of, list) = self.list_above(kind)?;
 
         (of == kind).then_some(list)
+    }
+
+    /// The address of the search, where the site has one.
+    pub(crate) fn search(&self) -> Option<&str> {
+        self.search.as_deref()
+    }
+
+    /// The address of the search, where that is what `path`, which is decoded, leads to.
+    pub(crate) fn the_search(&self, path: &str) -> Option<&str> {
+        self.search().filter(|search| plain(search).as_deref() == Some(path))
     }
 
     /// The list that stands above the entries of `kind` in their addresses, and the type it is of.
@@ -384,11 +427,22 @@ fn is_a_name(part: &str) -> bool {
 
 /// The address of page `number` of the list at `list`. The first one is at the list's own.
 pub(crate) fn page_of(list: &str, number: u64) -> String {
+    let behind = if list.contains('?') { '&' } else { '?' };
+
     if number <= 1 {
         list.to_owned()
     } else {
-        format!("{list}?page={number}")
+        format!("{list}{behind}page={number}")
     }
+}
+
+/// The address of a list without the number of its page, which stands last.
+pub(crate) fn list_of(url: &str) -> &str {
+    let number = url
+        .rsplit_once(['?', '&'])
+        .filter(|(_, last)| last.starts_with("page="));
+
+    number.map_or(url, |(list, _)| list)
 }
 
 /// Which page of a list `query` asks for. `None` where it says something that is no page of any list.
@@ -495,6 +549,61 @@ mod tests {
             ]
         );
         assert_eq!(site.named("/note-one")[0], Named::Entry(vec![notes], "one".to_owned()));
+    }
+
+    #[test]
+    fn a_search_is_at_an_address_that_nothing_else_has() {
+        let docs = [(Kind::own("docs"), "/docs/{path}".to_owned())];
+        let with = |address: &str| {
+            Addresses::new(&settings(None, None), &docs, "https://www.example.com")
+                .and_then(|site| site.with_a_search(address))
+        };
+        for address in ["/search", "/find", "/docs/find", "/caf%C3%A9", "/a-b_c.d~e"] {
+            assert_eq!(with(address).unwrap().search(), Some(address));
+        }
+        let site = with("/caf%C3%A9").unwrap();
+        assert_eq!(site.the_search("/caf\u{e9}"), Some("/caf%C3%A9"));
+        assert_eq!(site.the_search("/cafe"), None);
+        assert!(site.patterns().contains(&"/caf%C3%A9".to_owned()));
+        for (address, why) in [
+            ("", "isn't the path of an address"),
+            ("search", "isn't the path of an address"),
+            ("https://www.example.com/search", "isn't the path of an address"),
+            ("/search?s=", "isn't the path of an address"),
+            ("/{slug}", "isn't the path of an address"),
+            ("/caf\u{e9}", "isn't the path of an address"),
+            ("/a\r\nb", "isn't the path of an address"),
+            ("/", "a part without a name"),
+            ("/search/", "a part without a name"),
+            ("//search", "a part without a name"),
+            ("/a/../b", "a part without a name"),
+            ("/a%2Fb", "a part without a name"),
+            ("/a%FF", "a part without a name"),
+            ("/feed", "the address of something else"),
+            ("/robots.txt", "the address of something else"),
+            ("/docs", "the address of something else"),
+        ] {
+            let said = with(address).unwrap_err();
+            assert!(
+                said.starts_with("the search is at ") && said.contains(why),
+                "{address:?}: {said}"
+            );
+        }
+        assert_eq!(addresses(None, None).search(), None);
+    }
+
+    #[test]
+    fn the_number_of_a_page_stands_last_in_its_address() {
+        for (list, number, address) in [
+            ("/blog", 1, "/blog"),
+            ("/blog", 2, "/blog?page=2"),
+            ("/search?s=a", 1, "/search?s=a"),
+            ("/search?s=a", 3, "/search?s=a&page=3"),
+            ("/search?s=page%3D4", 3, "/search?s=page%3D4&page=3"),
+        ] {
+            assert_eq!(page_of(list, number), address);
+            assert_eq!(list_of(address), list);
+        }
     }
 
     #[test]

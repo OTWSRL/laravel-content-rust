@@ -47,6 +47,8 @@ pub enum PageKind {
     Category,
     /// The posts with a tag.
     Tag,
+    /// What a search found, or its form. The words that were looked for are in its [`url`](ShownPage::url).
+    Search,
     /// An address where nothing is.
     NotFound,
     /// A page of the application's own ([`in_theme`](crate::in_theme)).
@@ -92,6 +94,7 @@ impl ShownPage {
             (What::Archive(_), _) => PageKind::Archive,
             (What::Term, Some(term)) if term.kind == TermKind::Tag => PageKind::Tag,
             (What::Term, _) => PageKind::Category,
+            (What::Search, _) => PageKind::Search,
             (What::Nothing, _) => PageKind::NotFound,
             (What::Own, _) => PageKind::Own,
         }

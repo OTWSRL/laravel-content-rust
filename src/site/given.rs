@@ -234,7 +234,7 @@ impl Parts for Entry {
             "title" => drawing.titled(&entry.title).into(),
             "url" => self.url.as_str().into(),
             "body" => drawing.body(entry.id).map_or_else(|| html(""), |body| body.html),
-            "excerpt" => drawing.summary(entry).into(),
+            "excerpt" => drawing.excerpt(entry),
             "has_excerpt" => has_an_excerpt(entry).into(),
             "image" => drawing.picture(entry.featured_media),
             "date" => Date::of(drawing.facts.zone.local(entry.published_at), &drawing.facts.words),

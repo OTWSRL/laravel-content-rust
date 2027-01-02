@@ -8,6 +8,8 @@ use crate::reading::Term;
 use crate::registry::Type;
 use crate::term::TermKind;
 
+use super::searching::Sought;
+
 /// One page of the site, before it is drawn.
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
@@ -21,6 +23,8 @@ pub(crate) struct Page {
     pub(crate) template: Option<String>,
     pub(crate) term: Option<Term>,
     pub(crate) list: Option<Listed>,
+    /// What was looked for, on the page of the search.
+    pub(crate) sought: Option<Arc<Sought>>,
 }
 
 /// Which of the site's pages one is.
@@ -34,6 +38,8 @@ pub(crate) enum What {
     /// All entries of a type.
     Archive(Type),
     Term,
+    /// What a search found, or its form.
+    Search,
     /// An address where nothing is.
     Nothing,
     /// A page of the application's own, in the theme's frame.
@@ -109,6 +115,7 @@ impl Page {
             template: None,
             term: None,
             list: None,
+            sought: None,
         }
     }
 
@@ -121,6 +128,7 @@ impl Page {
             (What::Archive(_), _) => "archive",
             (What::Term, Some(term)) if term.kind == TermKind::Tag => "tag",
             (What::Term, _) => "category",
+            (What::Search, _) => "search",
             (What::Nothing, _) => "404",
             (What::Own, _) => "own",
         }
@@ -200,6 +208,7 @@ impl Page {
                 add(self.kind());
                 add("archive");
             }
+            (What::Search, _) => add("search"),
             (What::Nothing, _) => add("404"),
             (What::Entry | What::Own, _) => {}
         }
@@ -390,6 +399,7 @@ mod tests {
             "own",
             "paged",
             "posts",
+            "search",
             "tag",
         ];
         for name in ["search", "bar", "entry_list", "text"] {

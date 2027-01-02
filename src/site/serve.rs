@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use laravel::config::config;
-use laravel::http::header::{CACHE_CONTROL, HeaderValue, LOCATION};
+use laravel::http::header::{CACHE_CONTROL, HeaderValue, LOCATION, RETRY_AFTER};
 use laravel::http::{Middleware, Next, Request, StatusCode};
 use laravel::prelude::Response;
 use laravel::time::ToSpan;
@@ -19,6 +19,7 @@ use percent_encoding::percent_decode_str;
 
 use crate::entry::Entry;
 use crate::on_each;
+use crate::search::ASK_AGAIN_AFTER;
 
 use super::address::{page_in, page_of, plain};
 use super::assets::ASSETS;
@@ -31,6 +32,7 @@ use super::kept::{ASK_AGAIN, HTML, Kept};
 use super::mark;
 use super::page::{Page, What};
 use super::places::{for_this_visit, is_for_each_visit};
+use super::searching::{self, Typed};
 use super::shelf::{Come, Shelf, Turn, arrival};
 use super::visitor::{has_cookie, in_its_session};
 
@@ -133,6 +135,9 @@ impl<U: AdminUser> Middleware for Answers<U> {
             laravel::abort!(404);
         }
         let address = Address::of(&request);
+        if let Some(typed) = Typed::at(&address.written, request.uri().query(), &engine) {
+            return looked_for::<U>(&engine, &address, typed, request, next).await;
+        }
         // While somebody works on the theme, each visit shows what they wrote last. And a page that has the nonce of one
         // answer's content security policy in it is right for that answer alone.
         let is_kept = !engine.files.can_change() && csp_nonce().is_none();
@@ -148,7 +153,7 @@ impl<U: AdminUser> Middleware for Answers<U> {
         };
         let asks_who = !kept.editable.is_empty() && has_cookie(request.headers(), &engine.session);
         if asks_who || kept.for_each_visit.is_some() {
-            return for_this_visitor::<U>(&engine, &address, &kept, asks_who, request, next).await;
+            return for_this_visitor::<U>(&engine, Again::Look(&address), &kept, asks_who, request, next).await;
         }
 
         Ok(if is_kept {
@@ -157,6 +162,42 @@ impl<U: AdminUser> Middleware for Answers<U> {
             kept.send_to_one(kept.text().to_owned(), request.headers())
         })
     }
+}
+
+/// What is found for `typed`, for whoever asked and for nobody else: nothing of it is kept, here or on the way.
+async fn looked_for<U: AdminUser>(
+    engine: &Arc<Engine>,
+    address: &Address,
+    typed: Typed,
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    let (shelf, mark) = if engine.files.can_change() {
+        (None, 0)
+    } else {
+        (Some(on_each::here::<Shelf>().await?), mark::now().await?)
+    };
+    let facts = facts_of(engine, shelf.as_deref(), &address.locale, mark).await?;
+    let page = match searching::found(&facts, typed).await? {
+        Found::Page(page) => page,
+        _ => Page::nothing().into(),
+    };
+    let is_busy = page.sought.as_ref().is_some_and(|sought| sought.busy);
+    let other = other_origin(&request, engine);
+    let drawn = Arc::new(as_drawn(&facts, Page::clone(&page), Viewer::Everybody, other.as_deref()).await?);
+    let asks_who = !drawn.editable.is_empty() && has_cookie(request.headers(), &engine.session);
+    let mut answer = if asks_who || drawn.for_each_visit.is_some() {
+        let again = Again::Draw(&facts, page);
+
+        for_this_visitor::<U>(engine, again, &drawn, asks_who, request, next).await?
+    } else {
+        drawn.send_to_one(drawn.text().to_owned(), request.headers())
+    };
+    if is_busy {
+        answer.headers_mut().insert(RETRY_AFTER, ASK_AGAIN_AFTER);
+    }
+
+    Ok(answer)
 }
 
 /// The file that `request` asks for by an address of the theme's files.
@@ -287,10 +328,10 @@ async fn found(facts: &Facts, address: &Address) -> laravel::Result<Found> {
 
 /// `page`, drawn for `viewer`, with all that is said of it beside its text.
 async fn as_drawn(facts: &Arc<Facts>, page: Page, viewer: Viewer, other: Option<&str>) -> laravel::Result<Kept> {
-    let status = if matches!(page.what, What::Nothing) {
-        StatusCode::NOT_FOUND
-    } else {
-        StatusCode::OK
+    let status = match (&page.what, &page.sought) {
+        (What::Nothing, _) => StatusCode::NOT_FOUND,
+        (What::Search, Some(sought)) if sought.busy => StatusCode::TOO_MANY_REQUESTS,
+        _ => StatusCode::OK,
     };
     let has_pages = page.list.is_some();
     let Drawn { html, drawing } = draw(facts, page, viewer, other).await?;
@@ -304,11 +345,19 @@ async fn as_drawn(facts: &Arc<Facts>, page: Page, viewer: Viewer, other: Option<
     Ok(kept)
 }
 
+/// How a page that everybody sees is drawn again for one of them.
+enum Again<'a> {
+    /// What is at its address now.
+    Look(&'a Address),
+    /// The page as it was found.
+    Draw(&'a Arc<Facts>, Box<Page>),
+}
+
 /// The page that everybody sees, `kept`, as whoever asks for it now sees it: with its Edit links, for somebody who may use
 /// them, and with the parts that are drawn for every visit.
 async fn for_this_visitor<U: AdminUser>(
     engine: &Arc<Engine>,
-    address: &Address,
+    again: Again<'_>,
     kept: &Arc<Kept>,
     asks_who: bool,
     request: Request,
@@ -316,6 +365,7 @@ async fn for_this_visitor<U: AdminUser>(
 ) -> laravel::Result<Response> {
     let asked = request.headers().clone();
     let other = other_origin(&request, engine);
+    let is_kept = matches!(again, Again::Look(_));
 
     in_its_session::<U, _>(request, next, async |visit| {
         let forms = match &visit {
@@ -324,12 +374,20 @@ async fn for_this_visitor<U: AdminUser>(
         };
         let mut page = Arc::clone(kept);
         if !forms.is_empty() {
-            let facts = facts_of(engine, None, &address.locale, kept.mark).await?;
+            let (facts, found) = match again {
+                Again::Look(address) => {
+                    let facts = facts_of(engine, None, &address.locale, kept.mark).await?;
+                    let found = found(&facts, address).await?;
+
+                    (facts, found)
+                }
+                Again::Draw(facts, page) => (Arc::clone(facts), Found::Page(page)),
+            };
             // What was found a moment ago may be gone. They are shown what was there then.
-            if let Found::Page(found) = found(&facts, address).await? {
+            if let Found::Page(found) = found {
                 page = Arc::new(as_drawn(&facts, *found, Viewer::Editor(forms), other.as_deref()).await?);
             }
-        } else if kept.for_each_visit.is_none() {
+        } else if kept.for_each_visit.is_none() && is_kept {
             return Ok(kept.send(&asked));
         }
         let text = match &page.for_each_visit {

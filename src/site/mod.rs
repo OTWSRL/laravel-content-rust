@@ -31,6 +31,7 @@ mod places;
 mod public;
 mod reading;
 mod record;
+mod searching;
 mod serve;
 mod shelf;
 mod sitemap;

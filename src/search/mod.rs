@@ -17,8 +17,10 @@ use crate::kind::Kind;
 use crate::on_each;
 use crate::registry::RegistersContent;
 
+pub(crate) use found::PAGES;
 pub use found::{Matches, SearchFor, SearchResult, SearchResults, search_for};
 pub use piece::{Piece, PieceHeading};
+pub(crate) use places::ASK_AGAIN_AFTER;
 pub use places::SearchIsBusy;
 
 laravel::db::migrations!(fn migrations = "database/search");
@@ -31,14 +33,34 @@ laravel::db::migrations!(fn migrations = "database/search");
 #[derive(Debug, Clone, Default)]
 pub struct Search {
     without: Vec<Kind>,
+    /// Where its page is, where somebody has said so.
+    address: Option<String>,
 }
+
+/// Where the page of the search is on a site with a theme that says nothing else.
+const ADDRESS: &str = "/search";
 
 impl Search {
     /// A search of all that is public: posts, pages, and the types that were added and don't say
     /// [`searchable(false)`](crate::ContentType::searchable).
     #[must_use]
     pub const fn new() -> Self {
-        Self { without: Vec::new() }
+        Self {
+            without: Vec::new(),
+            address: None,
+        }
+    }
+
+    /// Has the page that a theme draws of the search at `address`, and not at `/search`. It comes before a page of that
+    /// name. A site without a theme has no such page.
+    ///
+    /// ```ignore
+    /// Search::new().at("/find")
+    /// ```
+    #[must_use]
+    pub fn at(mut self, address: impl Into<String>) -> Self {
+        self.address = Some(address.into());
+        self
     }
 
     /// Leaves out the entries of `kind`, posts or pages say. Nothing of them is kept for the search, and whoever asks for them
@@ -52,6 +74,11 @@ impl Search {
     /// Whether it finds entries of `kind`, as far as it was told itself.
     pub(crate) fn looks_in(&self, kind: Kind) -> bool {
         !self.without.contains(&kind)
+    }
+
+    /// Where its page is.
+    pub(crate) fn address(&self) -> &str {
+        self.address.as_deref().unwrap_or(ADDRESS)
     }
 
     /// Gives the application its table, has each change of an entry written into it, and gives it the command that fills it.

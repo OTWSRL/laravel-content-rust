@@ -27,6 +27,7 @@ use super::page::{Listing, Page, What};
 use super::picture::Picture;
 use super::places::{self, Place, ShownPage};
 use super::record::{Record, given, nothing};
+use super::searching;
 use super::source::Latest;
 use super::tree::{Node, Tree};
 
@@ -294,6 +295,7 @@ impl Drawing {
 
         match &self.page.what {
             What::Archive(of) => of.label.to_string(),
+            What::Search => searching::title(&self.facts.words, self.page.sought.as_deref()),
             What::Nothing => self.facts.words.text("Page not found").into_owned(),
             What::Front | What::Posts | What::Entry | What::Term | What::Own => {
                 self.facts.words.text("Latest posts").into_owned()
@@ -448,6 +450,16 @@ impl Drawing {
         }
 
         self.known().summaries.to(&entry.id).unwrap_or_default()
+    }
+
+    /// What a list shows of `entry`: what it is about, and where it was looked for, the piece around the words.
+    pub(crate) fn excerpt(&self, entry: &Brief) -> Value {
+        let sought = self.page.sought.as_ref();
+
+        match sought.and_then(|sought| sought.pieces.get(&entry.id)) {
+            Some(piece) => Value::from_safe_string(piece.clone()),
+            None => self.summary(entry).into(),
+        }
     }
 
     /// The picture with this id in the site's library.

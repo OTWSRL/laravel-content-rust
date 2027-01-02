@@ -26,6 +26,7 @@ use laravel::view::{TemplateError, View, view};
 
 use crate::entry::Kind;
 use crate::registry::{ContentType, Registry};
+use crate::search::Search;
 use crate::when::Zone;
 
 use super::address::Addresses;
@@ -60,8 +61,7 @@ impl CheckTheme {
             return Ok(1);
         }
         let engine = laravel::resolve::<Engine>().await?;
-        let types = registry.added().iter().map(|of| ContentType::clone(of)).collect();
-        let check = Check::of(&engine.theme, &engine.files, Zone::of_application(), Some(types));
+        let check = Check::of(&engine.theme, &engine.files, Zone::of_application(), Some(&registry));
         let check = check.map_err(laravel::Error::msg)?;
         let report = check.run().await.map_err(laravel::Error::msg)?;
 
@@ -271,6 +271,9 @@ struct Check {
     types: Vec<ContentType>,
     /// Those that only the theme knows of: it has templates for them, and the site has no such type.
     types_of_others: Vec<ContentType>,
+    /// The search of the site, or one that is made up with the rest: where there is no site, and where the theme has a template
+    /// for it.
+    search: Option<Search>,
     heard: Arc<OnceLock<Besides>>,
     pages: usize,
     mistakes: Vec<Mistake>,
@@ -280,13 +283,19 @@ struct Check {
 }
 
 impl Check {
-    /// The check of `theme`, whose files are `files`, for a site in `zone` with these `types` of content, or for none.
-    fn of(theme: &Theme, files: &Files, zone: Zone, types: Option<Vec<ContentType>>) -> Result<Self, String> {
+    /// The check of `theme`, whose files are `files`, for a site in `zone` that has what is in `registry`, or for none.
+    fn of(theme: &Theme, files: &Files, zone: Zone, registry: Option<&Registry>) -> Result<Self, String> {
         let folder = files.folder().ok_or(
             "A theme is checked in its folder, and it isn't read there: the folder is gone, or `APP_DEBUG` is off.",
         )?;
         let folder = Folder::read(folder, &config().app.base_path);
+        let types: Option<Vec<ContentType>> =
+            registry.map(|registry| registry.added().iter().map(|of| ContentType::clone(of)).collect());
         let of_the_theme = types_in(&folder, types.as_deref());
+        let has_a_template = folder.templates.contains_key("search.html");
+        let search = registry
+            .and_then(|registry| registry.search.clone())
+            .or_else(|| (registry.is_none() || has_a_template).then(Search::new));
         let (types, types_of_others) = match types {
             Some(types) => (types, of_the_theme),
             None => (of_the_theme, Vec::new()),
@@ -299,6 +308,7 @@ impl Check {
             zone,
             types,
             types_of_others,
+            search,
             heard: Arc::default(),
             pages: 0,
             mistakes: Vec::new(),
@@ -310,11 +320,15 @@ impl Check {
     async fn run(mut self) -> Result<Report, String> {
         let locale = laravel::lang::locale();
         let definition = self.theme.definition(&self.files)?;
-        let scenes = Scene::all(&self.site(&self.types)?, &locale, &self.zone)?;
+        let mut scenes = Scene::all(&self.site(&self.types, self.search.as_ref())?, &locale, &self.zone)?;
+        if self.search.is_some() {
+            let without = self.site(&self.types, None)?;
+            scenes.push(Scene::without_a_search(&without, &locale, &self.zone)?);
+        }
         let [first, rest @ ..] = &scenes[..] else {
             return Err("there is nothing to draw the theme with".to_owned());
         };
-        let of_others = self.site(&[&self.types[..], &self.types_of_others].concat())?;
+        let of_others = self.site(&[&self.types[..], &self.types_of_others].concat(), self.search.as_ref())?;
         let of_others = Scene::all(&of_others, &locale, &self.zone)?.swap_remove(0);
 
         let mut pages: Vec<(&Scene, Sample)> = Vec::new();
@@ -337,6 +351,8 @@ impl Check {
             };
             pages.extend(samples.into_iter().map(|sample| (scene, sample)));
         }
+        // The last, so that a mistake of every list is said of one that every site has.
+        pages.extend(first.a_search().into_iter().map(|sample| (first, sample)));
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for (scene, sample) in pages {
             match template_for(&sample.page) {
@@ -367,12 +383,13 @@ impl Check {
         })
     }
 
-    /// The site that the theme is drawn for, with these `types` besides posts and pages.
-    fn site(&self, types: &[ContentType]) -> Result<Arc<Engine>, String> {
+    /// The site that the theme is drawn for, with these `types` besides posts and pages, and with this `search`.
+    fn site(&self, types: &[ContentType], search: Option<&Search>) -> Result<Arc<Engine>, String> {
         let mut registry = Registry::default();
         for of in types {
             registry.add(of.clone());
         }
+        registry.search = search.cloned();
         let config = config();
         let addresses = Addresses::of(&config, &registry)?;
 
@@ -570,13 +587,9 @@ impl Check {
 
     /// What is worth knowing and no mistake.
     fn note(&mut self, taken: &BTreeSet<String>, definition: &super::definition::Definition) {
-        /// One that is for a page that no site has yet.
-        const TO_COME: &str = "search.html";
-
         let (named, makes_a_name) = self.folder.named_by_others();
         for (name, template) in &self.folder.templates {
-            let is_used =
-                taken.contains(name) || named.contains(name) || definition.templates.has(name) || name == TO_COME;
+            let is_used = taken.contains(name) || named.contains(name) || definition.templates.has(name);
             if !is_used && !makes_a_name {
                 self.notes.push(format!(
                     "{}: no page takes this template, and no other names it",
@@ -590,7 +603,7 @@ impl Check {
                 of.key
             ));
         }
-        let left_over = self.folder.words_left_over();
+        let left_over = self.folder.words_left_over(self.search.is_some());
         self.notes.extend(left_over);
     }
 }

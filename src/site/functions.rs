@@ -8,13 +8,15 @@ use laravel::view::minijinja::{Error, State};
 
 use crate::entry::Kind;
 
+use super::address::list_of;
 use super::callable::{Wrong, function};
 use super::drawing::{Drawing, MOST};
 use super::given::{self, pagination};
-use super::head::{head, list_of};
+use super::head::head;
 use super::picture::image;
 use super::places::Place;
 use super::record::{given, mistake, nothing};
+use super::searching;
 use super::source::Latest;
 use super::words::fill_in;
 
@@ -107,8 +109,7 @@ pub(crate) fn names(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
                 .as_ref()
                 .map_or_else(nothing, |term| given(given::Filed::of(drawing, term))),
         ),
-        // The site has no search yet.
-        ("search", nothing()),
+        ("search", searching::given(drawing)),
     ]
 }
 
