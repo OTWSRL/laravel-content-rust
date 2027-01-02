@@ -24,7 +24,7 @@ page.html: the text of the entry isn't on its page. Write `{{ entry.body }}` whe
 single.html: a link or a button has no words: nobody sees or hears what it is for. Write some into it, give its picture an `alt`, or give it an `aria-label`. Where it has nothing to show, leave it out (on a post with a few words: `<a class="picture" href="/blog/entry-1000">`)
 single.html:4: the title of an entry is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on a post that has everything)
 single.html:5: the `alt` of a picture stands in an attribute and ends it. Put the attribute between quotes, and leave out `|safe` (on a post that has everything)
-single.html:6: `entry` has no `nmae`. It has: author, body, categories, children, date, edit_url, excerpt, has_excerpt, headings, id, image, next, previous, slug, tags, title, type, updated, url
+single.html:6: `entry` has no `nmae`. It has: author, body, categories, children, date, edit_url, excerpt, has_excerpt, headings, id, image, next, previous, slug, tags, title, type, type_title, updated, url
 single.html:8: there is no `{{ after_entry() }}`. What the packages of the site put behind the text of an entry has no place without it. Write it behind `{{ entry.body }}` (on a post with a few words)
 tag.html:5: this can't be read as a template: unknown statement endblock. Each `{% if %}` has an `{% endif %}`, each `{% for %}` an `{% endfor %}` and each `{% block %}` an `{% endblock %}`, and here one is missing or too many
 wide.html:4: `{{ after_entry() }}` stands at the wrong place. Write it behind `{{ entry.body }}` (on a page that has everything and this template)

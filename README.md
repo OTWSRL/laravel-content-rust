@@ -1442,7 +1442,7 @@ The templates are written as all templates of the framework are, and each of the
 | --- | --- |
 | `site` | `title`, `tagline`, `logo`, `url`, `posts_url`, `feed_url`, `language`, `direction`, `year` |
 | `here` | `kind`, `title`, `url`, `classes`, `breadcrumbs`, `tree` |
-| `entry`, and each of `entries` | `title`, `url`, `body`, `excerpt`, `image`, `date`, `updated`, `author`, `categories`, `tags`, `previous`, `next`, `children`, `headings`, `edit_url` and a few more |
+| `entry`, and each of `entries` | `title`, `url`, `body`, `excerpt`, `image`, `date`, `updated`, `author`, `categories`, `tags`, `type`, `type_title`, `previous`, `next`, `children`, `headings`, `edit_url` and a few more |
 | `pagination` | `current`, `last`, `total`, `previous`, `next`, `pages` |
 | `term` | `name`, `url`, `description`, `slug`, `kind`, `children` |
 | `menus`, `theme` | each menu by its place in `theme.json`, and each setting by its name |

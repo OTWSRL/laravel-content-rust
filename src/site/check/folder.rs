@@ -18,6 +18,9 @@ use super::super::words::Words;
 use super::Mistake;
 use super::template::{Gives, Template};
 
+/// What posts and pages are called. A theme may have words for them, for `entry.type_title`, and needn't.
+const TYPES: [&str; 2] = ["Post", "Page"];
+
 /// Where an application has its own templates in the place of a theme's.
 const OF_THE_SITE: &str = "resources/views/vendor/theme";
 
@@ -308,10 +311,10 @@ impl Folder {
             if !missing.is_empty() {
                 notes.push(format!("{path} doesn't have {}", in_quotes(&missing)));
             }
-            let months = names_of_a_date();
+            let known = names_of_a_date();
             let left: Vec<&String> = words
                 .keys()
-                .filter(|text| !asked.contains(*text) && !months.contains(*text))
+                .filter(|text| !asked.contains(*text) && !known.contains(*text) && !TYPES.contains(&text.as_str()))
                 .collect();
             if !left.is_empty() {
                 notes.push(format!("{path} has {}, which no template asks for", in_quotes(&left)));

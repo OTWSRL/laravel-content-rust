@@ -36,6 +36,8 @@ term: {{ term.name }} | {{ term.url }} | {{ term.slug }} | {{ term.kind }} | {{ 
 {% endif -%}
 {% for entry in entries %}listed: {{ entry.title }} > {{ entry.url }} | {{ entry.author }} | {{ entry.date("%Y-%m-%d") }} | {{ entry.excerpt }} |{% for category in entry.categories %} {{ category.name }}{% endfor %}{% if entry.edit_url %} | edit {{ entry.edit_url }}{% endif %}
 {% endfor -%}
+{% if entries %}types: {% for entry in entries %}[{{ entry.type_title }}]{% endfor %}
+{% endif -%}
 {% if search -%}
 search: {{ search.url }} | {{ search.text }} | {{ search.type }} | {{ search.busy }}
 {% endif -%}

@@ -1013,6 +1013,8 @@ async fn the_words_of_a_site_are_in_its_language() -> laravel::Result<()> {
             line(&home, "words"),
             "Ältere Beiträge | Von &lt;Ada&gt; | 1 Beitrag | 2 Beiträge"
         );
+        // What the type of an entry is called is among them.
+        assert_eq!(line(&home, "types"), "[Beitrag]");
         let nothing = app.get("/nirgends").await.text();
         assert!(nothing.contains("<title>Seite nicht gefunden"), "{nothing}");
 

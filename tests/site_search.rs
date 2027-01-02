@@ -57,7 +57,7 @@ async fn what_was_found_stands_on_a_page_of_the_theme() -> laravel::Result<()> {
         "content_site_search",
         (probe(), Search::new()),
         // The second has no address, so nobody could open what is found of it.
-        [nested_docs(), ContentType::new("notes", "Notes")],
+        [nested_docs().singular("Doc"), ContentType::new("notes", "Notes")],
         async |app, ada| {
             under(Kind::own("notes"), ada, "Warm water, noted", None).await?;
             post(
@@ -86,6 +86,7 @@ async fn what_was_found_stands_on_a_page_of_the_theme() -> laravel::Result<()> {
                 "{page}"
             );
             assert!(page.contains("Warm water > /docs/care/warm-water |"), "{page}");
+            assert_eq!(line(&page, "types"), "[Doc][Post]");
             assert!(line(&page, "pagination").starts_with("1 of 1, 2 in all |"), "{page}");
             assert!(page.contains("<body class=\"search\">"), "{page}");
             assert!(
