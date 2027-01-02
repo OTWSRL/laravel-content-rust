@@ -14,7 +14,7 @@ mod common;
 use common::menus::{
     at_the_places, entry, front, id_in, kept, link, opened, send, shown_at, stored, term, unknown, word,
 };
-use common::site::{changes, drawn_by, html, probe, said};
+use common::site::{Statements, changes, drawn_by, html, probe, said};
 use common::types::{doc, nested_docs, under};
 use common::{
     LeadsIntoItsForm, account_as, add_category, bulk, enter, moment, notice, people, plant, role_with,
@@ -368,10 +368,12 @@ async fn nobody_puts_into_a_menu_what_they_are_not_shown(app: Application) -> la
     Ok(())
 }
 
+/// They are refused at the door: nothing of the menus is asked for or held.
 #[laravel::test(app = create)]
 async fn whoever_lost_the_right_while_they_worked_changes_nothing(app: Application) -> laravel::Result<()> {
     people().await?;
     let id = stored("Main", &["top"], &[front()]).await?;
+    let statements = Statements::listen();
     for name in ["Eve", "Art", "Sue"] {
         let session = enter(&app, name).await;
         for answered in [
@@ -387,6 +389,8 @@ async fn whoever_lost_the_right_while_they_worked_changes_nothing(app: Applicati
             answered.assert_forbidden();
         }
     }
+    let asked = statements.take();
+    assert!(!asked.iter().any(|sql| sql.contains("content_")), "{asked:#?}");
     let signed_out = app
         .post("/admin/nav-menus")
         .header("accept", "application/json")

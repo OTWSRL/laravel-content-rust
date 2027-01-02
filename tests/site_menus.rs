@@ -332,30 +332,47 @@ async fn what_visitors_cannot_see_is_not_there_and_what_stands_below_it_takes_it
     )
     .await?;
     let whole_menu = "[Child > /docs/parent/child[Below > /below[Further > /further]]][Last > /last]";
-    let without_it = "[Below > /below[Further > /further]][Last > /last]";
+    let without_child = "[Below > /below[Further > /further]][Last > /last]";
+    let without_last = "[Child > /docs/parent/child[Below > /below[Further > /further]]]";
     assert_eq!(now_at_the_top(&app).await?, whole_menu);
 
     let later = laravel::now().timestamp().checked_add(2.hours())?;
-    for (id, hidden, back) in [
-        (child, values! { status: "draft" }, values! { status: "publish" }),
-        (child, values! { status: "pending" }, values! { status: "publish" }),
+    let hidden_by_itself = [
+        (values! { status: "draft" }, values! { status: "publish" }),
+        (values! { status: "pending" }, values! { status: "publish" }),
         (
-            child,
             values! { status: "trash", trashed_status: "publish" },
             values! { status: "publish", trashed_status: None::<String> },
         ),
+        (values! { published_at: later }, values! { published_at: moment(THEN) }),
+        // A row that this version doesn't know.
+        (values! { status: "hidden" }, values! { status: "publish" }),
+    ];
+    // Of one that stands under another and of one that stands under none: the first is looked up with those above it.
+    let of_both = [(child, without_child), (last, without_last)]
+        .into_iter()
+        .flat_map(|(id, without_it)| {
+            let each = hidden_by_itself.iter();
+
+            each.map(move |(hidden, back)| (id, hidden.clone(), back.clone(), without_it))
+        });
+    let of_the_child = [
+        // An entry is found under those above it, so it isn't there while one of them isn't.
+        (
+            parent,
+            values! { status: "draft" },
+            values! { status: "publish" },
+            without_child,
+        ),
+        // A type that this application doesn't have.
         (
             child,
-            values! { published_at: later },
-            values! { published_at: moment(THEN) },
+            values! { type: "event" },
+            values! { type: "docs" },
+            without_child,
         ),
-        // An entry is found under those above it, so it isn't there while one of them isn't.
-        (parent, values! { status: "draft" }, values! { status: "publish" }),
-        // A type that this application doesn't have.
-        (child, values! { type: "event" }, values! { type: "docs" }),
-        // A row that this version doesn't know.
-        (child, values! { status: "hidden" }, values! { status: "publish" }),
-    ] {
+    ];
+    for (id, hidden, back, without_it) in of_both.chain(of_the_child) {
         let said = format!("{hidden:?}");
         set(id, hidden).await?;
         assert_eq!(now_at_the_top(&app).await?, without_it, "{said}");
@@ -366,7 +383,7 @@ async fn what_visitors_cannot_see_is_not_there_and_what_stands_below_it_takes_it
         .filter(col("id").eq(child))
         .delete()
         .await?;
-    assert_eq!(now_at_the_top(&app).await?, without_it, "gone by a query");
+    assert_eq!(now_at_the_top(&app).await?, without_child, "gone by a query");
 
     Ok(())
 }
