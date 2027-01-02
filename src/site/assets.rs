@@ -16,6 +16,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 
 use super::packed::{Packed, is_had, is_worth_it, varies};
+use super::style::{end_of_text, is_a_letter_before, starts_with, without_comments};
 use super::theme::{Files, is_plain};
 
 /// Where the theme's files are on the site. It is where the framework has the files of a package, so a site can put one of its
@@ -95,10 +96,9 @@ impl Assets {
         }
         let content = self.files.read(&format!("{FOLDER}/{path}"))?;
         let content = match std::str::from_utf8(&content) {
-            // A style may name another one, and that one the first: after three steps the names stay as they are written.
-            Ok(style) if is_a_style(path) && deep < 3 => match self.with_versions(path, style, deep) {
-                Some(style) => Cow::Owned(style.into_bytes()),
-                None => content,
+            Ok(style) if is_a_style(path) => match self.as_sent(path, style, deep) {
+                Cow::Owned(style) => Cow::Owned(style.into_bytes()),
+                Cow::Borrowed(_) => content,
             },
             _ => content,
         };
@@ -117,6 +117,24 @@ impl Assets {
             tag: HeaderValue::from_str(&format!("W/\"{version}\"")).ok()?,
             version,
         })
+    }
+
+    /// The style sheet `path`, which says `style`, as a browser is sent it: with the version of each file that it names, and
+    /// without its comments. Whoever works on the theme finds the file in the browser as they wrote it.
+    fn as_sent<'a>(&self, path: &str, style: &'a str, deep: usize) -> Cow<'a, str> {
+        let style = if self.files.can_change() {
+            Cow::Borrowed(style)
+        } else {
+            without_comments(style)
+        };
+        // A style may name another one, and that one the first: after three steps the names stay as they are written.
+        let named = if deep < 3 {
+            self.with_versions(path, &style, deep)
+        } else {
+            None
+        };
+
+        named.map_or(style, Cow::Owned)
     }
 
     /// `style` with the version of each file behind the address by which it names it, or `None` where it names none.
@@ -210,31 +228,6 @@ pub(crate) fn addresses_in(style: &str) -> Vec<(usize, &str)> {
     }
 
     found
-}
-
-fn starts_with(text: &str, with: &str) -> bool {
-    text.get(..with.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(with))
-}
-
-fn is_a_letter_before(style: &str, at: usize) -> bool {
-    style[..at].ends_with(|before: char| before.is_ascii_alphanumeric() || before == '-' || before == '_')
-}
-
-/// How much of `text` belongs to a text that `quote` ends, with the quote.
-fn end_of_text(text: &str, quote: u8) -> usize {
-    let mut escaped = false;
-    for (at, byte) in text.bytes().enumerate() {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'\n' => return at,
-            _ if byte == quote => return at + 1,
-            _ => {}
-        }
-    }
-
-    text.len()
 }
 
 /// An address in a style sheet.

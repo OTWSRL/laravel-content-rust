@@ -36,6 +36,7 @@ mod shelf;
 mod sitemap;
 mod source;
 mod stored;
+mod style;
 mod template_box;
 mod theme;
 mod tree;

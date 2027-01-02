@@ -1453,6 +1453,9 @@ The templates are written as all templates of the framework are, and each of the
   `a_visitor_is_told_nothing_of_it_and_the_log_everything`). One in `theme.json` stops the application as it starts, and says the
   line and what to write (`a_mistake_in_theme_json_stops_the_start`).
 - **What a template doesn't ask for isn't read from the database.** A list that prints no author asks for none.
+- **The files in `assets` are sent compressed, and a style sheet without its comments**
+  (`a_style_is_sent_compressed_and_without_its_comments`). One that begins with `/*!` stays. With `APP_DEBUG=true` a browser is
+  given the file as it is.
 - **The head is complete** with `head()`: title and description, the address that search engines keep, what a shared link shows,
   the feed, the icon, and a CSS variable for each colour of `theme.json`
   (`the_head_says_what_search_engines_and_shared_links_need`).
