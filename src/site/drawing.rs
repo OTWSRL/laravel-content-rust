@@ -19,6 +19,7 @@ use crate::reading::Term;
 use crate::term::TermKind;
 
 use super::answers::Answers;
+use super::callable::Said;
 use super::facts::Facts;
 use super::given::{self, Side};
 use super::html::{self, Body};
@@ -124,6 +125,8 @@ pub(crate) struct Drawing {
     pub(crate) head: OnceLock<Result<String, String>>,
     /// The page as other packages are told of it.
     shown: OnceLock<ShownPage>,
+    /// What is wrong in a template, where the engine has no words for it.
+    pub(crate) said: Said,
 }
 
 impl std::fmt::Debug for Drawing {
@@ -149,6 +152,7 @@ impl Drawing {
             editable: Mutex::default(),
             head: OnceLock::new(),
             shown: OnceLock::new(),
+            said: Said::default(),
         })
     }
 

@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use laravel::view::View;
-use laravel::view::minijinja::value::{Kwargs, Rest, Value};
+use laravel::view::minijinja::value::{Kwargs, Rest, Value, from_args};
 use laravel::view::minijinja::{Error, State};
 
 use crate::entry::Kind;
 
+use super::callable::{Wrong, function};
 use super::drawing::{Drawing, MOST};
 use super::given::{self, pagination};
 use super::head::{head, list_of};
@@ -23,11 +24,12 @@ const TAGS: u64 = 45;
 /// What belongs to one visitor, which a page that is kept for everybody can't have in it.
 const OF_ONE_VISITOR: [&str; 6] = ["session", "csrf_token", "csrf_field", "old", "error", "errors"];
 
-/// `view` with all that a template of the theme is given to draw `drawing`.
-pub(crate) fn with_everything(view: View, drawing: &Arc<Drawing>) -> View {
-    let mut view = view.with_value("image", Value::from_function(image));
+/// `view` with all that a template of the theme is given to draw `drawing`. What is in the data of `view` already stays.
+pub(crate) fn with_everything(mut view: View, drawing: &Arc<Drawing>) -> View {
     for (name, value) in names(drawing).into_iter().chain(functions(drawing)) {
-        view = view.with_value(name, value);
+        if view.data().get(name).is_none() {
+            view = view.with_value(name, value);
+        }
     }
 
     view
@@ -115,63 +117,97 @@ fn functions(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
     let here = || Arc::clone(drawing);
     let (for_head, for_latest, for_categories, for_tags) = (here(), here(), here(), here());
     let (for_whole, for_asset, for_words, for_numbers) = (here(), here(), here(), here());
+    let said = &drawing.said;
 
     vec![
-        ("head", Value::from_function(move || head(&for_head))),
-        ("foot", place(drawing, Place::Foot)),
-        ("before_entry", place(drawing, Place::BeforeEntry)),
-        ("after_entry", place(drawing, Place::AfterEntry)),
-        (
-            "latest",
-            Value::from_function(move |most: u64, which: Kwargs| latest(&for_latest, most, which)),
-        ),
-        ("categories", Value::from_function(move || for_categories.categories())),
-        (
-            "tags",
-            Value::from_function(move |most: Option<u64>| for_tags.tags(most.unwrap_or(TAGS))),
-        ),
-        (
-            "absolute",
-            Value::from_function(move |address: &str| for_whole.facts.engine.addresses.absolute(address)),
-        ),
-        (
-            "asset",
-            Value::from_function(move |path: &str| for_asset.facts.engine.assets.url(path).map_err(mistake)),
-        ),
-        (
-            "__",
-            Value::from_function(move |text: &str, values: Kwargs| -> Result<String, Error> {
-                Ok(fill_in(&for_words.facts.words.text(text), &given_by_name(&values)?))
-            }),
-        ),
-        (
-            "trans_choice",
-            Value::from_function(
-                move |count: Value, one: &str, many: &str, values: Kwargs| -> Result<String, Error> {
-                    if !count.is_number() {
-                        return Err(mistake(format!(
-                            "`trans_choice` needs a number to count by, not {}",
-                            count.kind()
-                        )));
-                    }
-                    let said = for_numbers.facts.words.counted(&count.to_string(), one, many);
+        function("image", IMAGE, said, |given| {
+            let (picture, how): (Value, Kwargs) = from_args(given)?;
 
-                    Ok(fill_in(&said, &given_by_name(&values)?))
-                },
-            ),
+            image(&picture, &how)
+        }),
+        function("head", "`head()`", said, move |given| {
+            let () = from_args(given)?;
+
+            head(&for_head).map_err(Wrong::Told)
+        }),
+        place(drawing, "foot", "`foot()`", Place::Foot),
+        place(drawing, "before_entry", "`before_entry()`", Place::BeforeEntry),
+        place(drawing, "after_entry", "`after_entry()`", Place::AfterEntry),
+        function("latest", LATEST, said, move |given| {
+            let (most, which): (u64, Kwargs) = from_args(given)?;
+
+            latest(&for_latest, most, &which)
+        }),
+        function("categories", "`categories()`", said, move |given| {
+            let () = from_args(given)?;
+
+            Ok(for_categories.categories())
+        }),
+        function(
+            "tags",
+            "`tags(20)`, or `tags()` for those that are used most",
+            said,
+            move |given| {
+                let (most,): (Option<u64>,) = from_args(given)?;
+
+                Ok(for_tags.tags(most.unwrap_or(TAGS)))
+            },
         ),
-        (
-            "csp_nonce",
-            Value::from_function(|| laravel::view::csp_nonce().unwrap_or_default()),
-        ),
+        function("absolute", "`absolute(entry.url)`", said, move |given| {
+            let (address,): (&str,) = from_args(given)?;
+
+            Ok(for_whole.facts.engine.addresses.absolute(address).into())
+        }),
+        function("asset", "`asset(\"theme.css\")`", said, move |given| {
+            let (path,): (&str,) = from_args(given)?;
+
+            for_asset
+                .facts
+                .engine
+                .assets
+                .url(path)
+                .map(Value::from)
+                .map_err(Wrong::told)
+        }),
+        function("__", WORDS, said, move |given| {
+            let (text, values): (&str, Kwargs) = from_args(given)?;
+
+            Ok(fill_in(&for_words.facts.words.text(text), &given_by_name(&values)?).into())
+        }),
+        function("trans_choice", COUNTED, said, move |given| {
+            let (count, one, many, values): (Value, &str, &str, Kwargs) = from_args(given)?;
+            if !count.is_number() {
+                return Err(Wrong::Written);
+            }
+            let said = for_numbers.facts.words.counted(&count.to_string(), one, many);
+
+            Ok(fill_in(&said, &given_by_name(&values)?).into())
+        }),
+        function("csp_nonce", "`csp_nonce()`", said, |given| {
+            let () = from_args(given)?;
+
+            Ok(laravel::view::csp_nonce().unwrap_or_default().into())
+        }),
     ]
 }
 
-/// The function that prints what other packages put at `place`.
-fn place(drawing: &Arc<Drawing>, place: Place) -> Value {
-    let drawing = Arc::clone(drawing);
+const IMAGE: &str = "`image(entry.image)`, and after the picture `sizes`, `class`, `eager` and `alt` by name: \
+                     `image(entry.image, class=\"wide\")`";
+const LATEST: &str =
+    "`latest(3)`, and after the number `category`, `tag` or `type` by name: `latest(3, category=\"news\")`";
+const WORDS: &str =
+    "`__(\"Older posts\")`, and after the words what is put into them by name: `__(\"By :name\", name=entry.author)`";
+const COUNTED: &str = "`trans_choice(pagination.total, \":count post\", \":count posts\")`: the number first";
 
-    Value::from_function(move || Value::from_safe_string(drawing.parts(place)))
+/// The function `name` that prints what other packages put at `place`.
+fn place(drawing: &Arc<Drawing>, name: &'static str, written: &'static str, place: Place) -> (&'static str, Value) {
+    let here = Arc::clone(drawing);
+
+    function(name, written, &drawing.said, move |given| {
+        let () = from_args(given)?;
+
+        Ok(Value::from_safe_string(here.parts(place)))
+    })
 }
 
 /// What was given by name, each as it is printed.
@@ -194,20 +230,12 @@ fn given_by_name(values: &Kwargs) -> Result<Vec<(&str, String)>, Error> {
 }
 
 /// `latest(3, category="news")`.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the template engine hands them over by value"
-)]
-fn latest(drawing: &Arc<Drawing>, most: u64, which: Kwargs) -> Result<Value, Error> {
+fn latest(drawing: &Arc<Drawing>, most: u64, which: &Kwargs) -> Result<Value, Wrong> {
     let (category, tag): (Option<String>, Option<String>) = (which.get("category")?, which.get("tag")?);
     let kind: Option<&str> = which.get("type")?;
-    which.assert_all_used().map_err(|error| {
-        mistake(format!(
-            "`latest` takes a number, and then `category`, `tag` and `type`: {error}"
-        ))
-    })?;
+    which.assert_all_used()?;
     if most > MOST {
-        return Err(mistake(format!(
+        return Err(Wrong::told(format!(
             "`latest({most})` is too many for one page: {MOST} are the most"
         )));
     }
@@ -221,14 +249,13 @@ fn latest(drawing: &Arc<Drawing>, most: u64, which: Kwargs) -> Result<Value, Err
 
             *known.iter().find(|kind| kind.name() == name).ok_or_else(|| {
                 let names = super::definition::listed(known.iter().map(|kind| kind.name()));
-                mistake(format!("the site has no type of content `{name}`. It has: {names}"))
+                Wrong::told(format!("the site has no type of content `{name}`. It has: {names}"))
             })?
         }
     };
     if kind != Kind::Post && (category.is_some() || tag.is_some()) {
-        return Err(mistake(
-            "only posts are in categories and have tags: leave out `category` and `tag`, or `type`",
-        ));
+        let why = "only posts are in categories and have tags: leave out `category` and `tag`, or `type`";
+        return Err(Wrong::told(why));
     }
 
     Ok(drawing.latest(&Latest {

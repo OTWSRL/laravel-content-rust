@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use laravel::view::view;
+use laravel::view::{View, view};
 
 use super::drawing::{Drawing, Viewer};
 use super::facts::Facts;
@@ -42,14 +42,23 @@ pub(crate) async fn draw(
     if let Some(other) = other_origin {
         view = at_its_own_address(view, other, &facts.engine.addresses.absolute(""));
     }
+    let html = in_rounds(&view, &drawing).await?;
+
+    Ok(Drawn { html, drawing })
+}
+
+/// Draws `view` again and again until `drawing` has all that is printed in it.
+pub(crate) async fn in_rounds(view: &View, drawing: &Drawing) -> laravel::Result<String> {
     for _ in 0..ROUNDS {
         // What goes wrong while something is still missing may be right once it is there.
         let html = view.render();
         if !drawing.load().await? {
-            return Ok(Drawn {
-                html: html?.into_string(),
-                drawing,
-            });
+            return match (html, drawing.said.get()) {
+                (Ok(html), None) => Ok(html.into_string()),
+                (Ok(_), Some(said)) => Err(laravel::Error::msg(said.clone())),
+                (Err(error), Some(said)) => Err(error.context(said.clone())),
+                (Err(error), None) => Err(error),
+            };
         }
     }
 

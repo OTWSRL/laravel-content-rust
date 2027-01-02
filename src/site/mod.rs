@@ -4,6 +4,7 @@ mod address;
 mod answers;
 mod appearance;
 mod assets;
+mod callable;
 mod date;
 mod definition;
 mod draw;

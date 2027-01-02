@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use laravel::view::minijinja::value::{Kwargs, Object, Value};
-use laravel::view::minijinja::{Error, State};
 use otwdesign_admin::{Attachment, Size};
 
-use super::record::{Record, escaped, html, mistake, nothing, wrong};
+use super::callable::Wrong;
+use super::record::{Record, escaped, html, nothing, wrong};
 
 /// The file of a picture, for a template.
 #[derive(Debug)]
@@ -93,26 +93,15 @@ fn is_of_the_same_shape(size: &Size, (width, height): (u32, u32)) -> bool {
 }
 
 /// `image(entry.image, sizes="100vw", class="cover", eager=true, alt="")`.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the template engine hands them over by value"
-)]
-pub(crate) fn image(_: &State<'_, '_>, picture: Value, how: Kwargs) -> Result<Value, Error> {
+pub(crate) fn image(picture: &Value, how: &Kwargs) -> Result<Value, Wrong> {
     let (shown, class): (Option<&str>, Option<&str>) = (how.get("sizes")?, how.get("class")?);
     let (eager, alt): (Option<bool>, Option<&str>) = (how.get("eager")?, how.get("alt")?);
-    how.assert_all_used().map_err(|error| {
-        mistake(format!(
-            "`image` takes a picture, and then `sizes`, `class`, `eager` and `alt`: {error}"
-        ))
-    })?;
+    how.assert_all_used()?;
     if picture.is_none() {
         return Ok(html(""));
     }
     let Some(Picture(file)) = picture.downcast_object_ref::<Picture>() else {
-        return Err(mistake(format!(
-            "`image` takes a picture, such as `entry.image`, and was given {}",
-            picture.kind()
-        )));
+        return Err(Wrong::Written);
     };
 
     Ok(html(tag(file, shown, class, eager == Some(true), alt)))
@@ -156,8 +145,10 @@ fn in_a_list(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use laravel::view::minijinja::value::from_args;
     use laravel::view::minijinja::{Environment, context};
 
+    use super::super::callable::{Said, function};
     use super::*;
 
     fn size(name: &str, url: &str, width: u32, height: u32) -> Size {
@@ -186,7 +177,12 @@ mod tests {
 
     fn drawn(template: &str, file: Option<Attachment>) -> Result<String, String> {
         let mut environment = Environment::new();
-        environment.add_function("image", image);
+        let image = function("image", "`image(entry.image)`", &Said::default(), |given| {
+            let (picture, how): (Value, Kwargs) = from_args(given)?;
+
+            image(&picture, &how)
+        });
+        environment.add_global(image.0, image.1);
         environment.add_template("page.html", template).unwrap();
         let picture = Picture::of(file.map(Arc::new));
 
@@ -249,11 +245,11 @@ mod tests {
             ),
             (
                 "{{ image('photo.jpg') }}",
-                "`image` takes a picture, such as `entry.image`, and was given string",
+                "`image(\"photo.jpg\")` can't be understood. It is written `image(entry.image)`",
             ),
             (
                 "{{ image(picture, klass='x') }}",
-                "`image` takes a picture, and then `sizes`, `class`, `eager` and `alt`",
+                "`image(\u{2026}, klass=\"x\")` can't be understood",
             ),
         ] {
             let said = drawn(template, Some(photo())).unwrap_err();
