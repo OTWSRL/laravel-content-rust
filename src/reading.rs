@@ -14,7 +14,7 @@ use laravel::db::{self, Builder, Condition, Driver, Json, col};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::entry::{Entry, Kind, Loose, Narrowed, Published, TABLE, driver, of_kind, public_at};
+use crate::entry::{Entry, Kind, Loose, Narrowed, Published, driver, of_kind, public_at};
 use crate::term::{self, Category, MAX_DEPTH, MOST_ASKED, TAGS, TERMS, TermKind, Tree, called, in_order};
 use crate::terms::counted;
 use crate::{slug, suggest};
@@ -93,17 +93,23 @@ fn addressed(kind: TermKind) -> Builder {
         ])
 }
 
-/// Whether a published post has the tag.
+/// Whether a published post has the tag: the first of the tag's own links that leads to one. As an `exists` it made MySQL
+/// and MariaDB put the links of all published posts together, and SQLite without statistics go through those posts for each tag.
 fn on_a_published_post() -> Condition {
     let pivot = term::pivot();
+    let by_its_key = match driver() {
+        Some(Driver::Sqlite) => db::raw!("content_entries not indexed"),
+        _ => db::raw!("content_entries"),
+    };
+    let first = pivot
+        .of_entries()
+        .join(by_its_key, col("content_entries.id").eq(col(pivot.entry())))
+        .filter(col(pivot.tag()).eq(col("tags.id")))
+        .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp()))
+        .select([pivot.tag()])
+        .limit(1);
 
-    db::exists(
-        pivot
-            .of_entries()
-            .join(TABLE, col("content_entries.id").eq(col(pivot.entry())))
-            .filter(col(pivot.tag()).eq(col("tags.id")))
-            .filter(of_kind(Kind::Post) & public_at(laravel::now().timestamp())),
-    )
+    db::expr(first).is_not_null()
 }
 
 /// Those of the categories and tags `ids`, a query for keys, that have a page on the site, as [`find_term`] finds them. It is

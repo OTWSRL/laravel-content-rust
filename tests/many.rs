@@ -189,6 +189,25 @@ async fn the_newest_entries_of_a_tag_are_read_first(app: Application) -> laravel
     Ok(())
 }
 
+/// Whether a published post has a tag is asked of the tag's own links, and the first that says so is enough. Where it was
+/// an `exists`, SQLite went through 20,000 posts for each tag, and MySQL and MariaDB put the links of all of them together:
+/// fifty tags took 290, 94 and 64 ms, for half of one since.
+#[laravel::test(app = create)]
+async fn whether_a_tag_has_a_post_is_read_from_its_own_links(app: Application) -> laravel::Result<()> {
+    many_under_both(&app).await?;
+    let ran = heard();
+    assert!(otwdesign_content::find_term(TermKind::Tag, "rust").await?.is_some());
+    let sql = ran().pop().expect("a tag is looked for by a statement");
+    assert!(sql.contains("limit 1) is not null"), "{sql}");
+    if driver() == "sqlite" {
+        let steps = steps(&sql).await?;
+        let post = steps.iter().find(|step| step.contains("content_entries"));
+        assert!(post.is_some_and(|step| step.contains("PRIMARY KEY")), "{steps:#?}");
+    }
+
+    Ok(())
+}
+
 /// SQLite compiles a statement anew each time it runs where a bound value might have it choose another index. The kinds
 /// and the statuses of entries are this package's own words, and stand in the statement there. On PostgreSQL they do in
 /// some, which `tests/statements.rs` holds, and on MySQL and MariaDB in none.
