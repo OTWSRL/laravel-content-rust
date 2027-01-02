@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use laravel::view::{View, view};
 
+use super::cause::innermost;
 use super::drawing::{Drawing, Viewer};
 use super::facts::Facts;
 use super::functions::{at_its_own_address, for_everybody, with_everything};
@@ -53,6 +54,8 @@ pub(crate) async fn in_rounds(view: &View, drawing: &Drawing) -> laravel::Result
         // What goes wrong while something is still missing may be right once it is there.
         let html = view.render();
         if !drawing.load().await? {
+            let html = html.map_err(|error| innermost(error, &drawing.facts.engine.files));
+
             return match (html, drawing.said.get()) {
                 (Ok(html), None) => Ok(html.into_string()),
                 (Ok(_), Some(said)) => Err(laravel::Error::msg(said.clone())),

@@ -159,6 +159,29 @@ async fn a_template_of_the_site_is_checked_in_the_place_of_the_theme_s() {
     checked.assert_error_output_contains(" pages were drawn, and one thing is wrong.");
 }
 
+/// Most templates take in others. A mistake is said of the file that it is in.
+#[laravel::test]
+async fn a_mistake_in_a_part_is_said_of_the_part() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-part");
+    let of_the_site = folder.join("resources/views/vendor/theme");
+    fs::create_dir_all(of_the_site.join("parts")).unwrap();
+    fs::write(
+        of_the_site.join("parts/entry.html"),
+        "<h2><a href=\"{{ entry.url }}\">{{ entry.title }}</a></h2>\n{{ image(entry.image, eager=entry.title) }}\n",
+    )
+    .unwrap();
+    let app = with(with_the_theme(begun()))
+        .with_env("APP_BASE_PATH", folder.to_str().unwrap())
+        .create();
+
+    let checked = app.command("theme:check").await;
+
+    checked.assert_exit_code(1);
+    checked.assert_error_output_contains("resources/views/vendor/theme/parts/entry.html:2: ");
+    checked.assert_error_output_missing("could not render include");
+    checked.assert_error_output_contains(" pages were drawn, and one thing is wrong.");
+}
+
 #[laravel::test]
 async fn a_site_without_a_theme_is_told_how_to_make_one() {
     let app = bare().create();

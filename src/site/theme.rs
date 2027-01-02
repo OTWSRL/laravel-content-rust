@@ -70,6 +70,8 @@ pub(crate) fn is_plain(path: &str) -> bool {
 /// The files of a theme, as the program has them or as they are in the folder now.
 #[derive(Debug, Clone)]
 pub(crate) struct Files {
+    /// Where the folder was when the program was built: a file is named by it, whether it is there or not.
+    directory: &'static str,
     embedded: Embedded,
     /// The folder, where it is read.
     folder: Option<PathBuf>,
@@ -94,6 +96,16 @@ impl Files {
                 Some(folder) => folder.join(path).is_file(),
                 None => self.embedded.get(path).is_some(),
             }
+    }
+
+    /// The file at `path`, as a message names it.
+    pub(crate) fn path(&self, path: &str) -> PathBuf {
+        Path::new(self.directory).join(path)
+    }
+
+    /// The path of `file` within the folder, as the other functions take it.
+    pub(crate) fn within<'a>(&self, file: &'a Path) -> Option<&'a str> {
+        file.strip_prefix(self.directory).ok()?.to_str()
     }
 
     /// The folder on this machine, where it is read.
@@ -129,6 +141,7 @@ impl Theme {
         let folder = Path::new(self.0.directory);
 
         Files {
+            directory: self.0.directory,
             embedded: self.0.embedded,
             folder: (debug && folder.is_dir()).then(|| folder.to_owned()),
         }

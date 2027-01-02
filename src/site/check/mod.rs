@@ -31,6 +31,7 @@ use crate::when::Zone;
 use super::address::Addresses;
 use super::assets::Assets;
 use super::callable::{Wrong, function};
+use super::cause::words;
 use super::draw::{THEME, in_rounds, template_for};
 use super::drawing::{Drawing, Viewer};
 use super::engine::Engine;
@@ -501,17 +502,11 @@ impl Check {
         let Some(at) = error.downcast_ref::<TemplateError>() else {
             return Mistake::in_file(&file, None, format!("{error:#}"));
         };
-        let whole = at.to_string();
         // Where a function stands without its brackets, the engine draws on, and ends in something else or in nothing.
         let first = error.to_string();
-        if first != whole {
+        if first != at.to_string() {
             return Mistake::in_file(&file, None, first);
         }
-        let place = match at.line_number() {
-            Some(line) => format!(" ({}:{line})", at.path().display()),
-            None => format!(" ({})", at.path().display()),
-        };
-        let says = whole.strip_suffix(&place).unwrap_or(&whole);
         let file = self.called(at.path());
         let written = self.folder.templates.values().find(|there| there.path == file);
         let not_here = written
@@ -521,8 +516,7 @@ impl Check {
             Some(name) => format!(
                 "there is no `{name}` on this page. Where a template is for other pages too, ask first: `{{% if {name} %}}`"
             ),
-            // What kind of error the template engine takes it for says nothing to whoever wrote the template.
-            None => says.strip_prefix("invalid operation: ").unwrap_or(says).to_owned(),
+            None => words(at),
         };
 
         Mistake::in_file(&file, at.line_number(), says)
