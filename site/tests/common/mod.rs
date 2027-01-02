@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test program uses some of it")]
 
 use app::models::Account;
+use laravel::foundation::ApplicationBuilder;
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -10,9 +11,14 @@ use spatie_permission::HasRoles;
 
 const PASSWORD: &str = "correct-horse-battery";
 
-/// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
-/// names, as the package's own tests take it.
+/// The site that draws its pages itself.
 pub fn create() -> Application {
+    on_its_database(app::configure())
+}
+
+/// `app` on the database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
+/// names, as the package's own tests take it.
+pub fn on_its_database(app: ApplicationBuilder) -> Application {
     let (connection, url) = match std::env::var("CONTENT_TEST_DATABASE_URL") {
         Ok(url) if !url.is_empty() => {
             let connection = match url.split("://").next().unwrap_or_default() {
@@ -24,8 +30,7 @@ pub fn create() -> Application {
         _ => ("sqlite".to_owned(), "sqlite::memory:".to_owned()),
     };
 
-    app::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
+    app.for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("DB_CONNECTION", &connection)
         .with_env("DATABASE_URL", &url)
         .refresh_database()

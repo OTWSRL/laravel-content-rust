@@ -1,6 +1,10 @@
 //! The example site with a theme in front: that its content is on it, and what two packages and the host itself put there.
 
+mod common;
+
+use app::docs::write_reference;
 use app::models::Account;
+use common::on_its_database;
 use laravel::db::{self, values};
 use laravel::model::create;
 use laravel::testing::TestResponse;
@@ -8,26 +12,9 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use otwdesign_content::{Entry, Kind, Status};
 
-/// The database the tests run on: SQLite in memory, or the server `CONTENT_TEST_DATABASE_URL`
-/// names, as the package's own tests take it.
+/// The site with a theme in front.
 fn create() -> Application {
-    let (connection, url) = match std::env::var("CONTENT_TEST_DATABASE_URL") {
-        Ok(url) if !url.is_empty() => {
-            let connection = match url.split("://").next().unwrap_or_default() {
-                "postgresql" => "postgres",
-                scheme => scheme,
-            };
-            (connection.to_owned(), url)
-        }
-        _ => ("sqlite".to_owned(), "sqlite::memory:".to_owned()),
-    };
-
-    app::themed::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("DB_CONNECTION", &connection)
-        .with_env("DATABASE_URL", &url)
-        .refresh_database()
-        .create()
+    on_its_database(app::themed::configure())
 }
 
 async fn author() -> laravel::Result<i64> {
@@ -123,6 +110,36 @@ async fn a_chapter_stands_among_the_others(app: Application) -> laravel::Result<
         !chapter.contains("Its bowl"),
         "only the way to this one is open: {chapter}"
     );
+
+    Ok(())
+}
+
+/// The package that brings them draws them itself on a site without a theme. Here nobody had to say where they are.
+#[laravel::test(app = create)]
+async fn the_types_of_a_package_are_drawn_by_the_theme(app: Application) -> laravel::Result<()> {
+    let author = author().await?;
+    write(Kind::own("docs"), "The oven", "<p>At the back.</p>", None, author).await?;
+    write(Kind::own("faqs"), "Is it hot", "<p>It is.</p>", None, author).await?;
+    write_reference().await?;
+    let function = Entry::query()
+        .filter(Entry::title.eq("tree_of"))
+        .first_or_fail()
+        .await?;
+    db::table("seo_listings")
+        .insert(values! { post_id: function.id, title: "", description: "What stands under what" })
+        .await?;
+
+    for (path, text) in [
+        ("/docs/the-oven", "<p>At the back.</p>"),
+        ("/docs/is-it-hot", "<p>It is.</p>"),
+        ("/docs/tree-of", "<p>Every entry that is on the site, in order.</p>"),
+    ] {
+        let page = read(&app, path).await;
+        assert!(page.contains("<a class=\"title\" href=\"/\">"), "{path}: {page}");
+        assert!(page.contains(text), "{path}: {page}");
+        let described = page.contains("<meta name=\"description\" content=\"What stands under what\">");
+        assert_eq!(described, path == "/docs/tree-of", "{path}: {page}");
+    }
 
     Ok(())
 }

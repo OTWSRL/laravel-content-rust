@@ -155,11 +155,25 @@ const EVERYTHING: &str = r#"<p>This post has each thing once that somebody can w
 <p><img class="alignleft" src="/pictures/hills.svg" alt="Green hills" width="320" height="160">This text stands beside a picture. There is enough of it to run around the picture and go on below it, so that one sees how much room is left between the two, and what becomes of the last line where the picture ends. On a narrow screen there may be no room for both.</p>
 <figure><img src="/pictures/sea.svg" alt="The sea in the evening" width="640" height="320"><figcaption>A picture with words below it.</figcaption></figure>
 <h2>A table</h2>
-<table><thead><tr><th>Loaf</th><th>Flour</th><th>Hours</th><th>Keeps for</th></tr></thead><tbody><tr><td>Rye</td><td>Rye and a little wheat</td><td>14</td><td>A week</td></tr><tr><td>Rolls</td><td>Wheat</td><td>3</td><td>A morning</td></tr></tbody></table>
+<table><thead><tr><th scope="col">Loaf</th><th scope="col">Flour</th><th scope="col">Hours</th><th scope="col">Keeps for</th></tr></thead><tbody><tr><td>Rye</td><td>Rye and a little wheat</td><td>14</td><td>A week</td></tr><tr><td>Rolls</td><td>Wheat</td><td>3</td><td>A morning</td></tr><tr><td colspan="4">Nobody sells what is left. It goes to the hens.</td></tr></tbody></table>
 <h2>Code</h2>
 <pre><code class="language-rust">/// How much water a dough takes.
 fn water(flour: f64, is_rye: bool) -> f64 { if is_rye { flour * 0.85 } else { flour * 0.65 } } // and a line that is longer than a phone is wide
 </code></pre>
+<figure class="code">
+<figcaption>src/dough.rs</figcaption>
+<pre><code class="language-rust">let rye = water(500.0, true);</code></pre>
+</figure>
+<h2>Notes</h2>
+<aside class="note">
+<p><strong>Note:</strong> The oven stays warm until noon.</p>
+</aside>
+<aside class="note is-tip">
+<p><strong>Tip:</strong> Weigh the water as well.</p>
+</aside>
+<aside class="note is-warning">
+<p><strong>Warning:</strong> The handle is hot. It was hot yesterday too.</p>
+</aside>
 <hr>
 <p>That is all of it.</p>"#;
 
