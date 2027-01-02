@@ -1570,6 +1570,28 @@ async fn pages(request: Request) -> laravel::Result<Response> {
 
 `site/src/themed.rs` has one.
 
+### Something of the site that many answers of yours need
+
+A search of your own is another answer for each visitor, and each needs the same list of all pages. `remembered` reads that once, and
+has it in memory until something that a visitor sees is changed:
+
+```rust
+use otwdesign_content::{Kind, PageInTree, remembered, tree_of};
+
+struct AllPages(Vec<PageInTree>);
+
+let pages = remembered(|| async { Ok(AllPages(tree_of(Kind::Page).await?)) }).await?;
+```
+
+- **One value of each type,** in each language. So give what you read a type of its own, and always read the same into it, with
+  nothing in it of who asks.
+- **It costs the one short question that a kept page does,** in place of what you read
+  (`what_was_read_of_the_site_is_remembered_until_something_is_changed`). Inside a transaction it is read for that call alone.
+- **It takes memory in each copy of the application,** beside the 24 MB of the pages: 64 values at the most, those that are asked for.
+  So it is for a list, and not for the texts of all entries.
+- **One reads for all who ask at the same moment,** also right after a change (`fifty_who_ask_right_after_a_change_read_it_once`). Where
+  that one fails or breaks off, each of the others reads for itself.
+
 ### What other packages put on the pages
 
 Every theme prints four places: in the head, at the end of the page, before the text of an entry and behind it. A package puts
