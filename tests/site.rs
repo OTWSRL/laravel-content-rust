@@ -8,7 +8,9 @@ use otwdesign_content::{ContentConfig, ContentServiceProvider, ContentType, Kind
 
 mod common;
 
-use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked};
+use common::site::{
+    HILLS, PAPER, SEA, SECRET, SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked, with_files,
+};
 use common::types::{doc, nested_docs, set, under};
 use common::{Account, add, add_category, bare, enter, moment, page, people, plant, titled};
 
@@ -742,6 +744,59 @@ async fn the_head_says_what_search_engines_and_shared_links_need(app: Applicatio
     Ok(())
 }
 
+fn with_a_library() -> Application {
+    with_files(drawn_by(probe())).create()
+}
+
+#[laravel::test(app = with_a_library)]
+async fn a_post_has_its_picture_in_its_sizes_and_none_that_visitors_may_not_see(
+    app: Application,
+) -> laravel::Result<()> {
+    let people = people().await?;
+    let at = moment("2026-12-01T10:00:00Z");
+    for (title, picture) in [
+        ("Sea", SEA),
+        ("Hills", HILLS),
+        ("Paper", PAPER),
+        ("Secret", SECRET),
+        ("Gone", 987_654),
+    ] {
+        let mut post = plant(Kind::Post, &people.author, title, Status::Publish, at).await?;
+        update!(post {
+            featured_media: Some(picture)
+        })
+        .await?;
+    }
+
+    let sea = html(&app, "/blog/sea").await;
+    assert_eq!(
+        line(&sea, "image"),
+        "<img src=\"/kept/sea.png\" srcset=\"/kept/sea-400.png 400w, /kept/sea-1200.png 1200w, /kept/sea.png 2400w\" \
+         sizes=\"100vw\" width=\"2400\" height=\"1600\" alt=\"The sea at &quot;Brighton&quot;\" loading=\"lazy\" \
+         decoding=\"async\">"
+    );
+    // Whoever shares the page shows the size that is made for it.
+    for tag in [
+        "<meta property=\"og:image\" content=\"https://www.example.com/kept/sea-1200.png\">",
+        "<meta property=\"og:image:width\" content=\"1200\">",
+        "<meta property=\"og:image:alt\" content=\"The sea at &quot;Brighton&quot;\">",
+    ] {
+        assert!(sea.contains(tag), "{tag} is in {sea}");
+    }
+    let hills = html(&app, "/blog/hills").await;
+    assert_eq!(
+        line(&hills, "image"),
+        "<img src=\"/kept/hills.png\" width=\"640\" height=\"480\" alt=\"\" loading=\"lazy\" decoding=\"async\">"
+    );
+    for none in ["paper", "secret", "gone"] {
+        let page = html(&app, &format!("/blog/{none}")).await;
+        assert!(page.lines().any(|line| line.trim_end() == "image:"), "{page}");
+        assert!(!page.contains("og:image") && !page.contains("/kept/"), "{page}");
+    }
+
+    Ok(())
+}
+
 /// What somebody whom the site trusts with any HTML has typed.
 const WITH_A_SCRIPT: &str = "<p onclick=\"alert(1)\">Come in</p><script>alert(2 < 3)</script>\
                              <iframe src=\"https://www.example.com/film\">No frames</iframe>";
@@ -818,6 +873,18 @@ async fn the_words_of_a_site_are_in_its_language() -> laravel::Result<()> {
         );
         let nothing = app.get("/nirgends").await.text();
         assert!(nothing.contains("<title>Seite nicht gefunden"), "{nothing}");
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_site_in_a_language_from_the_right_says_so() -> laravel::Result<()> {
+    let app = drawn_by(probe()).with_env("APP_LOCALE", "he").create();
+    app.scope(async || {
+        let home = html(&app, "/").await;
+        assert!(home.contains("<html lang=\"he\" dir=\"rtl\">"), "{home}");
 
         Ok::<_, laravel::Error>(())
     })

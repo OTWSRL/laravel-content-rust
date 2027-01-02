@@ -8,7 +8,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::view::view;
-use otwdesign_content::{Kind, Status, in_theme};
+use otwdesign_content::{Kind, Status, in_theme, theme};
 
 mod common;
 
@@ -56,6 +56,19 @@ async fn a_post() -> laravel::Result<()> {
     plant(Kind::Post, &people.author, "Hello", Status::Publish, day).await?;
 
     Ok(())
+}
+
+/// An application whose theme can't be read doesn't start, and says where the mistake is and what there is in its place.
+#[laravel::test]
+async fn a_mistake_in_theme_json_stops_the_start() {
+    let failed = drawn_by(theme!("tests/themes/unreadable"))
+        .create()
+        .boot()
+        .await
+        .expect_err("a theme with a misspelled name");
+    let said = "tests/themes/unreadable/theme.json:3: unknown field `menu`, expected one of `name`, `description`, `menus`, \
+                `templates`, `settings`";
+    assert!(failed.to_string().ends_with(said), "{failed}");
 }
 
 /// A theme is made of files that take in others. What is wrong is said of the one it is in, and then how the page got there.
