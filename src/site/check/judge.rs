@@ -1,0 +1,429 @@
+//! What is wrong with a page that was drawn: what a browser, a phone, a search engine or another package misses in it, and
+//! what of a visitor's or an author's words was taken for HTML.
+
+use std::collections::BTreeSet;
+
+use otwdesign_admin::{HtmlPiece, HtmlTag, read_html};
+
+use super::super::address::page_of;
+use super::super::page::{Page, What};
+use super::super::words::{for_html, runs_from_the_right};
+use super::made_up::{BODY, MARKS, Mark};
+use super::samples::Scene;
+
+/// What the check prints at each of the four places, for its own eyes: an element that no page has.
+pub(super) const HEAD: &str = "x-head";
+pub(super) const FOOT: &str = "x-foot";
+pub(super) const BEFORE: &str = "x-before";
+pub(super) const AFTER: &str = "x-after";
+
+/// What is wrong, and whose file it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Problem {
+    pub(super) at: At,
+    pub(super) says: String,
+    /// Whether it is worth knowing, and no mistake.
+    pub(super) is_a_note: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum At {
+    /// The file whose blocks the page's template fills: it has the `<html>` of the page.
+    Frame,
+    /// The template that was taken for the page.
+    Template,
+    /// The file that prints this: `entry.body`.
+    Printing(&'static str),
+    /// The file that calls this function, and there the last place where it does: `head`.
+    Calling(&'static str),
+    /// The file that prints this part as it is: `{{ entry.title|safe }}`.
+    PrintingAsItIs(&'static str),
+    /// The file that prints this part into an attribute without quotes: `alt={{ entry.title }}`.
+    WithoutQuotes(&'static str),
+}
+
+/// What of a page is looked at.
+#[derive(Debug, Default)]
+struct Seen<'a> {
+    /// The tag `<html>`.
+    html: Option<HtmlTag<'a>>,
+    has_a_viewport: bool,
+    titles: usize,
+    headings: usize,
+    /// How often each of the four places is there.
+    heads: usize,
+    feet: usize,
+    /// Where each of these stands among all tags of the page.
+    before: Vec<usize>,
+    bodies: Vec<usize>,
+    after: Vec<usize>,
+    /// Whether `head()` stands in `<head>`, and `foot()` in `<body>`.
+    head_is_in_place: bool,
+    foot_is_in_place: bool,
+    /// What every attribute of the page says.
+    values: BTreeSet<&'a str>,
+    /// The texts that are HTML here, and those that stand in an attribute and end it.
+    printed_as_html: Vec<&'static Mark>,
+    ends_an_attribute: Vec<&'static Mark>,
+}
+
+impl<'a> Seen<'a> {
+    fn of(html: &'a str) -> Self {
+        let mut seen = Self {
+            head_is_in_place: true,
+            foot_is_in_place: true,
+            ..Self::default()
+        };
+        // In which part of the page a tag stands.
+        let (mut in_head, mut in_body) = (false, false);
+        for (place, piece) in read_html(html).enumerate() {
+            let tag = match piece {
+                HtmlPiece::Start(tag) => tag,
+                HtmlPiece::End(name) => {
+                    in_head &= !name.eq_ignore_ascii_case("head");
+                    in_body &= !name.eq_ignore_ascii_case("body");
+                    continue;
+                }
+                HtmlPiece::Text(_) => continue,
+            };
+            match tag.name().to_ascii_lowercase().as_str() {
+                "html" => seen.html = seen.html.or(Some(tag)),
+                "head" => in_head = true,
+                "body" => (in_head, in_body) = (false, true),
+                "title" if in_head => seen.titles += 1,
+                "meta" => {
+                    seen.has_a_viewport |= tag
+                        .attribute("name")
+                        .is_some_and(|name| name.eq_ignore_ascii_case("viewport"));
+                }
+                "h1" => seen.headings += 1,
+                HEAD => {
+                    seen.heads += 1;
+                    seen.head_is_in_place &= in_head;
+                }
+                FOOT => {
+                    seen.feet += 1;
+                    seen.foot_is_in_place &= in_body;
+                }
+                BEFORE => seen.before.push(place),
+                BODY => seen.bodies.push(place),
+                AFTER => seen.after.push(place),
+                other => seen
+                    .printed_as_html
+                    .extend(MARKS.iter().filter(|mark| mark.element == other)),
+            }
+            for (name, value) in tag.attributes() {
+                seen.values.insert(value);
+                let name = name.to_ascii_lowercase();
+                seen.ends_an_attribute
+                    .extend(MARKS.iter().filter(|mark| name.contains(mark.element)));
+            }
+        }
+
+        seen
+    }
+}
+
+/// What is wrong with `html`, which a theme drew for `page` of the site `scene` with the template `template`.
+pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -> Vec<Problem> {
+    let seen = Seen::of(html);
+    let mut problems = Vec::new();
+    let mut add = |at: At, says: &str| {
+        problems.push(Problem {
+            at,
+            says: says.to_owned(),
+            is_a_note: false,
+        });
+    };
+
+    frame(html, &seen, &scene.facts.locale, &mut add);
+    places(&seen, &mut add);
+    if page.entry.as_ref().is_some_and(|entry| !entry.body.is_empty()) {
+        entry(&seen, template, &mut add);
+    }
+    list(&seen, page, scene, template, &mut add);
+    for mark in &seen.printed_as_html {
+        add(
+            At::PrintingAsItIs(mark.part),
+            &format!(
+                "{} is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe`",
+                mark.called
+            ),
+        );
+    }
+    for mark in &seen.ends_an_attribute {
+        add(
+            At::WithoutQuotes(mark.part),
+            &format!(
+                "{} stands in an attribute and ends it. Put the attribute between quotes, and leave out `|safe`",
+                mark.called
+            ),
+        );
+    }
+    if seen.headings == 0 && !matches!(page.what, What::Own) {
+        problems.push(Problem {
+            at: At::Template,
+            says: "there is no `<h1>`. Who has a page read aloud goes from heading to heading: write \
+                   `<h1>{{ here.title }}</h1>`"
+                .to_owned(),
+            is_a_note: true,
+        });
+    }
+
+    problems
+}
+
+/// What the frame of every page has.
+fn frame(html: &str, seen: &Seen<'_>, locale: &str, add: &mut impl FnMut(At, &str)) {
+    const DOCTYPE: &str = "<!doctype html>";
+    const TAG: &str = "`<html lang=\"{{ site.language }}\" dir=\"{{ site.direction }}\">`";
+
+    let begins = html.trim_start().get(..DOCTYPE.len()).unwrap_or_default();
+    if !begins.eq_ignore_ascii_case(DOCTYPE) {
+        add(
+            At::Frame,
+            "a page begins with `<!doctype html>`. Without it a browser draws it by the rules of very old pages",
+        );
+    }
+    let of_html = |name: &str| seen.html.and_then(|tag| tag.attribute(name));
+    if of_html("lang") != Some(&*for_html(locale)) {
+        add(
+            At::Frame,
+            &format!("`<html>` doesn't say which language the site is in. Write {TAG}"),
+        );
+    } else if runs_from_the_right(locale) && of_html("dir") != Some("rtl") {
+        add(
+            At::Frame,
+            &format!("`<html>` doesn't say that this language is written from right to left. Write {TAG}"),
+        );
+    }
+    if !seen.has_a_viewport {
+        add(
+            At::Frame,
+            "a phone draws the page as wide as on a desk and then makes it small. Write \
+             `<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">` into `<head>`",
+        );
+    }
+    if seen.heads > 0 && seen.titles > seen.heads {
+        add(
+            At::Frame,
+            "the page has a second `<title>`. `head()` writes the title, so leave out the other",
+        );
+    }
+}
+
+/// The places that are on every page.
+fn places(seen: &Seen<'_>, add: &mut impl FnMut(At, &str)) {
+    match (seen.heads, seen.head_is_in_place) {
+        (0, _) => add(
+            At::Frame,
+            "there is no `{{ head() }}`. It writes the title of the page, what a search engine and a shared link are told, and \
+             what the packages of the site put there. Write it in front of `</head>`",
+        ),
+        (1, true) => {}
+        (1, false) => add(
+            At::Calling("head"),
+            "`{{ head() }}` stands outside of `<head>`. Write it in front of `</head>`",
+        ),
+        _ => add(
+            At::Calling("head"),
+            "`{{ head() }}` stands there twice. Leave one of them",
+        ),
+    }
+    match (seen.feet, seen.foot_is_in_place) {
+        (0, _) => add(
+            At::Frame,
+            "there is no `{{ foot() }}`. What the packages of the site put at the end of a page has no place without it. \
+             Write it in front of `</body>`",
+        ),
+        (1, true) => {}
+        (1, false) => add(
+            At::Calling("foot"),
+            "`{{ foot() }}` stands outside of `<body>`. Write it in front of `</body>`",
+        ),
+        _ => add(
+            At::Calling("foot"),
+            "`{{ foot() }}` stands there twice. Leave one of them",
+        ),
+    }
+}
+
+/// The templates that draw an entry of any kind. One for a single page, or one that was chosen for it, may do without a text.
+const FOR_ANY_ENTRY: [&str; 4] = ["single", "page", "singular", "index"];
+
+/// The text of the entry and what stands around it.
+fn entry(seen: &Seen<'_>, template: &str, add: &mut impl FnMut(At, &str)) {
+    let [body, ..] = seen.bodies[..] else {
+        let name = template.strip_suffix(".html").unwrap_or(template);
+        let of_a_type = name.strip_prefix("single-").is_some_and(|kind| !kind.contains('-'));
+        if FOR_ANY_ENTRY.contains(&name) || of_a_type {
+            add(
+                At::Template,
+                "the text of the entry isn't on its page. Write `{{ entry.body }}` where it belongs",
+            );
+        }
+
+        return;
+    };
+    for (name, found, is_in_place, where_to) in [
+        (
+            "before_entry",
+            &seen.before,
+            seen.before.iter().all(|place| *place < body),
+            "in front of",
+        ),
+        (
+            "after_entry",
+            &seen.after,
+            seen.after.iter().all(|place| *place > body),
+            "behind",
+        ),
+    ] {
+        let write = format!("Write it {where_to} `{{{{ entry.body }}}}`");
+        match (found.len(), is_in_place) {
+            (0, _) => add(
+                At::Printing("entry.body"),
+                &format!(
+                    "there is no `{{{{ {name}() }}}}`. What the packages of the site put {where_to} the text of an entry has no \
+                     place without it. {write}"
+                ),
+            ),
+            (1, true) => {}
+            (1, false) => add(
+                At::Calling(name),
+                &format!("`{{{{ {name}() }}}}` stands at the wrong place. {write}"),
+            ),
+            _ => add(
+                At::Calling(name),
+                &format!("`{{{{ {name}() }}}}` stands there twice. Leave one of them"),
+            ),
+        }
+    }
+}
+
+/// The entries of a list, and the way to the older ones.
+fn list(seen: &Seen<'_>, page: &Page, scene: &Scene, template: &str, add: &mut impl FnMut(At, &str)) {
+    // A front page that was made for the site may show whatever it likes.
+    let Some(list) = page.list.as_ref().filter(|_| template != "front-page.html") else {
+        return;
+    };
+    let addresses = &scene.facts.engine.addresses;
+    let leads_to =
+        |address: &str| seen.values.contains(address) || seen.values.contains(addresses.absolute(address).as_str());
+    if !list.entries.is_empty() && !list.entries.iter().any(|entry| leads_to(&entry.url)) {
+        add(
+            At::Template,
+            "none of the entries of this list can be opened. Go through them with `{% for entry in entries %}`, and link each \
+             to `{{ entry.url }}`",
+        );
+    }
+    let address = page.url.split('?').next().unwrap_or_default();
+    let goes_on = list.number == list.last || leads_to(&page_of(address, list.number + 1));
+    // A list of chapters may have all of them, as the tree has.
+    if !goes_on && !scene.addresses_listed(page).iter().all(|address| leads_to(address)) {
+        add(
+            At::Template,
+            "nothing leads to the next page of this list, so nobody finds what is further back. Link to `{{ pagination.next }}`",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `looks` says of a page with this HTML.
+    fn said(html: &str, looks: impl Fn(&Seen<'_>, &mut dyn FnMut(At, &str))) -> Vec<String> {
+        let mut said = Vec::new();
+        looks(&Seen::of(html), &mut |_, says| said.push(says.to_owned()));
+
+        said
+    }
+
+    #[test]
+    fn the_places_of_every_page_are_there_once_and_where_they_belong() {
+        let places = |html: &str| said(html, |seen, mut add| places(seen, &mut add));
+
+        for (html, says) in [
+            ("<head><x-head></x-head></head><body><x-foot></x-foot></body>", vec![]),
+            (
+                "<head><x-head></x-head><x-head></x-head></head><body><x-foot></x-foot></body>",
+                vec!["`{{ head() }}` stands there twice. Leave one of them"],
+            ),
+            (
+                "<head></head><body><x-head></x-head><x-foot></x-foot></body>",
+                vec!["`{{ head() }}` stands outside of `<head>`. Write it in front of `</head>`"],
+            ),
+            (
+                "<head><x-head></x-head></head><body></body><x-foot></x-foot>",
+                vec!["`{{ foot() }}` stands outside of `<body>`. Write it in front of `</body>`"],
+            ),
+            (
+                "<head><x-head></x-head></head><body><x-foot></x-foot><x-foot></x-foot></body>",
+                vec!["`{{ foot() }}` stands there twice. Leave one of them"],
+            ),
+        ] {
+            assert_eq!(places(html), says, "{html}");
+        }
+        assert_eq!(places("<head></head><body></body>").len(), 2, "both are missing");
+    }
+
+    #[test]
+    fn what_packages_put_around_a_text_stands_around_it_once() {
+        let entry = |html: &str| said(html, |seen, mut add| entry(seen, "single.html", &mut add));
+
+        for (html, says) in [
+            (
+                "<x-before></x-before><x-body></x-body><p>A</p><x-after></x-after>",
+                vec![],
+            ),
+            (
+                "<x-after></x-after><x-body></x-body><x-before></x-before>",
+                vec![
+                    "`{{ before_entry() }}` stands at the wrong place. Write it in front of `{{ entry.body }}`",
+                    "`{{ after_entry() }}` stands at the wrong place. Write it behind `{{ entry.body }}`",
+                ],
+            ),
+            (
+                "<x-before></x-before><x-before></x-before><x-body></x-body><x-after></x-after>",
+                vec!["`{{ before_entry() }}` stands there twice. Leave one of them"],
+            ),
+        ] {
+            assert_eq!(entry(html), says, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_template_for_one_entry_or_a_chosen_one_may_do_without_the_text() {
+        let without_a_text =
+            |template: &str| said("<h1>A title</h1>", |seen, mut add| entry(seen, template, &mut add)).len();
+
+        for template in [
+            "index.html",
+            "single.html",
+            "page.html",
+            "singular.html",
+            "single-docs.html",
+        ] {
+            assert_eq!(without_a_text(template), 1, "{template}");
+        }
+        for template in [
+            "front-page.html",
+            "page-contact.html",
+            "single-docs-install.html",
+            "contact.html",
+        ] {
+            assert_eq!(without_a_text(template), 0, "{template}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_taken_for_html_is_found_wherever_it_stands() {
+        let html = "<h1>Fish <x-title></h1><img alt=Fish & \"chips\" <x-picture>><p title=\"It's &lt;x-tagline&gt;\">&lt;x-site&gt;</p>";
+        let seen = Seen::of(html);
+
+        let called = |marks: &[&'static Mark]| marks.iter().map(|mark| mark.element).collect::<Vec<_>>();
+        assert_eq!(called(&seen.printed_as_html), ["x-title"]);
+        assert_eq!(called(&seen.ends_an_attribute), ["x-picture"]);
+    }
+}

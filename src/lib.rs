@@ -66,7 +66,7 @@ use otwdesign_admin::{Admin, AdminUser, RegistersAdmin, SiteAddress, begin_again
 
 use on_site::{Page, Site};
 use registry::{Registry, Type};
-use site::{MakeTheme, Public, Site as PublicSide};
+use site::{CheckTheme, MakeTheme, Public, Site as PublicSide};
 
 pub use brief::Brief;
 pub use changes::{About, Change, ContentChanged};
@@ -82,7 +82,7 @@ pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_t
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
-pub use site::{PageKind, Part, Place, ShownPage, Theme, in_theme, redraw_pages};
+pub use site::{PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, in_theme, redraw_pages};
 pub use term::TermKind;
 pub use terms::Terms;
 
@@ -343,7 +343,7 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         app.commands().add::<mending::MendTags>();
         // Whoever makes a theme has the site's sources. A program for a server goes without the files of a new one.
         if cfg!(debug_assertions) {
-            app.commands().add::<MakeTheme>();
+            app.commands().add::<MakeTheme>().add::<CheckTheme>();
         }
         on_each::register::<mending::Said>(app);
         on_each::register::<filing::Pause>(app);

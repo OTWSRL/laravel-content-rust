@@ -1,0 +1,6 @@
+{% extends "layout.html" %}
+
+{# What a site chose for its front page needs no list. #}
+{% block content %}
+    <p>{{ entry.title }} {{ __("Welcome") }}</p>
+{% endblock %}

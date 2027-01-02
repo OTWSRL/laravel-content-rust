@@ -1,0 +1,6 @@
+{% extends "layout.html" %}
+
+{% block content %}
+    <h1>{{ here.title }}</h1>
+    {% for item in here.tree %}<a href="{{ item.url }}">{{ item.titel }}</a>{% endfor %}
+{% endblock %}

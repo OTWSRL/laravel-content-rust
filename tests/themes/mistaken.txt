@@ -1,0 +1,35 @@
+404.html:5: `lost.png` leads nowhere: a page has another address than its theme. Write `{{ asset("lost.png") }}`
+404.html:5: this `<img>` has no `alt`, and who can't see it is told its address. Write what it shows, or `alt=""` where it only decorates
+404.html:6: `/assets/lost.js` leads nowhere: a page has another address than its theme. Write `{{ asset("lost.js") }}`
+404.html:7: the theme has no file `assets/lost.svg`
+archive-docs.html:5: an item of a menu has no `titel`. It has: active, children, current, new_tab, title, url (on the list of all `docs`)
+assets/theme.css:4: the theme has no file `assets/fonts/body.woff2`
+bare.html: `<html>` doesn't say which language the site is in. Write `<html lang="{{ site.language }}" dir="{{ site.direction }}">` (on a page that has everything)
+bare.html: a page begins with `<!doctype html>`. Without it a browser draws it by the rules of very old pages (on a page that has everything)
+bare.html: a phone draws the page as wide as on a desk and then makes it small. Write `<meta name="viewport" content="width=device-width, initial-scale=1">` into `<head>` (on a page that has everything)
+bare.html: there is no `{{ foot() }}`. What the packages of the site put at the end of a page has no place without it. Write it in front of `</body>` (on a page that has everything)
+bare.html: there is no `{{ head() }}`. It writes the title of the page, what a search engine and a shared link are told, and what the packages of the site put there. Write it in front of `</head>` (on a page that has everything)
+category.html:5: there is no template `parts/missing.html`
+front-page.html:5: there is no `entry` on this page. Where a template is for other pages too, ask first: `{% if entry %}` (on the front page with the latest posts)
+index.html: none of the entries of this list can be opened. Go through them with `{% for entry in entries %}`, and link each to `{{ entry.url }}` (on the page with the posts, where the front page and the posts have a page each)
+index.html: nothing leads to the next page of this list, so nobody finds what is further back. Link to `{{ pagination.next }}` (on the page with the posts, where the front page and the posts have a page each)
+lang/de.json:2: `%i` in the form `%-d. %B %i` of a date: strftime formatting failed: found unrecognized specifier directive `i`
+lang/it.json:3: this is no JSON with words on the left and on the right: trailing comma at line 3 column 1
+layout.html: `<html>` doesn't say which language the site is in. Write `<html lang="{{ site.language }}" dir="{{ site.direction }}">` (on an address where nothing is, on a site in Arabic)
+layout.html: the page has a second `<title>`. `head()` writes the title, so leave out the other (on an address where nothing is)
+layout.html:10: `site` has no `titel`. It has: direction, feed_url, language, logo, posts_url, tagline, title, url, year
+layout.html:11: what somebody typed for a setting is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on an address where nothing is, with every setting filled in)
+layout.html:12: `theme` has no `letter`. It has: letters, note
+page.html: the text of the entry isn't on its page. Write `{{ entry.body }}` where it belongs (on a page that has everything)
+single.html:4: the title of an entry is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on a post that has everything)
+single.html:5: the `alt` of a picture stands in an attribute and ends it. Put the attribute between quotes, and leave out `|safe` (on a post that has everything)
+single.html:6: `entry` has no `nmae`. It has: author, body, categories, children, date, edit_url, excerpt, has_excerpt, headings, id, image, next, previous, slug, tags, title, type, updated, url
+single.html:8: there is no `{{ after_entry() }}`. What the packages of the site put behind the text of an entry has no place without it. Write it behind `{{ entry.body }}` (on a post with a few words)
+tag.html:5: this can't be read as a template: unknown statement endblock. Each `{% if %}` has an `{% endif %}`, each `{% for %}` an `{% endfor %}` and each `{% block %}` an `{% endblock %}`, and here one is missing or too many
+wide.html:4: `{{ after_entry() }}` stands at the wrong place. Write it behind `{{ entry.body }}` (on a page that has everything and this template)
+wide.html:7: `{{ before_entry() }}` stands at the wrong place. Write it in front of `{{ entry.body }}` (on a page that has everything and this template)
+wide.html:9: there is no filter `uper`
+wide.html:10: there is no function `lates`. A theme has: __, absolute, after_entry, asset, before_entry, categories, csp_nonce, foot, head, image, latest, tags, trans_choice
+wide.html:10: there is no test `od`
+wide.html:11: nobody gives this template a `titel`. Every template has: entries, entry, here, menus, pagination, search, site, term, theme. Others are what `set`, `for` and `with` name
+wide.html:12: `latest` is a function. It is written `latest(3)`, and after the number `category`, `tag` or `type` by name: `latest(3, category="news")`

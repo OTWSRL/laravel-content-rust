@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ here.title }}</title>
+    {{ head() }}
+    <link rel="stylesheet" href="{{ asset("theme.css") }}">
+</head>
+<body class="{{ here.classes }}">
+    {% if site.year == 1871 %}{{ site.titel }}{% endif %}
+    {% if theme.note %}<p>{{ theme.note|safe }}</p>{% endif %}
+    {% if theme.letters == "serif" %}{{ theme.letter }}{% endif %}
+    <main>{% block content %}{% endblock %}</main>
+    {{ foot() }}
+</body>
+</html>

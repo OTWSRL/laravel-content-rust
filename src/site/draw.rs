@@ -70,7 +70,7 @@ pub(crate) async fn in_rounds(view: &View, drawing: &Drawing) -> laravel::Result
 
 /// The first template for `page` that there is: in the theme, or in the folder where the application puts its own in place of
 /// the theme's.
-fn template_for(page: &Page) -> laravel::Result<String> {
+pub(crate) fn template_for(page: &Page) -> laravel::Result<String> {
     page.templates()
         .into_iter()
         // The name may be made of a slug, which somebody typed.

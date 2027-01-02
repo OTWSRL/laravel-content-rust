@@ -1,0 +1,6 @@
+{% extends "layout.html" %}
+
+{% block content %}
+    <h1>{{ here.title }}</h1>
+    {% for entry in entries %}<h2>{{ entry.title }}</h2>{% endfor %}
+{% endblock %}

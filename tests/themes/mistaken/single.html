@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+
+{% block content %}
+    <h1>{{ entry.title|safe }}</h1>
+    {% if entry.image %}<img src="{{ entry.image.url }}" alt={{ entry.image.alt }}>{% endif %}
+    {% if entry.tags|length > 90 %}{{ entry.nmae }}{% endif %}
+    {{ before_entry() }}
+    {{ entry.body }}
+{% endblock %}

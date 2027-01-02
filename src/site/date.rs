@@ -61,6 +61,16 @@ impl Date {
     }
 }
 
+/// What is wrong with the form in which `words` have a date written, for `theme:check`.
+pub(crate) fn wrong_form(at: ZonedDateTime, words: &Arc<Words>) -> Option<String> {
+    let date = Date {
+        at,
+        words: Arc::clone(words),
+    };
+
+    date.written(&words.text(FORM)).err()
+}
+
 impl Object for Date {
     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
         key.as_str().map(|key| match key {

@@ -96,6 +96,11 @@ impl Files {
             }
     }
 
+    /// The folder on this machine, where it is read.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
     /// Whether a change of a file shows without a new build.
     pub(crate) const fn can_change(&self) -> bool {
         self.folder.is_some()

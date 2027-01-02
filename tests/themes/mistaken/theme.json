@@ -1,0 +1,24 @@
+{
+    "name": "Mistaken",
+    "menus": {
+        "top": "Top of the page"
+    },
+    "templates": {
+        "wide.html": "Full width"
+    },
+    "settings": {
+        "note": {
+            "type": "text",
+            "label": "A note above each page"
+        },
+        "letters": {
+            "type": "select",
+            "label": "Letters",
+            "choices": {
+                "sans": "Without serifs",
+                "serif": "With serifs"
+            },
+            "default": "sans"
+        }
+    }
+}

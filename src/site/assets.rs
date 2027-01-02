@@ -164,7 +164,7 @@ fn is_a_style(path: &str) -> bool {
 }
 
 /// The addresses that a style sheet names: what stands in `url(…)` and behind `@import`, each with its place.
-fn addresses_in(style: &str) -> Vec<(usize, &str)> {
+pub(crate) fn addresses_in(style: &str) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(at) = style[from..].find(['/', 'u', 'U', '@', '"', '\'']) {
@@ -254,7 +254,7 @@ fn named(style: &str, from: usize) -> Named<'_> {
 
 /// The path of the file that `address`, written in a style sheet in `folder`, names. `None` for an address that is no file of
 /// the theme, or that names a version itself.
-fn beside(folder: &str, address: &str) -> Option<String> {
+pub(crate) fn beside(folder: &str, address: &str) -> Option<String> {
     if address.is_empty() || address.contains([':', '?', '#', '\\', '%']) || address.starts_with('/') {
         return None;
     }

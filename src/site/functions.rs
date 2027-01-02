@@ -85,7 +85,7 @@ pub(crate) fn at_its_own_address(mut view: View, other: &str, own: &str) -> View
 }
 
 /// The names that every template is given.
-fn names(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
+pub(crate) fn names(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
     let here = || Arc::clone(drawing);
     let page = &drawing.page;
     let entry = page.entry.as_ref().map_or_else(nothing, |entry| {
@@ -113,7 +113,7 @@ fn names(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
 }
 
 /// The functions that know which page is drawn.
-fn functions(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
+pub(crate) fn functions(drawing: &Arc<Drawing>) -> Vec<(&'static str, Value)> {
     let here = || Arc::clone(drawing);
     let (for_head, for_latest, for_categories, for_tags) = (here(), here(), here(), here());
     let (for_whole, for_asset, for_words, for_numbers) = (here(), here(), here(), here());

@@ -1,0 +1,8 @@
+{% extends "layout.html" %}
+
+{% block content %}
+    <h1>{{ here.title }}</h1>
+    <img src="lost.png">
+    <script src="/assets/lost.js"></script>
+    {% if entry %}{{ asset("lost.svg") }}{% endif %}
+{% endblock %}

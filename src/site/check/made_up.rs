@@ -1,0 +1,463 @@
+//! A site that nobody has. What is on it is what every real one has sooner or later: a title with a `<` in it and none at
+//! all, a picture that is higher than it is wide, an author who is gone, a text from right to left.
+//!
+//! A theme is drawn with it, and no database is asked anything.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use laravel::time::{Timestamp, ToSpan};
+use otwdesign_admin::Attachment;
+
+use crate::brief::Brief;
+use crate::entry::Kind;
+use crate::reading::Term;
+use crate::registry::Type;
+use crate::term::TermKind;
+
+use super::super::drawing::Filing;
+use super::super::facts::Facts;
+use super::super::html::first_words;
+use super::super::page::{Listing, Shown};
+use super::super::source::{Latest, Reading, Source};
+use super::super::tree::{Node, Tree};
+
+/// What is in every text that somebody could have typed: the tag of an element that no page has. Where a page has the element
+/// all the same, the text was printed as HTML.
+#[derive(Debug)]
+pub(super) struct Mark {
+    /// The element's name.
+    pub(super) element: &'static str,
+    /// The part that a template prints the text with.
+    pub(super) part: &'static str,
+    /// What a message calls the text.
+    pub(super) called: &'static str,
+}
+
+const fn mark(element: &'static str, part: &'static str, called: &'static str) -> Mark {
+    Mark { element, part, called }
+}
+
+pub(super) const MARKS: [Mark; 10] = [
+    mark("x-title", "title", "the title of an entry"),
+    mark("x-excerpt", "excerpt", "the excerpt of an entry"),
+    mark("x-author", "author", "the name of an author"),
+    mark("x-term", "name", "the name of a category or a tag"),
+    mark("x-about", "description", "what a category or a tag says of itself"),
+    mark("x-heading", "text", "a heading of a text"),
+    mark("x-picture", "alt", "the `alt` of a picture"),
+    mark("x-site", "title", "the title of the site"),
+    mark("x-tagline", "tagline", "the tagline of the site"),
+    mark("x-setting", "theme", "what somebody typed for a setting"),
+];
+
+/// The element that the text of the page's own entry begins with. It is there where the text is, and as HTML.
+pub(super) const BODY: &str = "x-body";
+
+/// A text with one of each that the editor writes.
+const EVERYTHING: &str = "<p>Fish &amp; chips, <a href=\"/about\">a link</a>, <strong>strong</strong> words and <code>code</code>.</p>\n\
+    <h2>What it costs &lt;x-heading&gt;</h2>\n\
+    <p><img class=\"alignright\" src=\"/media/1/boat-300.jpg\" alt=\"A boat\" width=\"300\" height=\"200\">Beside a picture.</p>\n\
+    <table><thead><tr><th>What</th><th>How much</th></tr></thead><tbody><tr><td>Fish</td><td>7.50</td></tr></tbody></table>\n\
+    <h3>More</h3>\n<ul><li>One<ul><li>Below it</li></ul></li></ul>\n<ol><li>First</li></ol>\n\
+    <h2>More</h2>\n<blockquote><p>A quote.</p></blockquote>\n\
+    <pre><code>fn main() { println!(\"{}\", 1 &lt; 2); }</code></pre>\n\
+    <figure><img src=\"/media/1/boat.jpg\" alt=\"\"><figcaption>A boat</figcaption></figure>\n<hr>\n\
+    <iframe src=\"https://www.example.com/film\" title=\"A film\"></iframe>\n";
+
+/// What an entry has in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Has {
+    Everything,
+    Nothing,
+    TooMuch,
+    FromTheRight,
+    FewWords,
+}
+
+impl Has {
+    /// What is said of it behind "a post".
+    pub(super) const fn in_words(self) -> &'static str {
+        match self {
+            Self::Everything => " that has everything",
+            Self::Nothing => " with no title, no text and no picture",
+            Self::TooMuch => " with a very long title and twelve categories",
+            Self::FromTheRight => " written from right to left",
+            Self::FewWords => " with a few words",
+        }
+    }
+}
+
+/// The first entries of a type that stand under no other, the latest first.
+const FLAT: [Has; 5] = [
+    Has::FewWords,
+    Has::Everything,
+    Has::Nothing,
+    Has::TooMuch,
+    Has::FromTheRight,
+];
+
+/// The first ones of a type whose entries stand under each other, as one reads them, each with how many stand above it.
+const NESTED: [(Has, usize); 6] = [
+    (Has::Everything, 0),
+    (Has::FewWords, 1),
+    (Has::TooMuch, 2),
+    (Has::Nothing, 3),
+    (Has::FromTheRight, 0),
+    (Has::FewWords, 1),
+];
+
+/// How many entries of each type there are: as many as fill two pages of a list and begin a third.
+pub(super) const MANY: usize = 21;
+
+/// An entry that is made up.
+#[derive(Debug, Clone)]
+pub(super) struct Made {
+    pub(super) has: Has,
+    pub(super) brief: Brief,
+    body: String,
+    /// Its slug, behind those of the entries above it.
+    path: String,
+    level: usize,
+    /// How many categories it is in, and how many tags it has.
+    terms: usize,
+}
+
+impl Made {
+    pub(super) fn listed(&self, facts: &Facts) -> Listing {
+        Listing {
+            url: facts.url_of(self.brief.kind, self.brief.id, &self.path),
+            brief: self.brief.clone(),
+        }
+    }
+
+    /// The entry as the page's own.
+    pub(super) fn shown(&self) -> Arc<Shown> {
+        let body = if self.body.is_empty() {
+            String::new()
+        } else {
+            format!("<{BODY}></{BODY}>{}", self.body)
+        };
+
+        Arc::new(Shown {
+            brief: self.brief.clone(),
+            body,
+            stored: None,
+        })
+    }
+
+    /// The same entry under another slug.
+    pub(super) fn called(mut self, slug: &str) -> Self {
+        slug.clone_into(&mut self.brief.public_slug);
+        slug.clone_into(&mut self.path);
+        self
+    }
+
+    /// Where it is found as a page of its own.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MadeUp {
+    entries: BTreeMap<Kind, Vec<Made>>,
+    /// The types whose entries stand under each other.
+    nested: Vec<Kind>,
+    categories: Vec<(Term, usize)>,
+    tags: Vec<Term>,
+}
+
+impl MadeUp {
+    /// A site with `many` entries of each of `types`, which were published one after the other until `now`.
+    pub(super) fn of(types: &[Type], many: usize, now: Timestamp) -> Self {
+        let mut made = Self::default();
+        for (nth, of) in (1..).zip(types) {
+            let first = nth * 1_000;
+            let entries = if of.nested {
+                made.nested.push(of.kind);
+                nested(of.kind, first, many, now)
+            } else {
+                (first..)
+                    .zip(0..many)
+                    .map(|(id, place)| {
+                        let has = FLAT.get(place).copied().unwrap_or(Has::FewWords);
+
+                        an_entry(of.kind, id, has, now)
+                    })
+                    .collect()
+            };
+            made.entries.insert(of.kind, entries);
+        }
+        // A template is told of those that have posts.
+        if many > 0 {
+            made.categories = (0..12).map(category).collect();
+            made.tags = (0..12).map(tag).collect();
+        }
+
+        made
+    }
+
+    /// The entries of `kind`, in the order of their list.
+    pub(super) fn of_kind(&self, kind: Kind) -> &[Made] {
+        self.entries.get(&kind).map_or(&[], Vec::as_slice)
+    }
+
+    fn found(&self, ids: &[i64]) -> impl Iterator<Item = &Made> {
+        self.entries
+            .values()
+            .flatten()
+            .filter(move |made| ids.contains(&made.brief.id))
+    }
+}
+
+/// The category at `place` among all of them, and how many it is under.
+pub(super) fn category(place: usize) -> (Term, usize) {
+    let id = 1 + i64::try_from(place).unwrap_or_default();
+    let (name, about, level) = match place {
+        0 => ("Fish & \u{201c}chips\u{201d} <x-term>", "What's <x-about> & new", 0),
+        1 => ("Below it", "", 1),
+        2 => ("Further below", "", 2),
+        _ => ("Another", "", 0),
+    };
+    let above = (level > 0).then_some(id - 1);
+
+    (a_term(id, TermKind::Category, name, about, above), level)
+}
+
+/// The tag at `place` among all of them.
+pub(super) fn tag(place: usize) -> Term {
+    let id = 101 + i64::try_from(place).unwrap_or_default();
+    let (name, about) = match place {
+        0 => ("R&D <x-term>", "All <x-about> of it"),
+        _ => ("Another", ""),
+    };
+
+    a_term(id, TermKind::Tag, name, about, None)
+}
+
+fn a_term(id: i64, kind: TermKind, name: &str, about: &str, parent_id: Option<i64>) -> Term {
+    Term {
+        id,
+        kind,
+        name: name.to_owned(),
+        slug: format!("term-{id}"),
+        description: about.to_owned(),
+        parent_id,
+    }
+}
+
+/// `many` entries of `kind` that stand under each other, with ids from `first` on.
+fn nested(kind: Kind, first: i64, many: usize, now: Timestamp) -> Vec<Made> {
+    let mut entries: Vec<Made> = Vec::new();
+    for (id, place) in (first..).zip(0..many) {
+        let (has, level) = NESTED.get(place).copied().unwrap_or((Has::FewWords, 0));
+        let mut made = an_entry(kind, id, has, now);
+        if let Some(above) = entries.iter().rev().find(|before| before.level < level) {
+            made.path = format!("{}/{}", above.path, made.path);
+            made.brief.parent_id = Some(above.brief.id);
+        }
+        made.level = level;
+        entries.push(made);
+    }
+
+    entries
+}
+
+fn an_entry(kind: Kind, id: i64, has: Has, now: Timestamp) -> Made {
+    let (title, excerpt, body) = match has {
+        Has::Everything => (
+            "Fish & \u{201c}chips\u{201d} <x-title> it's 5 > 4".to_owned(),
+            "What's in it <x-excerpt> & what isn't.",
+            EVERYTHING.to_owned(),
+        ),
+        Has::Nothing => (String::new(), "", String::new()),
+        Has::TooMuch => (
+            "Donaudampfschifffahrtsgesellschaftskapit\u{e4}nsm\u{fc}tze".repeat(4),
+            "",
+            format!("<p>{}</p>", "word ".repeat(400)),
+        ),
+        Has::FromTheRight => (
+            format!("{FROM_THE_RIGHT} \u{1f30d}"),
+            "",
+            format!("<h2>{FROM_THE_RIGHT}</h2><p dir=\"rtl\">{FROM_THE_RIGHT}</p>"),
+        ),
+        Has::FewWords => (format!("Entry {id}"), "", "<p>A few words.</p>".to_owned()),
+    };
+    let (author_id, featured_media, terms) = match has {
+        Has::Everything => (1, Some(1), 2),
+        // Whoever wrote it is gone.
+        Has::Nothing => (9, None, 0),
+        Has::TooMuch => (2, Some(2), 12),
+        Has::FromTheRight => (1, Some(3), 1),
+        Has::FewWords => (2, None, 0),
+    };
+    // A day between each and the next.
+    let days_ago = id.rem_euclid(1_000);
+    let published_at = now.saturating_sub((24 * days_ago + 1).hours()).unwrap_or(now);
+    let slug = format!("entry-{id}");
+
+    Made {
+        has,
+        brief: Brief {
+            id,
+            kind,
+            title,
+            public_slug: slug.clone(),
+            excerpt: excerpt.to_owned(),
+            author_id,
+            parent_id: None,
+            menu_order: 0,
+            featured_media,
+            published_at,
+            updated_at: now,
+        },
+        body,
+        path: slug,
+        level: 0,
+        terms,
+    }
+}
+
+/// "Hello, world" in Arabic.
+const FROM_THE_RIGHT: &str = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}";
+
+/// The picture that stands for a logo, an icon and the picture of a setting. It has every size.
+pub(super) const LOGO: i64 = 4;
+
+/// The pictures of the library: with every size, high and without any, a drawing whose size nobody knows, and the logo.
+fn picture(id: i64) -> Option<Attachment> {
+    let file = |name: &str, mime: &str| Attachment::new(format!("/media/{id}/{name}"), name, mime);
+
+    Some(match id {
+        1 | LOGO => file("boat.jpg", "image/jpeg")
+            .picture(1_500, 1_000)
+            .alt("A \"red\" boat <x-picture>")
+            .size("thumbnail", "Thumbnail", "/media/1/boat-150.jpg", 150, 150)
+            .size("medium", "Medium", "/media/1/boat-300.jpg", 300, 200)
+            .size("large", "Large", "/media/1/boat-1024.jpg", 1_024, 683),
+        2 => file("tower.png", "image/png").picture(300, 2_400),
+        3 => {
+            let mut drawing = file("drawing.svg", "image/svg+xml");
+            drawing.picture = true;
+
+            drawing
+        }
+        _ => return None,
+    })
+}
+
+/// What is there at once.
+fn ready<'a, T: Send + 'a>(what: T) -> Reading<'a, T> {
+    Box::pin(std::future::ready(Ok(what)))
+}
+
+/// What is of each of `all`, by the id it has.
+fn by_id<'a, T: Send + 'a>(all: impl Iterator<Item = (i64, T)>) -> Reading<'a, BTreeMap<i64, T>> {
+    ready(all.collect())
+}
+
+/// As many of a list as `most` says.
+fn up_to(most: u64) -> usize {
+    usize::try_from(most).unwrap_or(usize::MAX)
+}
+
+impl Source for MadeUp {
+    fn authors(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, String>> {
+        let people = [(1, "Zo\u{eb} <x-author> O'Brien"), (2, "Ada")].into_iter();
+
+        by_id(
+            people
+                .filter(|(id, _)| ids.contains(id))
+                .map(|(id, name)| (id, name.to_owned())),
+        )
+    }
+
+    fn filing(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, Arc<Filing>>> {
+        let link = |term: &Term| (term.id, term.name.clone(), term.slug.clone());
+
+        by_id(self.found(&ids).map(|made| {
+            let filing = Filing {
+                categories: self
+                    .categories
+                    .iter()
+                    .take(made.terms)
+                    .map(|(term, _)| link(term))
+                    .collect(),
+                tags: self.tags.iter().take(made.terms).map(link).collect(),
+            };
+
+            (made.brief.id, Arc::new(filing))
+        }))
+    }
+
+    fn descriptions(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, String>> {
+        let all = self.categories.iter().map(|(term, _)| term).chain(&self.tags);
+
+        by_id(
+            all.filter(|term| ids.contains(&term.id))
+                .map(|term| (term.id, term.description.clone())),
+        )
+    }
+
+    fn pictures(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, Arc<Attachment>>> {
+        by_id(ids.into_iter().filter_map(|id| Some((id, Arc::new(picture(id)?)))))
+    }
+
+    fn bodies(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, String>> {
+        by_id(self.found(&ids).map(|made| (made.brief.id, made.body.clone())))
+    }
+
+    fn summaries(&self, ids: Vec<i64>) -> Reading<'_, BTreeMap<i64, String>> {
+        by_id(
+            self.found(&ids)
+                .map(|made| (made.brief.id, first_words(&made.body).unwrap_or_default())),
+        )
+    }
+
+    fn beside<'a>(&'a self, facts: &'a Facts, shown: &'a Shown) -> Reading<'a, [Option<Listing>; 2]> {
+        let all = self.of_kind(shown.brief.kind);
+        let beside = match all.iter().position(|made| made.brief.id == shown.brief.id) {
+            // The latest stands first.
+            Some(place) => [
+                all.get(place + 1),
+                place.checked_sub(1).and_then(|newer| all.get(newer)),
+            ],
+            None => [None, None],
+        };
+
+        ready(beside.map(|made| made.map(|made| made.listed(facts))))
+    }
+
+    fn tree<'a>(&'a self, facts: &'a Facts, kind: Kind) -> Reading<'a, Tree> {
+        let nodes = self.of_kind(kind).iter().map(|made| Node {
+            id: made.brief.id,
+            title: made.brief.title.clone(),
+            url: made.listed(facts).url,
+            updated_at: Some(made.brief.updated_at),
+            level: made.level,
+        });
+
+        ready(nodes.collect())
+    }
+
+    /// Whatever category or tag is asked for, it has posts here: a theme can't know which ones a site has.
+    fn latest<'a>(&'a self, facts: &'a Facts, latest: &'a Latest) -> Reading<'a, Vec<Listing>> {
+        let is_nested = self.nested.contains(&latest.kind);
+        let found = self
+            .of_kind(latest.kind)
+            .iter()
+            .filter(|made| !is_nested || made.level == 0)
+            .take(up_to(latest.most));
+
+        ready(found.map(|made| made.listed(facts)).collect())
+    }
+
+    fn categories(&self) -> Reading<'_, Vec<(Term, usize)>> {
+        ready(self.categories.clone())
+    }
+
+    fn tags(&self, most: u64) -> Reading<'_, Vec<Term>> {
+        ready(self.tags.iter().take(up_to(most)).cloned().collect())
+    }
+}
