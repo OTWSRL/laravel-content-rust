@@ -2499,6 +2499,16 @@ is drawn took this long in the middle of 25 times, and what is kept in the calme
 | The feed | 2 ms | 5 ms | 5 ms | 4 ms |
 | 10,000 addresses of the site map | 420 ms | 110 ms | 380 ms | 320 ms |
 
+A list takes that for the first of its pages that somebody asks for after a change, when its entries are counted. Each other page
+of it is drawn without the count. The three servers were measured here while the machine had more to do beside them:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| Page 2 of the posts | 1 ms | 4 ms | 3 ms | 4 ms |
+| Page 1,000 of the posts | 45 ms | 14 ms | 38 ms | 38 ms |
+| The first page of the category | 2 ms | 5 ms | 4 ms | 10 ms |
+| The first page of the tag | 2 ms | 11 ms | 4 ms | 6 ms |
+
 Nearly all the time of a page that is kept is the way to the server and back: a file of the theme, for which nothing is asked,
 takes 0.1 ms. What takes long to draw goes through all that is published, for the number of pages below a list and for the site
 map. PostgreSQL makes one plan for all categories and tags once a connection has asked for a few of them, and the two take that
