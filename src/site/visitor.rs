@@ -9,17 +9,17 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::auth::Auth;
-use laravel::config::config;
 use laravel::http::header::{COOKIE, HeaderMap, HeaderValue};
 use laravel::http::{Next, Request};
 use laravel::prelude::Response;
 use laravel::task;
 use otwdesign_admin::capability::ACCESS_ADMIN;
-use otwdesign_admin::{Access, AdminConfig, AdminUser, has_passed_sign_in_step};
+use otwdesign_admin::{Access, AdminUser, has_passed_sign_in_step};
 use tokio::sync::oneshot;
 
 use crate::actor::Actor;
 use crate::brief::Brief;
+use crate::edit_link::form_of;
 use crate::entry::{Kind, Status};
 use crate::rules::{Editing, Standing};
 
@@ -122,8 +122,6 @@ impl<U: AdminUser> Visit<U> {
             return Ok(BTreeMap::new());
         }
         let actor = Actor::with(access)?;
-        let config = config();
-        let admin = config.section::<AdminConfig>();
         let mut rules: BTreeMap<Kind, Editing> = BTreeMap::new();
         let mut forms = BTreeMap::new();
         for entry in entries {
@@ -138,10 +136,7 @@ impl<U: AdminUser> Visit<U> {
             };
             // A page shows what is public, and nothing else.
             let standing = Standing::of(entry.author_id, Status::Publish, None, Some(entry.published_at), true);
-            if editing.may_edit(&standing) {
-                let form = format!("{}/{}/edit", entry.kind.screen(), entry.id);
-                forms.insert(entry.id, admin.url(&form));
-            }
+            forms.extend(form_of(entry.kind, entry.id, &standing, &editing).map(|form| (entry.id, form)));
         }
 
         Ok(forms)

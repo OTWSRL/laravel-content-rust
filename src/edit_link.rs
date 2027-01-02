@@ -4,8 +4,9 @@ use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Access, AdminConfig};
 
 use crate::actor::Actor;
-use crate::entry::Entry;
+use crate::entry::{Entry, Kind};
 use crate::registry::Registry;
+use crate::rules::{Editing, Standing};
 
 /// The address of the form of `entry` in the admin, for the person whose `access` it is, and `None` where the form doesn't open
 /// for them: they may not edit the entry, or it is in the Trash. It is for the "Edit" link on the entry's own page, as WordPress's
@@ -31,13 +32,18 @@ pub async fn edit_link(access: &Access, entry: &Entry) -> laravel::Result<Option
         return Ok(None);
     }
     let editing = Actor::with(access.clone())?.editing(entry.kind).await?;
-    let standing = entry.standing();
-    let opens =
-        editing.sees(&standing, laravel::now().timestamp()) && editing.may_edit(&standing) && !standing.in_trash();
 
-    Ok(opens.then(|| {
-        let form = format!("{}/{}/edit", entry.kind.screen(), entry.id);
+    Ok(form_of(entry.kind, entry.id, &entry.standing(), &editing))
+}
+
+/// The address of the form of the entry `id`, which stands as `standing`, where that form opens for whom `editing` is of.
+pub(crate) fn form_of(kind: Kind, id: i64, standing: &Standing, editing: &Editing) -> Option<String> {
+    let opens =
+        editing.sees(standing, laravel::now().timestamp()) && editing.may_edit(standing) && !standing.in_trash();
+
+    opens.then(|| {
+        let form = format!("{}/{id}/edit", kind.screen());
 
         laravel::config().section::<AdminConfig>().url(&form)
-    }))
+    })
 }
