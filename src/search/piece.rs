@@ -6,7 +6,7 @@ use std::ops::{ControlFlow, Range};
 
 use serde::Serialize;
 
-use crate::site::{Body, PARAGRAPH, Plain, escaped};
+use crate::site::{BETWEEN, Body, Plain, Word, escaped, words};
 
 use super::question::Question;
 use super::words::each_word;
@@ -19,19 +19,6 @@ const BEFORE: usize = 60;
 const A_WORD: usize = 40;
 /// The words that are found stand in so many of its characters. So each of them is in the piece whole.
 const WITHIN: usize = LONG - BEFORE - A_WORD;
-
-/// What is shown between two parts of a text, a heading and what stands under it say, where the first has no sign at its end.
-const BETWEEN: char = '\u{b7}';
-/// The signs at the end of a part that needs none of ours, in the scripts that have some.
-const ENDS: [char; 26] = [
-    '.', '!', '?', ':', ';', ',', '\u{2026}', '\u{2013}', '\u{2014}', BETWEEN, '\u{3002}', '\u{3001}', '\u{ff01}',
-    '\u{ff0c}', '\u{ff0e}', '\u{ff1a}', '\u{ff1b}', '\u{ff1f}', '\u{589}', '\u{60c}', '\u{61b}', '\u{61f}', '\u{964}',
-    '\u{965}', '\u{104b}', '\u{17d4}',
-];
-/// What may stand behind such a sign.
-const CLOSES: [char; 9] = [
-    '"', '\'', ')', ']', '\u{bb}', '\u{2019}', '\u{201d}', '\u{300d}', '\u{ff09}',
-];
 
 /// A piece of a text around the words that were looked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -111,16 +98,8 @@ impl Gathered {
             headings: Vec::with_capacity(plain.headings.len()),
         };
         let mut headings = plain.headings.iter().peekable();
-        let mut end = 0;
-        for word in plain.text.split_whitespace() {
-            let at = word.as_ptr() as usize - plain.text.as_ptr() as usize;
-            if !it.text.is_empty() {
-                if plain.text[end..at].contains(PARAGRAPH) && !has_an_end(&it.text) {
-                    it.text.extend([' ', BETWEEN]);
-                }
-                it.text.push(' ');
-            }
-            end = at + word.len();
+        for Word { word, at, between } in words(&plain.text) {
+            it.text.push_str(between);
             while let Some(heading) = headings.next_if(|heading| heading.place.start <= at) {
                 it.headings.push((it.text.len(), heading.tag));
             }
@@ -129,11 +108,6 @@ impl Gathered {
 
         it
     }
-}
-
-/// Whether the last word of `text` has a sign behind it that ends what it says.
-fn has_an_end(text: &str) -> bool {
-    text.trim_end_matches(CLOSES).ends_with(ENDS)
 }
 
 fn gathered(text: &str) -> String {
@@ -367,45 +341,15 @@ mod tests {
     }
 
     #[test]
-    fn what_ends_without_a_sign_is_set_apart_from_what_comes_behind_it() {
-        for (html, shown) in [
-            (
-                "<h2>Opening hours</h2>\n<p>We are open. <b>All</b> day</p><p>Not on Sunday</p>",
-                "Opening hours · We are open. All day · Not on Sunday",
-            ),
-            (
-                "<ul>\n<li>Bread</li>\n<li>Salt</li>\n</ul><table><tr><td>1</td><td>2</td></tr></table>",
-                "Bread · Salt · 1 · 2",
-            ),
-            (
-                "<DIV><DIV><P>Open?</P></DIV></DIV><p>Yes!</p><p>Hours:</p><p>all</p>",
-                "Open? Yes! Hours: all",
-            ),
-            (
-                "<p>(Here.)</p><p>\u{201c}There\u{201d}</p><p>1, \u{2026}</p><p>x</p>",
-                "(Here.) \u{201c}There\u{201d} · 1, \u{2026} x",
-            ),
-            (
-                "<p>\u{6771}\u{4eac}\u{3002}</p><p>\u{6771}</p><p>a</p>",
-                "\u{6771}\u{4eac}\u{3002} \u{6771} · a",
-            ),
-            // Nothing ends with a new line, a picture or an element that a browser doesn't know.
-            (
-                "<p>every<br>day <img src=\"/a\"> of <my-word>the</my-word> week</p>",
-                "every day of the week",
-            ),
-            ("<p></p><p> </p><p>a</p><p></p>", "a"),
-            // What is typed as text has no such parts.
-            ("one\n\ntwo", "one two"),
-        ] {
-            assert_eq!(beginning(html).text, shown, "{html}");
-        }
-        assert_eq!(beginning_of_text("one\n\ntwo").text, "one two");
-        // The words are found across it, and it is no word.
+    fn the_words_are_found_across_what_sets_two_parts_apart() {
+        let html = "<h2>Opening hours</h2><p>We are open.</p><p>All day</p>";
         assert_eq!(
-            piece("hours open", "<h2>Hours</h2><p>open</p>"),
-            "<mark>Hours</mark> · <mark>open</mark>"
+            piece("hours we", html),
+            "Opening <mark>hours</mark> \u{b7} <mark>We</mark> are open. All day"
         );
+        assert_eq!(beginning(html).text, "Opening hours \u{b7} We are open. All day");
+        // A text that is no HTML has no such parts.
+        assert_eq!(beginning_of_text("one\n\ntwo").text, "one two");
     }
 
     #[test]

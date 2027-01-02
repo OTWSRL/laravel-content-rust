@@ -58,8 +58,20 @@ const BY_ITSELF: [&str; 30] = [
     "th",
 ];
 
-/// What stands in a [`Plain`] text where one of those begins or ends. It is a space as any other, for whoever looks for words.
-pub(crate) const PARAGRAPH: char = '\u{2029}';
+/// What stands in a text without tags where one of those begins or ends. It is a space as any other, for whoever looks for words.
+const PARAGRAPH: char = '\u{2029}';
+/// What is shown between two parts of such a text, a heading and what stands under it say, where the first has no sign at its end.
+pub(crate) const BETWEEN: char = '\u{b7}';
+/// The signs at the end of a part that needs none of ours, in the scripts that have some.
+const ENDS: [char; 26] = [
+    '.', '!', '?', ':', ';', ',', '\u{2026}', '\u{2013}', '\u{2014}', BETWEEN, '\u{3002}', '\u{3001}', '\u{ff01}',
+    '\u{ff0c}', '\u{ff0e}', '\u{ff1a}', '\u{ff1b}', '\u{ff1f}', '\u{589}', '\u{60c}', '\u{61b}', '\u{61f}', '\u{964}',
+    '\u{965}', '\u{104b}', '\u{17d4}',
+];
+/// What may stand behind such a sign.
+const CLOSES: [char; 9] = [
+    '"', '\'', ')', ']', '\u{bb}', '\u{2019}', '\u{201d}', '\u{300d}', '\u{ff09}',
+];
 
 /// Elements whose content no visitor reads: code, and what stands there for a browser that knows no frames or runs no scripts.
 const UNREAD: [&str; 6] = ["script", "style", "iframe", "noscript", "noembed", "noframes"];
@@ -128,7 +140,7 @@ impl Body {
                         continue;
                     }
                     let Some(heading) = open.take() else { continue };
-                    let text = words(&plain(&heading.text)).collect::<Vec<_>>().join(" ");
+                    let text = plain(&heading.text).split_whitespace().collect::<Vec<_>>().join(" ");
                     if text.is_empty() {
                         continue;
                     }
@@ -300,14 +312,47 @@ impl Plain {
     }
 }
 
+/// A word of a text without tags, for whoever writes its words one behind the other.
+pub(crate) struct Word<'a> {
+    pub(crate) word: &'a str,
+    /// Where it stands in the text.
+    pub(crate) at: usize,
+    /// What is written in front of it: nothing before the first, a space, and ` \u{b7} ` where a part has ended that says so by no
+    /// sign of its own.
+    pub(crate) between: &'static str,
+}
+
+/// The words of `text`. A space that doesn't break a line is between two of them as well.
+pub(crate) fn words(text: &str) -> impl Iterator<Item = Word<'_>> {
+    let mut before = "";
+    text.split_whitespace().map(move |word| {
+        let at = place(text, word);
+        let between = if before.is_empty() {
+            ""
+        } else if text[place(text, before) + before.len()..at].contains(PARAGRAPH) && !has_an_end(before) {
+            " \u{b7} "
+        } else {
+            " "
+        };
+        before = word;
+
+        Word { word, at, between }
+    })
+}
+
+/// Whether `word`, the last of a part, has a sign behind it that ends what the part says.
+fn has_an_end(word: &str) -> bool {
+    word.trim_end_matches(CLOSES).ends_with(ENDS)
+}
+
 /// What `html` says in its first words, as text. `None` where it says nothing.
 pub(crate) fn first_words(html: &str) -> Option<String> {
     let mut text = String::new();
     for piece in read_html(html) {
         match piece {
             HtmlPiece::Text(piece) => text.push_str(piece),
-            HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => text.push(' '),
-            HtmlPiece::End(name) if !is_within_a_line(name) => text.push(' '),
+            HtmlPiece::Start(tag) if !is_within_a_line(tag.name()) => text.push(between(tag.name())),
+            HtmlPiece::End(name) if !is_within_a_line(name) => text.push(between(name)),
             _ => {}
         }
         // Enough for the longest summary, however its characters are written: a text of a megabyte isn't read for it.
@@ -318,9 +363,9 @@ pub(crate) fn first_words(html: &str) -> Option<String> {
     let text = plain(&text);
     let mut all = words(&text);
     let mut first = String::new();
-    for word in all.by_ref().take(WORDS) {
+    for Word { word, between, .. } in all.by_ref().take(WORDS) {
         let room = CHARACTERS.saturating_sub(first.chars().count());
-        if word.chars().count() + 1 > room {
+        if between.chars().count() + word.chars().count() > room {
             if first.is_empty() {
                 // One word without an end: a language without spaces, or an address.
                 first.extend(word.chars().take(CHARACTERS));
@@ -328,9 +373,7 @@ pub(crate) fn first_words(html: &str) -> Option<String> {
             first.push('\u{2026}');
             return Some(first);
         }
-        if !first.is_empty() {
-            first.push(' ');
-        }
+        first.push_str(between);
         first.push_str(word);
     }
     if first.is_empty() {
@@ -341,11 +384,6 @@ pub(crate) fn first_words(html: &str) -> Option<String> {
     }
 
     Some(first)
-}
-
-/// The words of `text`. A space that doesn't break a line is one as well.
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split_whitespace()
 }
 
 /// `text`, which stood between tags, as it is read: `&amp;` is `&`. A name that isn't known stays as it is written.
@@ -822,18 +860,76 @@ mod tests {
     #[test]
     fn a_summary_is_the_first_words_without_any_tag() {
         for (html, expected) in [
-            ("<p>One</p><p>two <b>thr</b>ee</p>", Some("One two three")),
+            ("<p>One</p><p>two <b>thr</b>ee</p>", Some("One \u{b7} two three")),
             (
                 "<p>Fish &amp; chips&nbsp;&hellip; &eacute;t&eacute; &unknown; AT&T</p>",
                 Some("Fish & chips \u{2026} \u{e9}t\u{e9} &unknown; AT&T"),
             ),
-            ("<p>a<br>b</p><ul><li>c</li><li>d</li></ul>", Some("a b c d")),
+            (
+                "<p>a<br>b</p><ul><li>c</li><li>d</li></ul>",
+                Some("a b \u{b7} c \u{b7} d"),
+            ),
             ("<script>alert(1)</script><style>p {}</style><p>Text</p>", Some("Text")),
             ("<p>1 < 2</p>", Some("1 < 2")),
             ("<p> &nbsp; </p><img src=x alt=y>", None),
             ("", None),
         ] {
             assert_eq!(first_words(html).as_deref(), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_sign_at_its_end_is_set_apart_from_the_next() {
+        for (html, said) in [
+            (
+                "<h2>Opening hours</h2>\n<p>We are open. <b>All</b> day</p><p>Not on Sunday</p>",
+                "Opening hours \u{b7} We are open. All day \u{b7} Not on Sunday",
+            ),
+            (
+                "<ul>\n<li>Bread</li>\n<li>Salt</li>\n</ul><table><tr><td>1</td><td>2</td></tr></table>",
+                "Bread \u{b7} Salt \u{b7} 1 \u{b7} 2",
+            ),
+            (
+                "<DIV><DIV><P>Open?</P></DIV></DIV><p>Yes!</p><p>Hours:</p><p>all</p>",
+                "Open? Yes! Hours: all",
+            ),
+            (
+                "<p>(Here.)</p><p>\u{201c}There\u{201d}</p><p>1, \u{2026}</p><p>x</p>",
+                "(Here.) \u{201c}There\u{201d} \u{b7} 1, \u{2026} x",
+            ),
+            (
+                "<p>\u{6771}\u{4eac}\u{3002}</p><p>\u{6771}</p><p>a</p>",
+                "\u{6771}\u{4eac}\u{3002} \u{6771} \u{b7} a",
+            ),
+            // Nothing ends with a new line, a picture or an element that a browser doesn't know.
+            (
+                "<p>every<br>day <img src=\"/a\"> of <my-word>the</my-word> week</p>",
+                "every day of the week",
+            ),
+            ("<p></p><p> </p><p>a</p><p></p>", "a"),
+            // What is typed without a tag has no such parts.
+            ("one\n\ntwo", "one two"),
+        ] {
+            assert_eq!(first_words(html).as_deref(), Some(said), "{html}");
+        }
+        assert_eq!(first_words("<h2></h2><p> </p>"), None);
+    }
+
+    #[test]
+    fn what_sets_two_parts_apart_counts_for_the_length_and_ends_no_summary() {
+        // Ten letters and three signs each: 400 characters hold thirty-one of them, and 55 words do not come to it.
+        let said = first_words(&"<li>1234567890</li>".repeat(60)).unwrap();
+        assert_eq!(said.matches("1234567890").count(), 31, "{said}");
+        assert!(said.chars().count() <= CHARACTERS + 1, "{said}");
+        assert!(said.ends_with("1234567890\u{2026}"), "{said}");
+        // It is no word.
+        let said = first_words(&"<li>ab</li>".repeat(WORDS + 1)).unwrap();
+        assert_eq!(said.matches("ab").count(), WORDS);
+        assert!(said.ends_with("ab\u{2026}"), "{said}");
+        // The second one is as long as the room behind the first is, and one letter longer.
+        for (length, ends) in [(CHARACTERS - 4, "b"), (CHARACTERS - 3, "a\u{2026}")] {
+            let said = first_words(&format!("<p>a</p><p>{}</p>", "b".repeat(length))).unwrap();
+            assert!(said.ends_with(ends), "{length}: {said}");
         }
     }
 
