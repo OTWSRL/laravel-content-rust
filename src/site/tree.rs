@@ -12,6 +12,7 @@ pub(crate) struct Tree(Vec<Node>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Node {
     pub(crate) id: i64,
+    /// What it is called. In a tree that a page is drawn with it is never empty.
     pub(crate) title: String,
     pub(crate) url: String,
     /// When it was last changed, where that is known.
@@ -33,6 +34,13 @@ impl Tree {
 
     pub(crate) fn nodes(&self) -> &[Node] {
         &self.0
+    }
+
+    /// Gives each one the title that `titled` has for what somebody typed.
+    pub(crate) fn fill_in_titles(&mut self, titled: impl Fn(&str) -> String) {
+        for node in &mut self.0 {
+            node.title = titled(&node.title);
+        }
     }
 
     /// Those that stand under no other.

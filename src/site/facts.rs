@@ -195,12 +195,14 @@ impl Facts {
         Ok(all)
     }
 
-    /// All public entries of `kind` as they stand under each other.
+    /// All public entries of `kind` as they stand under each other. One that nobody has given a title has what stands for it.
     pub(crate) async fn tree(&self, kind: Kind) -> laravel::Result<Arc<Tree>> {
         if let Some(tree) = self.read.trees.get(&kind) {
             return Ok(tree);
         }
-        let tree = Arc::new(self.source.tree(self, kind).await?);
+        let mut tree = self.source.tree(self, kind).await?;
+        tree.fill_in_titles(|title| self.titled(title));
+        let tree = Arc::new(tree);
         self.read.trees.learn(kind, Arc::clone(&tree));
 
         Ok(tree)

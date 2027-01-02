@@ -23,6 +23,7 @@ tags: {% for tag in entry.tags %}[{{ tag.name }} > {{ tag.url }}]{% endfor %}
 previous: {% if entry.previous %}{{ entry.previous.title }} > {{ entry.previous.url }}{% endif %}
 next: {% if entry.next %}{{ entry.next.title }} > {{ entry.next.url }}{% endif %}
 children: {% for child in entry.children %}[{{ child.title }} > {{ child.url }}]{% endfor %}
+tree: {% for item in here.tree recursive %}[{{ item.title }} > {{ item.url }}{{ loop(item.children) }}]{% endfor %}
 headings: {% for heading in entry.headings %}[{{ heading.level }} {{ heading.id }} {{ heading.text }}]{% endfor %}
 {{ before_entry() -}}
 <article>{{ entry.body }}</article>

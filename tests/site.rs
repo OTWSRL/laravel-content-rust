@@ -463,6 +463,59 @@ async fn a_type_of_its_own_has_its_entries_and_its_list() -> laravel::Result<()>
     .await
 }
 
+/// A link without words is one that nobody sees, and that says nothing to whoever hears the page.
+#[laravel::test]
+async fn an_entry_without_a_title_has_words_for_it_wherever_it_is_named() -> laravel::Result<()> {
+    let app = shown(
+        otwdesign_content::service_provider()
+            .theme(probe())
+            .content_type(nested_docs()),
+    )
+    .create();
+    app.scope(async || {
+        let people = people().await?;
+        let guides = under(doc(), &people.author, "Guides", None).await?;
+        let mut install = under(doc(), &people.author, "Install", Some(guides.id)).await?;
+        under(doc(), &people.author, "Linux", Some(install.id)).await?;
+        let mut about = under(Kind::Page, &people.author, "About", None).await?;
+        let mut team = under(Kind::Page, &people.author, "Team", Some(about.id)).await?;
+        under(Kind::Page, &people.author, "Ada", Some(team.id)).await?;
+        for untitled in [&mut install, &mut about, &mut team] {
+            update!(untitled { title: "" }).await?;
+        }
+
+        let (install, linux) = ("/docs/guides/install", "/docs/guides/install/linux");
+        let tree = format!("[Guides > /docs/guides[(no title) > {install}[Linux > {linux}]]]");
+        for (path, name, expected) in [
+            ("/docs/guides", "children", format!("[(no title) > {install}]")),
+            ("/docs/guides", "next", format!("(no title) > {install}")),
+            (linux, "previous", format!("(no title) > {install}")),
+            (linux, "tree", tree),
+            ("/about", "children", "[(no title) > /about/team]".to_owned()),
+        ] {
+            assert_eq!(line(&html(&app, path).await, name), expected, "{path}");
+        }
+        assert_eq!(
+            said(&html(&app, linux).await, "crumb"),
+            [
+                "Docs > /docs".to_owned(),
+                "Guides > /docs/guides".to_owned(),
+                format!("(no title) > {install}")
+            ]
+        );
+        let ada = html(&app, "/about/team/ada").await;
+        assert_eq!(said(&ada, "crumb"), ["(no title) > /about", "(no title) > /about/team"]);
+        assert_eq!(said(&ada, "menu"), ["(no title) > /about active 0"]);
+        assert_eq!(
+            said(&html(&app, "/docs").await, "listed")[1].split(" | ").next(),
+            Some(&*format!("(no title) > {install}"))
+        );
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
 #[laravel::test(app = create)]
 async fn the_menu_has_the_pages_until_somebody_makes_one(app: Application) -> laravel::Result<()> {
     let people = people().await?;

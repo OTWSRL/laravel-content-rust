@@ -331,7 +331,7 @@ impl Drawing {
                     above.extend(
                         tree.above(entry.brief.id)
                             .into_iter()
-                            .map(|node| (self.titled(&node.title), node.url.clone())),
+                            .map(|node| (node.title.clone(), node.url.clone())),
                     );
                 }
             }
@@ -408,7 +408,7 @@ impl Drawing {
             let [before, behind] = tree.beside(entry.id);
             let beside = if side == Side::Before { before } else { behind };
 
-            return beside.map_or_else(nothing, |node| self.a_node(node));
+            return beside.map_or_else(nothing, a_node);
         }
         let Some([before, behind]) = self.known().beside.to(&entry.id) else {
             return nothing();
@@ -418,17 +418,6 @@ impl Drawing {
         beside.map_or_else(nothing, |Listing { brief, url }| {
             given::Entry::of(self, brief, url, false)
         })
-    }
-
-    /// An entry of a tree, for a link to it.
-    fn a_node(&self, node: &Node) -> Value {
-        let title = self.titled(&node.title);
-
-        Record::of(
-            "what is beside an entry",
-            title.as_str(),
-            [("title", title.as_str().into()), ("url", node.url.as_str().into())],
-        )
     }
 
     /// The text of the entry `id`. That of the page's own was read with it.
@@ -550,7 +539,7 @@ impl Drawing {
         });
 
         tree.top()
-            .map(|node| given::a_page(self, (node.id, &self.titled(&node.title), &node.url), &above))
+            .map(|node| given::a_page(self, (node.id, &node.title, &node.url), &above))
             .collect()
     }
 
@@ -597,4 +586,13 @@ impl Drawing {
 
         tags.iter().map(|tag| given(given::Filed::of(self, tag))).collect()
     }
+}
+
+/// An entry of a tree, for a link to it.
+fn a_node(node: &Node) -> Value {
+    Record::of(
+        "what is beside an entry",
+        node.title.as_str(),
+        [("title", node.title.as_str().into()), ("url", node.url.as_str().into())],
+    )
 }
