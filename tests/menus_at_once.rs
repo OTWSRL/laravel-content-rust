@@ -6,11 +6,11 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::menus::{at_the_places, entry, id_in, kept, link, send, shown_at, stored};
+use common::menus::{Item, at_the_places, entry, id_in, kept, link, send, shown_at, stored, term};
 use common::proxy::Stop;
 use common::server::{waiting, with_a_site};
 use common::types::under;
-use common::{account_as, bulk, enter, moment, notice, plant};
+use common::{Account, account_as, add, add_category, bulk, enter, moment, notice, plant};
 use laravel::db::{self, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::Application;
@@ -207,63 +207,96 @@ async fn a_name_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     .await
 }
 
-/// A page is deleted for good while somebody saves a menu that it is in, or takes it out of there. Whoever is first: the menu has
-/// what was sent, without the page.
+/// Adds something called `name` to the admin's `list`, to be deleted there for good.
+async fn add_to(
+    app: &Application,
+    session: &TestResponse,
+    eve: &Account,
+    list: &str,
+    name: &str,
+) -> laravel::Result<i64> {
+    match list {
+        "pages" => Ok(plant(Kind::Page, eve, name, Status::Trash, moment(THEN)).await?.id),
+        "categories" => add_category(app, session, name, None).await,
+        _ => {
+            add(app, session, list, &[("name", name)]).await.assert_redirect();
+            let tags = db::table("content_terms").filter(col("kind").eq("content_tag"));
+
+            Ok(tags.max("tag_id").await?.expect("a tag is there"))
+        }
+    }
+}
+
+/// A page, a category or a tag is deleted for good while somebody saves a menu that it is in, that it is new in, or that it is
+/// taken out of. Whoever is first: the menu has what was sent, without it.
 #[laravel::test]
 async fn what_is_deleted_as_a_menu_is_saved_is_not_in_it() -> laravel::Result<()> {
     two_at("content_menus_deletion", async |app, stop, [ada, abe]| {
         let eve = account_as("Eve", "editor").await?;
         let stays = under(Kind::Page, &eve, "Stays", None).await?.id;
-        for (name, sends_it, saves_first) in [
-            ("It is sent, and saved first", true, true),
-            ("It is sent, and deleted first", true, false),
-            ("It is taken out, and saved first", false, true),
-            ("It is taken out, and deleted first", false, false),
-        ] {
-            let goes = plant(Kind::Page, &eve, "Goes", Status::Trash, moment(THEN)).await?.id;
-            let had = [
-                link("First", "/"),
-                entry(goes),
-                entry(stays).below(1),
-                link("Last", "/"),
-            ];
-            let id = stored(name, &[], &had).await?;
-            let mut items = vec![
-                json!({ "leads_to": "entry", "id": stays, "level": u8::from(sends_it) }),
-                json!({ "leads_to": "link", "address": "/", "words": "New" }),
-            ];
-            if sends_it {
-                items.insert(0, json!({ "leads_to": "entry", "id": goes }));
-            }
-            let saves = send(app, ada, menu(id, 1, name, &json!(items)));
-            let goes = [goes];
-            let deletes = bulk(app, abe, "pages", "delete", &goes);
+        let lists: [(&str, &str, &str, fn(i64) -> Item); 3] = [
+            ("pages", "content_entries", "entry", entry),
+            ("categories", "tags", "term", term),
+            ("tags", "tags", "term", term),
+        ];
+        for (list, table, leads_to, item) in lists {
+            for (was_in_it, is_sent, saves_first) in [
+                (true, true, true),
+                (true, true, false),
+                (true, false, true),
+                (true, false, false),
+                // What comes second sees what was kept while it waited.
+                (false, true, true),
+                (false, true, false),
+            ] {
+                let name = format!("{list}: was in it {was_in_it} is sent {is_sent} saved first {saves_first}");
+                let goes = add_to(app, ada, &eve, list, &name).await?;
+                let mut had = vec![
+                    link("First", "/"),
+                    entry(stays).below(u8::from(was_in_it).into()),
+                    link("Last", "/"),
+                ];
+                if was_in_it {
+                    had.insert(1, item(goes));
+                }
+                let id = stored(&name, &[], &had).await?;
+                let mut items = vec![
+                    json!({ "leads_to": "entry", "id": stays, "level": u8::from(is_sent) }),
+                    json!({ "leads_to": "link", "address": "/", "words": "New" }),
+                ];
+                if is_sent {
+                    items.insert(0, json!({ "leads_to": leads_to, "id": goes }));
+                }
+                let saves = send(app, ada, menu(id, 1, &name, &json!(items)));
+                let goes = [goes];
+                let deletes = bulk(app, abe, list, "delete", &goes);
 
-            let (saved, deleted) = if saves_first {
-                let [saved, deleted] = meet(stop, saves, deletes).await?;
-                (saved, deleted)
-            } else {
-                let [deleted, saved] = meet(stop, deletes, saves).await?;
-                (saved, deleted)
-            };
-            deleted.assert_redirect();
-            assert_eq!(id_in(&saved), id, "{name}");
-            let is_told = sends_it && !saves_first;
-            let said = notice(app, &saved, "/admin/nav-menus").await;
-            let left_out = " One item was left out: what it led to isn't there any more.";
-            let left_out = if is_told { left_out } else { "" };
-            assert_eq!(said["message"], format!("“{name}” has been updated.{left_out}"));
-            assert_eq!(
-                kept(id).await?,
-                [format!("0 entry {stays}"), "0 link / \"New\"".to_owned()],
-                "{name}"
-            );
-            assert!(
-                !db::table("content_entries")
-                    .filter(col("id").is_in(goes))
-                    .exists()
-                    .await?
-            );
+                let (saved, deleted) = if saves_first {
+                    let [saved, deleted] = meet(stop, saves, deletes).await?;
+                    (saved, deleted)
+                } else {
+                    let [deleted, saved] = meet(stop, deletes, saves).await?;
+                    (saved, deleted)
+                };
+                deleted.assert_redirect();
+                assert_eq!(id_in(&saved), id, "{name}");
+                let said = notice(app, &saved, "/admin/nav-menus").await;
+                let left_out = if is_sent && !saves_first {
+                    " One item was left out: what it led to isn't there any more."
+                } else {
+                    ""
+                };
+                assert_eq!(said["message"], format!("“{name}” has been updated.{left_out}"));
+                assert_eq!(
+                    kept(id).await?,
+                    [format!("0 entry {stays}"), "0 link / \"New\"".to_owned()],
+                    "{name}"
+                );
+                assert!(
+                    !db::table(table).filter(col("id").is_in(goes)).exists().await?,
+                    "{name}"
+                );
+            }
         }
 
         Ok(())
