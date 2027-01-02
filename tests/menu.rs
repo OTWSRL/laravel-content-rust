@@ -177,7 +177,7 @@ async fn a_place_that_nobody_named_is_a_mistake_of_whoever_asks(app: Application
     assert_eq!(
         wrong.to_string(),
         "`si\\'de\\n` is no place for a menu on this site. Name it where the application starts: \
-         `app.content().menu_place(\"top\", \"At the top\")`, or in the `theme.json` of its theme"
+         `app.content().menu_place(\"top\", \"At the top\")`, or in the `theme.json` of its theme."
     );
 
     Ok(())
