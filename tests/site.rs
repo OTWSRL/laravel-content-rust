@@ -3,13 +3,13 @@
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, Status};
+use otwdesign_content::{ContentConfig, Kind, Status};
 
 mod common;
 
-use common::site::{SITE, begun, drawn_by, html, line, probe, said, shown};
+use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown};
 use common::types::{doc, nested_docs, set, under};
-use common::{add, add_category, bare, enter, moment, people, plant, titled};
+use common::{add, add_category, bare, enter, moment, page, people, plant, titled};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -609,6 +609,56 @@ async fn the_files_of_the_theme_are_fetched_once_and_nothing_else_of_it_is(app: 
     ] {
         app.get(hidden).await.assert_not_found();
     }
+
+    Ok(())
+}
+
+/// The admin of a site that another application shows. It names the theme all the same: the settings and the templates of a page
+/// are the theme's.
+fn of_a_site_elsewhere() -> Application {
+    drawn_by(probe())
+        .with_config(|config, _| {
+            let content = config.section_mut::<ContentConfig>();
+            content.post_address = Some("https://blog.example.org/blog/{slug}".to_owned());
+            content.page_address = Some("https://blog.example.org/{path}".to_owned());
+        })
+        .create()
+}
+
+#[laravel::test(app = of_a_site_elsewhere)]
+async fn an_application_that_has_only_the_admin_shows_nothing_of_the_site(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let then = moment("2026-12-01T10:00:00Z");
+    plant(Kind::Post, &people.author, "Hello", Status::Publish, then).await?;
+    let about = plant(Kind::Page, &people.editor, "About", Status::Publish, then).await?;
+    add_category(&app, &enter(&app, "Ada").await, "News", None).await?;
+    let statements = Statements::listen();
+    for path in [
+        "/",
+        "/?page=2",
+        "/blog/hello",
+        "/about",
+        "/category/news",
+        "/feed",
+        "/sitemap.xml",
+        "/robots.txt",
+        "/nowhere",
+    ] {
+        let answered = app.get(path).await;
+        answered.assert_not_found();
+        assert!(!answered.text().contains("taken: "), "{path}: {}", answered.text());
+    }
+    assert_eq!(statements.take(), [""; 0], "nothing is asked for it");
+
+    let session = enter(&app, "Ada").await;
+    let form = page(&app, &session, &format!("/admin/pages/{}/edit", about.id)).await;
+    assert_eq!(form["site"]["at"], "https://blog.example.org/about");
+    let boxes = form["fields"].as_array().expect("the fields");
+    assert!(
+        boxes.iter().any(|field| field["key"] == "box-content_template"),
+        "{boxes:?}"
+    );
+    page(&app, &session, "/admin/settings/theme").await;
 
     Ok(())
 }

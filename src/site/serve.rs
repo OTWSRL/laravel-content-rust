@@ -112,6 +112,10 @@ impl<U: AdminUser> Middleware for Answers<U> {
         if let Some(file) = file_of_the_theme(&engine, &request) {
             return Ok(file);
         }
+        // Another application shows the site. This one has its admin, which names the theme for its settings and its templates.
+        if !engine.addresses.is_here() {
+            laravel::abort!(404);
+        }
         let address = Address::of(&request);
         // While somebody works on the theme, each visit shows what they wrote last. And a page that has the nonce of one
         // answer's content security policy in it is right for that answer alone.
