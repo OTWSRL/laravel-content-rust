@@ -22,8 +22,21 @@ pub(crate) struct Node {
 }
 
 impl FromIterator<Node> for Tree {
+    /// One that no address leads to is left out: a link to it would lead nowhere. What stands below it is one higher then.
     fn from_iter<T: IntoIterator<Item = Node>>(nodes: T) -> Self {
-        Self(nodes.into_iter().collect())
+        let mut left_out: Vec<usize> = Vec::new();
+        let kept = nodes.into_iter().filter_map(|mut node| {
+            left_out.retain(|level| *level < node.level);
+            if node.url.is_empty() {
+                left_out.push(node.level);
+                return None;
+            }
+            node.level -= left_out.len();
+
+            Some(node)
+        });
+
+        Self(kept.collect())
     }
 }
 
@@ -207,6 +220,44 @@ mod tests {
         assert_eq!(right_below(Some(1)), [2, 4], "those below them stand in between");
         assert_eq!(right_below(Some(2)), [3]);
         assert_eq!((right_below(Some(5)), right_below(Some(99))), (vec![], vec![]));
+    }
+
+    #[test]
+    fn what_no_address_leads_to_is_left_out_and_what_is_below_it_is_higher() {
+        let of = |nodes: &[(i64, usize, bool)]| -> Vec<(i64, usize)> {
+            let tree: Tree = nodes
+                .iter()
+                .map(|&(id, level, has_an_address)| Node {
+                    updated_at: None,
+                    id,
+                    title: String::new(),
+                    url: if has_an_address {
+                        format!("/{id}")
+                    } else {
+                        String::new()
+                    },
+                    level,
+                })
+                .collect();
+
+            tree.nodes().iter().map(|node| (node.id, node.level)).collect()
+        };
+
+        assert_eq!(
+            of(&[
+                (1, 0, true),
+                (2, 1, false),
+                (3, 2, true),
+                (4, 3, false),
+                (5, 4, true),
+                (6, 2, true),
+                (7, 1, true),
+                (8, 0, false),
+                (9, 1, true),
+                (10, 0, true),
+            ]),
+            [(1, 0), (3, 1), (5, 2), (6, 1), (7, 1), (9, 0), (10, 0)]
+        );
     }
 
     #[test]

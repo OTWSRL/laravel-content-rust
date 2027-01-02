@@ -1,5 +1,6 @@
 //! The public side: a site whose posts and pages a theme draws.
 
+use laravel::db::values;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
@@ -7,9 +8,11 @@ use otwdesign_content::{ContentConfig, ContentServiceProvider, ContentType, Kind
 
 mod common;
 
-use common::site::{SITE, Statements, begun, drawn_by, html, line, probe, said, shown};
+use common::site::{
+    HILLS, PAPER, SEA, SECRET, SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked, with_files,
+};
 use common::types::{doc, nested_docs, set, under};
-use common::{Account, add, add_category, bare, enter, moment, page, people, plant, titled};
+use common::{Account, add, add_category, bare, bulk, enter, moment, page, people, plant, titled};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -246,6 +249,16 @@ async fn a_list_says_what_is_in_it_and_where_it_goes_on(app: Application) -> lar
     assert_eq!(html(&app, "/?utm_source=letter&page=3").await, last);
     // The first one has one address.
     assert_eq!(html(&app, "/?page=1").await, first);
+    // Of two numbers the first one counts, and where there is no list none does.
+    assert_eq!(html(&app, "/?page=3&page=2").await, last);
+    let post = html(&app, "/blog/post-7").await;
+    for number in ["1", "2", "9999", "x"] {
+        assert_eq!(
+            html(&app, &format!("/blog/post-7?page={number}")).await,
+            post,
+            "{number}"
+        );
+    }
 
     Ok(())
 }
@@ -320,6 +333,109 @@ async fn a_page_has_one_address_and_every_other_spelling_leads_there(app: Applic
     Ok(())
 }
 
+/// Another program may store an entry with any slug, or with none. One that no address leads to is nowhere on the site, and
+/// everything that is somewhere leads to what it names.
+#[laravel::test]
+async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
+    let notes = Kind::own("notes");
+    let app = shown(
+        service_provider()
+            .theme(begun())
+            .content_type(nested_docs())
+            .content_type(ContentType::new("notes", "Notes").at("/notes/{slug}")),
+    )
+    .create();
+    app.scope(async || {
+        let people = people().await?;
+        let found = [
+            "why?",
+            "50%",
+            "a b&c",
+            "\"it's\"<b>",
+            "c:\\d",
+            "\u{442}\u{435}\u{441}\u{442}",
+            "...",
+            "#top",
+        ];
+        let lost = ["", ".", "..", "one/two", "/", "three\tfour", "five\u{85}"];
+        // One of each beside one of the others, whichever way they are in order.
+        for kind in [Kind::Post, Kind::Page, doc(), notes] {
+            for (day, slug) in (1..).step_by(2).zip(found).chain((2..).step_by(2).zip(lost)) {
+                let name = if lost.contains(&slug) { "Lost" } else { "Found" };
+                let at = moment(&format!("2026-11-{day:02}T10:00:00Z"));
+                let entry = plant(
+                    kind,
+                    &people.author,
+                    &format!("{name} {day:02} {}", kind.name()),
+                    Status::Publish,
+                    at,
+                )
+                .await?;
+                set(entry.id, values! { slug: slug, public_slug: slug }).await?;
+            }
+        }
+
+        let pages = walked(&app).await;
+        for (begins, kind) in [("/blog/", "post"), ("/docs/", "docs"), ("/notes/", "notes")] {
+            let there = pages.keys().filter(|address| address.starts_with(begins)).count();
+            assert_eq!(there, found.len(), "{kind}: {:?}", pages.keys());
+        }
+        assert!(
+            pages.contains_key("/50%25") && pages.contains_key("/why%3F"),
+            "{:?}",
+            pages.keys()
+        );
+        for (address, page) in &pages {
+            assert!(
+                !page.contains("Lost"),
+                "`{address}` names one that no address leads to: {page}"
+            );
+        }
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+/// The same site with pages that are found by their own slugs, whatever they stand under.
+fn without_what_is_above() -> Application {
+    drawn_by(begun())
+        .with_config(|config, _| {
+            config.section_mut::<ContentConfig>().page_address = Some("/{slug}".to_owned());
+        })
+        .create()
+}
+
+#[laravel::test(app = without_what_is_above)]
+async fn a_page_under_another_is_where_the_site_says_that_its_pages_are(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let about = under(Kind::Page, &people.author, "About", None).await?;
+    let mut team = under(Kind::Page, &people.author, "Team", Some(about.id)).await?;
+    under(Kind::Page, &people.author, "Alice", Some(team.id)).await?;
+
+    let pages = walked(&app).await;
+    for (address, title) in [("/about", "About"), ("/team", "Team"), ("/alice", "Alice")] {
+        let page = pages
+            .get(address)
+            .unwrap_or_else(|| panic!("{address}: {:?}", pages.keys()));
+        assert!(page.contains(&format!("<h1>{title}</h1>")), "{page}");
+    }
+    for (asked, address) in [("/Team/", Some("/team")), ("/about/team", None)] {
+        assert_eq!(leads_to(&app, asked).await.as_deref(), address, "{asked}");
+    }
+
+    // Another slug is another address, and the old one leads there.
+    update!(team {
+        slug: "people",
+        public_slug: Some("people".to_owned())
+    })
+    .await?;
+    assert_eq!(leads_to(&app, "/team").await.as_deref(), Some("/people"));
+    assert!(html(&app, "/people").await.contains("<h1>Team</h1>"));
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn what_is_not_public_is_at_no_address(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -351,6 +467,110 @@ async fn what_is_not_public_is_at_no_address(app: Application) -> laravel::Resul
     Ok(())
 }
 
+/// Nothing that leads anywhere, and no page that it leads to, says a word of what isn't public: no list, no number, no neighbour, no
+/// menu, no category and no tag, no feed and no site map.
+#[laravel::test(app = create)]
+async fn no_page_says_a_word_of_what_is_not_public(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let ada = enter(&app, "Ada").await;
+    let news = add_category(&app, &ada, "News", None).await?.to_string();
+    let about = under(Kind::Page, &people.author, "About", None).await?;
+    for (title, status, date, tags) in [
+        ("Shown first", "publish", "2026-12-01T10:00", "Ink"),
+        ("Hidden draft", "draft", "2026-12-02T10:00", "Ink, Hidden tag"),
+        ("Hidden pending", "pending", "2026-12-03T10:00", "Ink"),
+        ("Hidden binned", "publish", "2026-12-04T10:00", "Ink, Hidden tag"),
+        ("Hidden planned", "publish", "2099-12-05T10:00", "Ink, Hidden tag"),
+        ("Shown last", "publish", "2026-12-06T10:00", "Ink"),
+    ] {
+        let values = [
+            ("title", title),
+            ("body", "<p>x</p>"),
+            ("status", status),
+            ("published_at", date),
+            ("categories", &news),
+            ("tags", tags),
+        ];
+        add(&app, &ada, "posts", &values).await.assert_redirect();
+        titled(title).await?;
+    }
+    let binned = titled("Hidden binned").await?.id;
+    bulk(&app, &ada, "posts", "trash", &[binned]).await;
+    for (title, status) in [("Hidden page", Status::Draft), ("Hidden bin", Status::Trash)] {
+        let at = moment("2026-12-01T10:00:00Z");
+        let mut page = plant(Kind::Page, &people.author, title, status, at).await?;
+        update!(page {
+            parent_id: Some(about.id)
+        })
+        .await?;
+    }
+
+    let pages = walked(&app).await;
+    for address in [
+        "/",
+        "/feed",
+        "/sitemap.xml",
+        "/blog/shown-first",
+        "/blog/shown-last",
+        "/about",
+        "/category/news",
+        "/tag/ink",
+    ] {
+        assert!(pages.contains_key(address), "{address}: {:?}", pages.keys());
+    }
+    for (address, page) in &pages {
+        assert!(!page.to_lowercase().contains("hidden"), "{address}: {page}");
+    }
+    for list in ["/", "/category/news", "/tag/ink"] {
+        assert!(line(&pages[list], "pagination").contains(", 2 in all"), "{list}");
+    }
+    assert_eq!(
+        line(&pages["/blog/shown-first"], "next"),
+        "Shown last > /blog/shown-last"
+    );
+    assert_eq!(
+        line(&pages["/blog/shown-last"], "previous"),
+        "Shown first > /blog/shown-first"
+    );
+    // Nobody is told that there is such a tag either.
+    app.get("/tag/hidden-tag").await.assert_not_found();
+
+    Ok(())
+}
+
+fn with_posts_at_the_root() -> Application {
+    drawn_by(probe()).with_env("CONTENT_POST_ADDRESS", "/{slug}").create()
+}
+
+#[laravel::test(app = with_posts_at_the_root)]
+async fn posts_can_be_at_the_root_beside_the_pages(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let at = moment("2026-12-01T10:00:00Z");
+    let about = plant(Kind::Page, &people.author, "About", Status::Publish, at).await?;
+    under(Kind::Page, &people.author, "Hello", Some(about.id)).await?;
+    for title in ["Hello", "About"] {
+        plant(Kind::Post, &people.author, title, Status::Publish, at).await?;
+    }
+    assert_eq!(
+        line(&html(&app, "/hello").await, "entry").split(" | ").nth(1),
+        Some("post")
+    );
+    assert_eq!(
+        line(&html(&app, "/about/hello").await, "here"),
+        "entry | Hello | /about/hello"
+    );
+    // One address is of one of them, whichever the site names.
+    let about = html(&app, "/about").await;
+    assert_eq!(line(&about, "here"), "entry | About | /about");
+    for (address, page) in walked(&app).await {
+        if address.starts_with("/about") || address == "/hello" {
+            assert!(page.contains(&format!("href=\"{SITE}{address}\"")), "{address}: {page}");
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn a_page_named_as_something_of_the_site_stays_where_it_is(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -362,6 +582,15 @@ async fn a_page_named_as_something_of_the_site_stays_where_it_is(app: Applicatio
     }
     let category = titled("Category").await?;
     under(Kind::Page, &people.author, "News", Some(category.id)).await?;
+    // Below a page named as the posts' folder is what no post has the name of.
+    let blog = titled("Blog").await?;
+    for title in ["Hello", "Rules"] {
+        under(Kind::Page, &people.author, title, Some(blog.id)).await?;
+    }
+    assert_eq!(
+        line(&html(&app, "/blog/rules").await, "here"),
+        "entry | Rules | /blog/rules"
+    );
     // While no category has the name, the page is at the address.
     assert_eq!(line(&html(&app, "/category/news").await, "taken"), "page");
     add_category(&app, &session, "News", None).await?;
@@ -638,6 +867,59 @@ async fn the_head_says_what_search_engines_and_shared_links_need(app: Applicatio
     Ok(())
 }
 
+fn with_a_library() -> Application {
+    with_files(drawn_by(probe())).create()
+}
+
+#[laravel::test(app = with_a_library)]
+async fn a_post_has_its_picture_in_its_sizes_and_none_that_visitors_may_not_see(
+    app: Application,
+) -> laravel::Result<()> {
+    let people = people().await?;
+    let at = moment("2026-12-01T10:00:00Z");
+    for (title, picture) in [
+        ("Sea", SEA),
+        ("Hills", HILLS),
+        ("Paper", PAPER),
+        ("Secret", SECRET),
+        ("Gone", 987_654),
+    ] {
+        let mut post = plant(Kind::Post, &people.author, title, Status::Publish, at).await?;
+        update!(post {
+            featured_media: Some(picture)
+        })
+        .await?;
+    }
+
+    let sea = html(&app, "/blog/sea").await;
+    assert_eq!(
+        line(&sea, "image"),
+        "<img src=\"/kept/sea.png\" srcset=\"/kept/sea-400.png 400w, /kept/sea-1200.png 1200w, /kept/sea.png 2400w\" \
+         sizes=\"100vw\" width=\"2400\" height=\"1600\" alt=\"The sea at &quot;Brighton&quot;\" loading=\"lazy\" \
+         decoding=\"async\">"
+    );
+    // Whoever shares the page shows the size that is made for it.
+    for tag in [
+        "<meta property=\"og:image\" content=\"https://www.example.com/kept/sea-1200.png\">",
+        "<meta property=\"og:image:width\" content=\"1200\">",
+        "<meta property=\"og:image:alt\" content=\"The sea at &quot;Brighton&quot;\">",
+    ] {
+        assert!(sea.contains(tag), "{tag} is in {sea}");
+    }
+    let hills = html(&app, "/blog/hills").await;
+    assert_eq!(
+        line(&hills, "image"),
+        "<img src=\"/kept/hills.png\" width=\"640\" height=\"480\" alt=\"\" loading=\"lazy\" decoding=\"async\">"
+    );
+    for none in ["paper", "secret", "gone"] {
+        let page = html(&app, &format!("/blog/{none}")).await;
+        assert!(page.lines().any(|line| line.trim_end() == "image:"), "{page}");
+        assert!(!page.contains("og:image") && !page.contains("/kept/"), "{page}");
+    }
+
+    Ok(())
+}
+
 /// What somebody whom the site trusts with any HTML has typed.
 const WITH_A_SCRIPT: &str = "<p onclick=\"alert(1)\">Come in</p><script>alert(2 < 3)</script>\
                              <iframe src=\"https://www.example.com/film\">No frames</iframe>";
@@ -714,6 +996,18 @@ async fn the_words_of_a_site_are_in_its_language() -> laravel::Result<()> {
         );
         let nothing = app.get("/nirgends").await.text();
         assert!(nothing.contains("<title>Seite nicht gefunden"), "{nothing}");
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_site_in_a_language_from_the_right_says_so() -> laravel::Result<()> {
+    let app = drawn_by(probe()).with_env("APP_LOCALE", "he").create();
+    app.scope(async || {
+        let home = html(&app, "/").await;
+        assert!(home.contains("<html lang=\"he\" dir=\"rtl\">"), "{home}");
 
         Ok::<_, laravel::Error>(())
     })

@@ -1,14 +1,17 @@
-//! What a site sends besides its pages: the files of its theme.
+//! What a site sends besides its pages: the files of its theme, and its feed.
 
 use std::io::Read as _;
 
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use otwdesign_content::{Kind, Status};
 
 mod common;
 
 use common::site::{begun, drawn_by, html, probe};
+use common::{moment, people, plant};
 
 fn create() -> Application {
     drawn_by(begun()).create()
@@ -124,6 +127,25 @@ async fn what_compressing_makes_no_smaller_is_sent_as_it_is(app: Application) ->
             .header("vary"),
         None
     );
+
+    Ok(())
+}
+
+/// A film as the editor writes it, a list that counts down, and a picture: whoever reads them in a reader of feeds is led here.
+#[laravel::test(app = create)]
+async fn the_feed_has_every_text_with_whole_addresses(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let then = moment("2026-12-01T10:00:00Z");
+    let mut post = plant(Kind::Post, &people.author, "A film", Status::Publish, then).await?;
+    update!(post {
+        body: "<video controls src=\"/media/film.mp4\"></video><ol reversed><li>One</li></ol><img src=\"/media/sea.png\" alt>"
+    })
+    .await?;
+
+    let feed = html(&app, "/feed").await;
+    let text = "<video controls src=\"https://www.example.com/media/film.mp4\"></video><ol reversed><li>One</li></ol>\
+                <img src=\"https://www.example.com/media/sea.png\" alt>";
+    assert!(feed.contains(text), "{feed}");
 
     Ok(())
 }

@@ -23,7 +23,8 @@ const DATE: &str = "%a, %d %b %Y %H:%M:%S %z";
 
 /// The feed of the site.
 pub(crate) async fn feed(facts: &Facts) -> laravel::Result<String> {
-    let posts = published(Kind::Post).limit(POSTS).get().await?;
+    let mut posts = published(Kind::Post).limit(POSTS).get().await?;
+    posts.retain(|post| !address_of(facts, post).is_empty());
     let filed = filed(&posts).await?;
     let mut ids: Vec<i64> = posts.iter().map(|post| post.author_id).collect();
     ids.sort_unstable();
@@ -63,6 +64,11 @@ pub(crate) async fn feed(facts: &Facts) -> laravel::Result<String> {
     Ok(written)
 }
 
+/// Where `post` is. It is empty for one that no address leads to, which isn't on the site.
+fn address_of(facts: &Facts, post: &Entry) -> String {
+    facts.url_of(post.kind, post.id, post.public_slug.as_deref().unwrap_or_default())
+}
+
 fn item(
     written: &mut String,
     facts: &Facts,
@@ -71,8 +77,7 @@ fn item(
     filed: &[&str],
 ) -> std::fmt::Result {
     let addresses = &facts.engine.addresses;
-    let name = post.public_slug.as_deref().unwrap_or(&post.slug);
-    let address = addresses.absolute(&facts.url_of(post.kind, post.id, name));
+    let address = addresses.absolute(&address_of(facts, post));
     writeln!(
         written,
         "<item>\n<title>{}</title>\n<link>{}</link>",

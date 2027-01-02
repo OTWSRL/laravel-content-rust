@@ -79,7 +79,7 @@ async fn sorts(facts: &Facts) -> laravel::Result<Vec<Sort>> {
         first.extend(addresses.list(of.kind).map(|list| (list.to_owned(), None)));
         if of.nested {
             let tree = facts.tree(of.kind).await?;
-            let entries = tree.nodes().iter().filter(|node| !node.url.is_empty());
+            let entries = tree.nodes().iter();
             sorts.push(Sort::Read(
                 entries.map(|node| (node.url.clone(), node.updated_at)).collect(),
             ));

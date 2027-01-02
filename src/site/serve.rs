@@ -7,6 +7,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use laravel::config::config;
 use laravel::http::header::{CACHE_CONTROL, HeaderValue, LOCATION};
 use laravel::http::{Middleware, Next, Request, StatusCode};
 use laravel::prelude::Response;
@@ -53,6 +54,19 @@ struct Address {
     locale: String,
 }
 
+/// `asked` as whoever asked has written it, which reads as `path`.
+///
+/// Files come first, and where `public` has a folder of that name, whoever asks for `/pictures` is sent to `/pictures/` before the
+/// site hears of it. The page is there then: sent back to its address, they would go round in a circle.
+fn as_written<'a>(asked: &'a str, path: Option<&str>) -> &'a str {
+    let folder = |path: &str| config().app.public_path(path.trim_start_matches('/'));
+
+    match asked.strip_suffix('/') {
+        Some(name) if !name.is_empty() && path.is_some_and(|path| folder(path).is_dir()) => name,
+        _ => asked,
+    }
+}
+
 /// Where `request` asked for the site, where that isn't what the application says of itself.
 fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
     Some(request.origin()).filter(|origin| *origin != engine.addresses.absolute(""))
@@ -60,9 +74,11 @@ fn other_origin(request: &Request, engine: &Engine) -> Option<String> {
 
 impl Address {
     fn of(request: &Request) -> Self {
+        let path = plain(request.path());
+
         Self {
-            written: request.path().to_owned(),
-            path: plain(request.path()),
+            written: as_written(request.path(), path.as_deref()).to_owned(),
+            path,
             number: page_in(request.uri().query()),
             locale: lang::locale(),
         }
@@ -210,7 +226,11 @@ async fn drawn(
             kept.discouraged = facts.settings.discouraged;
             let kept = Arc::new(kept);
             if let Some(shelf) = shelf {
-                shelf.put(address.named(&address.written), Arc::clone(&kept));
+                shelf.put(
+                    address.named(&address.written),
+                    Arc::clone(&kept),
+                    laravel::now().timestamp(),
+                );
             }
 
             return Ok(Come::Kept(kept));
@@ -231,7 +251,7 @@ async fn drawn(
     // the site. The next one may ask by another.
     let is_of_this_request = other.is_some_and(|origin| kept.text().contains(&origin));
     if let Some(shelf) = shelf.filter(|_| !is_of_this_request) {
-        shelf.put(name, Arc::clone(&kept));
+        shelf.put(name, Arc::clone(&kept), laravel::now().timestamp());
     }
 
     Ok(Come::Kept(kept))
@@ -253,7 +273,7 @@ pub(crate) async fn facts_of(
         return Ok(facts);
     }
     let facts = find::facts(engine, mark).await?;
-    shelf.learn(Arc::clone(&facts));
+    shelf.learn(Arc::clone(&facts), laravel::now().timestamp());
 
     Ok(facts)
 }

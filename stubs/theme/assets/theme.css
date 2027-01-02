@@ -105,10 +105,11 @@ td {
 }
 
 pre {
-    overflow-x: auto;
     padding: 0.75rem 1rem;
     border: 1px solid var(--line);
     font-size: 0.875rem;
+    /* A long line goes on below. In Safari the Tab key doesn't reach a box that can be moved sideways. */
+    white-space: pre-wrap;
 }
 
 figure.code {

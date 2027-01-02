@@ -1359,7 +1359,7 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | --- | --- | --- |
 | `/` | The latest posts, or a page that was chosen for it | |
 | `/blog/hello` | A post | `CONTENT_POST_ADDRESS="/news/{slug}"` |
-| `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS` |
+| `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS`, and with `/{slug}` it is at its own name alone: `/team` |
 | `/category/news`, `/tag/rust` | The posts of a category and of those below it; the posts with a tag | `CONTENT_CATEGORY_ADDRESS`, `CONTENT_TAG_ADDRESS` |
 | `/docs/install`, `/docs` | An entry of a [type that was added](#content-types), and the list of them | `.at("/docs/{path}")` |
 | `/feed` | The ten latest posts, as RSS | |
@@ -1369,12 +1369,19 @@ A site that names no theme has none of this: no address, no screen, no query, an
 - **The application comes first.** The theme answers where no route and no file in `public/` does, so a shop, a form or a page
   that no theme knows is a route as ever (`what_the_host_and_its_files_answer_stays_theirs`). A new application has a route for
   `/`, a `public/robots.txt`, and maybe a fallback: take out those that the theme is to answer. `make:theme` and `theme:check`
-  name them.
+  name them. A folder in `public/` with the name of a page is no harm: the page is there (`a_file_in_public_comes_before_what_the_site_has_there`).
+- **What runs in front of the whole application runs in front of these pages too:** the global middleware,
+  `middleware.append(..)`. So that is where a header for security belongs, or the word (nonce) of a Content Security Policy. The
+  `web` group doesn't run here: it gives each visitor a session and a cookie
+  (`what_runs_in_front_of_everything_runs_in_front_of_the_pages_too`).
 - **Each page has one address.** `/Blog/Hello/` leads to `/blog/hello`, and a page that is asked for by its last name alone to its
   whole path (`a_page_has_one_address_and_every_other_spelling_leads_there`). [An address that an entry had
   before](#an-address-that-an-entry-had-before) leads to the one it has now.
 - **What isn't public is at no address,** in no list, in no feed and in no sitemap, and nobody is told that it is there
   (`what_is_not_public_is_at_no_address`, `nobody_is_told_of_an_entry_that_is_not_on_the_site`).
+- **Whatever the site names leads somewhere.** An entry that another program stored with a slug that no address has, none at all
+  or one with a `/` in it, is in no list, no menu, no feed and no sitemap (`whatever_is_on_the_site_leads_somewhere`). A page of a
+  list shows one fewer then.
 - **Types that share an address have one list there,** that of the type that was added first
   (`types_at_one_address_are_one_part_of_the_site`).
 - **The admin leads to these pages and shows a draft in them:** View and Preview are there without another line. An entry that the
@@ -1443,7 +1450,7 @@ The templates are written as all templates of the framework are, and each of the
 - **A name that isn't there is an error that says what there is,** also where it stands in an `if`. While somebody works it is on
   the page, and on a server it is in the log and the visitor sees the page for errors (`a_mistake_in_a_part_is_told_where_it_is`,
   `a_visitor_is_told_nothing_of_it_and_the_log_everything`). One in `theme.json` stops the application as it starts, and says the
-  line and what to write.
+  line and what to write (`a_mistake_in_theme_json_stops_the_start`).
 - **What a template doesn't ask for isn't read from the database.** A list that prints no author asks for none.
 - **The head is complete** with `head()`: title and description, the address that search engines keep, what a shared link shows,
   the feed, the icon, and a CSS variable for each colour of `theme.json`
@@ -2407,7 +2414,7 @@ added under a parent holds nothing.
   keys. On MySQL and MariaDB the keys are read first, and given to it as one value that it looks each page up from
   (see above). What it can't do is hold the children before the page above them is held. So a deletion and another
   change over those children can each hold a row the other asks for next, and the database then ends one of the two,
-  which is run again (the next point). **This is the one place left where rows are held in two orders, and a deletion
+  which is run again (the next point). **This is the one place left where the rows of entries are held in two orders, and a deletion
   can lose by it.** Measured on a release build, 23 December 2026: a page in the Trash with two hundred child pages,
   whose keys are smaller than its own, deleted for good in the same moment as four people move 24 of those children
   (half under another child, whose line holds the page being deleted) and two save 12 more, ten times on each server.
@@ -2430,9 +2437,13 @@ added under a parent holds nothing.
 - **A change the database ends is run again**, up to five times, from the start, reading again everything that
   decides it, by the admin's `Access::tried_within`. All tries have the change's eight seconds together, so whoever saves waits
   for no longer than that. That is a second line: bulk actions and moves over the same entries, in the order of their keys,
-  never need it. Two things do. One is what a unique index does on MySQL and MariaDB when several changes
-  publish under one slug in the same moment and one of them is taken back. The other is a deletion of pages
-  while their child pages are being changed, as said above.
+  never need it. Three things do. One is what a unique index does on MySQL and MariaDB when several changes
+  publish under one slug in the same moment and one of them is taken back. Another is a deletion of pages
+  while their child pages are being changed, as said above. The third is an address that an entry had before, on MySQL and
+  MariaDB again: that entry is deleted for good in the moment in which the one that has the address now gets another. The
+  deletion finds the old address by its entry and the save by its path, which are two indexes of one row there, and each can
+  hold what the other asks for next. Of 600 such moments the server ended one of the two 9 times on MySQL and 5 times on
+  MariaDB, and both changes were made each time (`an_old_address_changes_hands` of `tests/concurrency.py`).
   A change the database goes on ending has changed nothing, and is no error of the site's: the form comes back with
   what was typed, the list stays as it stands with what is ticked, and the person is told "Other changes to the same
   entries were in the way, and this one was not made. Nothing was changed: send it again." Until 0.1.1 that was an error

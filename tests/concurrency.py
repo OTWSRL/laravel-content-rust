@@ -2612,7 +2612,11 @@ def types_at_one_address_at_once(number):
 
 def an_old_address_changes_hands(number):
     """A chapter that had an address is deleted for good in the same moment in which the one that has it now is renamed. The address
-    leads to that one from then on. Then a third is given the name, and has the address."""
+    leads to that one from then on. Then a third is given the name, and has the address.
+
+    A deletion finds the old addresses by their entry, and a save finds one by the address. In MySQL and MariaDB those are two
+    indexes, and each of the two can hold what the other asks for next. The server then ends one, and that one is run again: both
+    are answered here, and everything is where it belongs. Returns how many the server ended, which in PostgreSQL is none."""
     scenario = "an old address that changes hands"
     eves = login("editor@example.test")
     before = deadlocks()
@@ -2634,7 +2638,10 @@ def an_old_address_changes_hands(number):
         expect(scenario, "the address of the one that is gone", seen(f"{address}-1"), (404, ""))
         third = chapter(eves, f"{name} third", slug=address)
         expect(scenario, "the address of the third", (followed(address), path_of(third)), ((200, address), address))
-    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+    ended = deadlocks() - before
+    if POSTGRES:
+        expect(scenario, "transactions the server ended to break a deadlock", ended, 0)
+    return ended
 
 
 def a_box_of_what_a_program_writes(number):
@@ -2747,6 +2754,8 @@ kin_rounds = len(told["a_page_deleted_while_its_child_pages_are_changed"])
 ended_in_all = deadlocks() - ended_before
 one_address = sum(told["types_at_one_address_at_once"])
 address_rounds = len(told["types_at_one_address_at_once"])
+ended_for_address = sum(told["an_old_address_changes_hands"])
+hand_rounds = len(told["an_old_address_changes_hands"])
 slowest_chapter = max(told["chapters_added_under_one_that_moves"], default=0.0)
 
 if SITE is not None and (ONLY is None or a_copy_told_to_stop_ends_what_is_on_its_way.__name__ in ONLY):
@@ -2771,7 +2780,9 @@ print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rou
       f"{cut_in_commit} of those cut inside a commit; {kin_rounds} pages with {KIN} child pages deleted while "
       f"their children were changed, the server ending {ended_for_kin} transactions that were then run again; "
       f"{one_address} of {address_rounds * MOVES_AT_ONCE} chapters and questions of one title got one address in the same "
-      f"instant; the slowest of the chapters added under one that moves was there in {slowest_chapter:.2f}s; "
+      f"instant; {hand_rounds * MOVES_AT_ONCE} old addresses changed hands while the one that had them first was deleted, the "
+      f"server ending {ended_for_address} transactions that were then run again; "
+      f"the slowest of the chapters added under one that moves was there in {slowest_chapter:.2f}s; "
       f"{ended_in_all} transactions ended by the server in the whole run; "
       f"{sum(TOGETHER)} of {len(TOGETHER)} groups of requests were all on their way before the first was answered"
       + ("" if LOG else "; no log named, so no line was looked for"))

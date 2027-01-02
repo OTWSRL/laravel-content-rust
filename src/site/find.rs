@@ -11,7 +11,7 @@ use crate::registry::Type;
 use crate::term::TermKind;
 use crate::when::Zone;
 
-use super::address::{FRONT, File, Named, page_of};
+use super::address::{FRONT, File, Named, page_of, plain};
 use super::engine::Engine;
 use super::facts::{Chosen, Facts, Read};
 use super::feed::{RSS, feed};
@@ -136,8 +136,9 @@ async fn look(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found> {
             Named::Entry(kinds, path) => match find_by_path(&kinds, &path).await? {
                 Some(path::Found { entry, path, moved, .. }) => {
                     let there = moved.then(|| moved_to(facts, &entry, &path)).flatten();
-                    // An address that names an entry by its slug alone leads to it wherever that stands.
-                    if moved && there.as_deref() != Some(asked.written) {
+                    // A page under others that is at its own slug alone was found where it is.
+                    let is_here = |there: &String| plain(there).as_deref() == Some(asked.path);
+                    if moved && !there.as_ref().is_some_and(is_here) {
                         // What is here comes before what was here once.
                         elsewhere = elsewhere.or(there);
                         Found::Nothing
@@ -334,7 +335,10 @@ async fn list(facts: &Facts, asked: Asked<'_>, address: &str, page: Page, all: P
         all.limit(each).offset((number - 1) * each).in_brief().await?
     };
     let list = Listed {
-        entries: entries.into_iter().map(|brief| by_its_slug(facts, brief)).collect(),
+        entries: entries
+            .into_iter()
+            .filter_map(|brief| by_its_slug(facts, brief))
+            .collect(),
         number,
         last,
         total,
