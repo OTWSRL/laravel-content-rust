@@ -142,6 +142,8 @@ pub(crate) fn item(title: &str, url: &str, (current, active): (bool, bool), chil
             ("url", url.into()),
             ("current", current.into()),
             ("active", active.into()),
+            // Only whoever makes a menu by hand asks for one.
+            ("new_tab", false.into()),
             ("children", children),
         ],
     )

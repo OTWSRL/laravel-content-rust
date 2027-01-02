@@ -9,7 +9,7 @@ site: {{ site.title }} | {{ site.tagline }} | {{ site.url }} | {{ site.posts_url
 here: {{ here.kind }} | {{ here.title }} | {{ here.url }}
 {% for crumb in here.breadcrumbs %}crumb: {{ crumb.title }} > {{ crumb.url }}
 {% endfor -%}
-{% for item in menus.top %}menu: {{ item.title }} > {{ item.url }}{% if item.current %} current{% endif %}{% if item.active %} active{% endif %} {{ item.children | length }}
+{% for item in menus.top %}menu: {{ item.title }} > {{ item.url }}{% if item.current %} current{% endif %}{% if item.active %} active{% endif %}{% if item.new_tab %} in a new tab{% endif %} {{ item.children | length }}
 {% endfor -%}
 foot menu: {{ menus.foot | length }}
 theme: {{ theme.phone }} | {{ theme.address }} | {{ theme.letters }} | {{ theme.show_author }} | {{ theme.accent }} | {{ theme.banner is none }}
