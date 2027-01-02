@@ -32,13 +32,12 @@ use super::address::Addresses;
 use super::assets::Assets;
 use super::callable::{Wrong, function};
 use super::cause::words;
-use super::draw::{THEME, in_rounds, template_for};
+use super::draw::{in_rounds, outside, template_for};
 use super::drawing::{Drawing, Viewer};
 use super::engine::Engine;
 use super::functions::{for_everybody, with_everything};
 use super::in_front::InFront;
-use super::public::names_within_the_theme;
-use super::theme::{Files, Theme};
+use super::theme::{Files, Theme, within_the_theme};
 use folder::Folder;
 use judge::{At, Problem};
 use names::{Besides, Listening};
@@ -190,8 +189,7 @@ impl ServiceProvider for OnItsOwn {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.views().namespace(THEME, self.0.embedded());
-        app.views().minijinja(names_within_the_theme);
+        self.0.register(app.views());
     }
 }
 
@@ -341,7 +339,7 @@ impl Check {
         for (scene, sample) in pages {
             match template_for(&sample.page) {
                 Ok(template) => {
-                    let template = template.trim_start_matches(THEME).trim_start_matches("::").to_owned();
+                    let template = within_the_theme(&template).unwrap_or(&template).to_owned();
                     self.draw(scene, sample, &template).await;
                     taken.insert(template);
                 }
@@ -400,7 +398,7 @@ impl Check {
         self.pages += 1;
         let on = format!("{}{}", sample.called, scene.called);
         let drawing = Drawing::new(Arc::clone(&scene.facts), sample.page, sample.viewer);
-        let view = with_everything(for_everybody(view(format!("{THEME}::{template}"), ())), &drawing);
+        let view = with_everything(for_everybody(view(outside(template), ())), &drawing);
         let view = self.with_places(view, &drawing);
 
         match in_rounds(&view, &drawing).await {

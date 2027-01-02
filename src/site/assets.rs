@@ -1,8 +1,9 @@
-//! The theme's own files for a browser: what its folder `assets` has, and nothing else of the theme.
+//! The theme's own files for a browser: what its folder `assets` has, and nothing else of the theme. A site that builds
+//! its own templates into the program has such a folder beside them, whose files come before those of the theme.
 //!
-//! Each address ends in what the file holds, as a number. So a browser keeps a file for a year and never asks again, and a
-//! file that was changed has another address. What is a text, such as a style sheet, is sent compressed, as the pages are: it
-//! is a quarter of its size then, and no page is drawn before it is there.
+//! Each address ends in what the file holds, as a number. So a browser keeps a file for a year and never asks again,
+//! and a file that was changed has another address. What is a text, such as a style sheet, is sent compressed, as the
+//! pages are: it is a quarter of its size then, and no page is drawn before it is there.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,8 +20,8 @@ use super::packed::{Packed, is_had, is_worth_it, varies};
 use super::style::{end_of_text, is_a_letter_before, starts_with, without_comments};
 use super::theme::{Files, is_plain};
 
-/// Where the theme's files are on the site. It is where the framework has the files of a package, so a site can put one of its
-/// own at `public/vendor/theme`, which a web server and the framework answer with first.
+/// Where the theme's files are on the site. It is where the framework has the files of a package, so a site can put one
+/// of its own at `public/vendor/theme`, which a web server and the framework answer with first.
 pub(crate) const ASSETS: &str = "/vendor/theme/";
 
 /// The folder of the theme that a browser may read.
@@ -94,7 +95,9 @@ impl Assets {
         if !is_plain(path) {
             return None;
         }
-        let content = self.files.read(&format!("{FOLDER}/{path}"))?;
+        let file = format!("{FOLDER}/{path}");
+        let of_the_site = self.files.of_the_site(&file).map(Cow::Borrowed);
+        let content = of_the_site.or_else(|| self.files.read(&file))?;
         let content = match std::str::from_utf8(&content) {
             Ok(style) if is_a_style(path) => match self.as_sent(path, style, deep) {
                 Cow::Owned(style) => Cow::Owned(style.into_bytes()),
@@ -119,8 +122,8 @@ impl Assets {
         })
     }
 
-    /// The style sheet `path`, which says `style`, as a browser is sent it: with the version of each file that it names, and
-    /// without its comments. Whoever works on the theme finds the file in the browser as they wrote it.
+    /// The style sheet `path`, which says `style`, as a browser is sent it: with the version of each file that it
+    /// names, and without its comments. Whoever works on the theme finds the file in the browser as they wrote it.
     fn as_sent<'a>(&self, path: &str, style: &'a str, deep: usize) -> Cow<'a, str> {
         let style = if self.files.can_change() {
             Cow::Borrowed(style)
@@ -161,7 +164,8 @@ impl Assets {
         Some(written)
     }
 
-    /// The answer to a request for `path`, which stands behind [`ASSETS`] in its address. `None` where there is no such file.
+    /// The answer to a request for `path`, which stands behind [`ASSETS`] in its address. `None` where there is no such
+    /// file.
     pub(crate) fn answer(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> Option<Response> {
         let made = self.made(path)?;
         let named_right = query.and_then(|query| query.strip_prefix("v=")) == Some(&*made.version);
@@ -261,8 +265,8 @@ fn named(style: &str, from: usize) -> Named<'_> {
     }
 }
 
-/// The path of the file that `address`, written in a style sheet in `folder`, names. `None` for an address that is no file of
-/// the theme, or that names a version itself.
+/// The path of the file that `address`, written in a style sheet in `folder`, names. `None` for an address that is no
+/// file of the theme, or that names a version itself.
 pub(crate) fn beside(folder: &str, address: &str) -> Option<String> {
     if address.is_empty() || address.contains([':', '?', '#', '\\', '%']) || address.starts_with('/') {
         return None;

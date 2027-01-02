@@ -12,7 +12,7 @@ use otwdesign_content::{Kind, Status, in_theme, theme};
 
 mod common;
 
-use common::site::{drawn_by, probe};
+use common::site::{begun, drawn_by, probe};
 use common::{moment, people, plant};
 
 /// A folder of a site whose own templates stand in the place of some of the theme's.
@@ -254,4 +254,79 @@ async fn a_visitor_is_told_nothing_of_it_and_the_log_everything() -> laravel::Re
         Ok::<_, laravel::Error>(())
     })
     .await
+}
+
+/// A server has the program and no folder. What the site has in the place of the theme's templates is in the program then, and so
+/// is the theme behind it.
+#[laravel::test]
+async fn the_templates_of_the_site_come_with_the_program() -> laravel::Result<()> {
+    let nothing = folder_with("no-templates", &[]);
+    let in_the_folder = folder_with(
+        "one-template",
+        &[("parts/entry.html", "in the folder: {{ entry.title }}\n")],
+    );
+    for (folder, entry) in [(nothing, "this site says: "), (in_the_folder, "in the folder: ")] {
+        let reports = Reports::default();
+        let theme = begun().with(laravel::embed!("tests/themes/of-the-site"));
+        let app = reports
+            .of(drawn_by(theme))
+            .with_env("APP_BASE_PATH", folder.to_str().unwrap())
+            .with_services(|app| {
+                app.views().namespace("host", laravel::embed!("tests/views"));
+            })
+            .with_routing(|routing, _| {
+                routing.web(|route| {
+                    route.get("/contact", async |request: Request| {
+                        in_theme(
+                            request,
+                            "Contact",
+                            view("host::contact", data! { topics => ["Orders"], theme => "" }),
+                        )
+                        .await
+                    });
+                });
+            })
+            .create();
+        app.scope(async || {
+            let people = people().await?;
+            let day = moment("2026-12-01T10:00:00Z");
+            plant(Kind::Page, &people.author, "About", Status::Publish, day).await?;
+            plant(Kind::Post, &people.author, "Hello", Status::Publish, day).await?;
+
+            // One that the theme doesn't have, one in the place of the theme's, and the theme's frame around both.
+            let about = app.get("/about").await.text();
+            for part in [
+                "about, as this site has it",
+                &format!("{entry}About"),
+                "<main id=\"_content\">",
+            ] {
+                assert!(about.contains(part), "{part}: {about}");
+            }
+            let (_, style) = about.split_once("/vendor/theme/about.css").expect("its address");
+            let style = style.split('"').next().unwrap_or_default();
+            let style = app.get(format!("/vendor/theme/about.css{style}")).await;
+            style
+                .assert_ok()
+                .assert_header("content-type", "text/css; charset=utf-8");
+            assert!(style.text().contains("color: teal"));
+            let list = app.get("/").await.text();
+            assert!(list.contains(&format!("{entry}Hello")), "{list}");
+            let contact = app.get("/contact").await.text();
+            assert!(contact.contains("<main id=\"_content\">"), "{contact}");
+
+            app.get("/blog/hello").await.assert_status(500);
+            let heard = reports.all();
+            for place in [
+                "resources/views/vendor/theme/parts/wrong.html:2",
+                "resources/views/vendor/theme/single.html:2",
+            ] {
+                assert!(heard[0].contains(place), "{place}: {heard:?}");
+            }
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+
+    Ok(())
 }

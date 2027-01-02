@@ -2,7 +2,6 @@
 //!
 //! An application that names no theme refers to nothing in here, so none of the public side is in its program.
 
-use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,7 +10,6 @@ use laravel::config::config;
 use laravel::container::{Container, Registrar};
 use laravel::cookie::EncryptCookies;
 use laravel::session::StartSession;
-use laravel::view::minijinja::Environment;
 use otwdesign_admin::{AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
@@ -24,7 +22,6 @@ use crate::registry::{RegistersContent as _, Registry};
 use super::address::{Addresses, usual};
 use super::appearance::Appearance;
 use super::assets::Assets;
-use super::draw::THEME;
 use super::engine::Engine;
 use super::mark::content_changed;
 use super::reading::Reading;
@@ -74,8 +71,7 @@ impl<U: AdminUser> Public for Site<U> {
         admin.extend(Kind::Page.screen(), TemplateBox);
         // Inside the change, so that no page is kept that doesn't have it.
         app.events().listen_at_dispatch(content_changed);
-        app.views().namespace(THEME, self.theme.embedded());
-        app.views().minijinja(names_within_the_theme);
+        self.theme.register(app.views());
         let theme = self.theme.clone();
         app.singleton(move |container: Container| {
             let theme = theme.clone();
@@ -99,18 +95,6 @@ impl<U: AdminUser> Public for Site<U> {
     fn boot<'a>(&'a self, app: &'a Container) -> Starting<'a> {
         Box::pin(async move { app.resolve::<Engine>().await.map(|_| ()) })
     }
-}
-
-/// Lets a template of the theme name another as the theme's folder has it: `{% extends "layout.html" %}`.
-pub(crate) fn names_within_the_theme(environment: &mut Environment<'static>) {
-    environment.set_path_join_callback(|name, from| {
-        let in_the_theme = from.strip_prefix(THEME).is_some_and(|rest| rest.starts_with("::"));
-        if in_the_theme && !name.contains("::") {
-            Cow::Owned(format!("{THEME}::{name}"))
-        } else {
-            Cow::Borrowed(name)
-        }
-    });
 }
 
 async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> laravel::Result<Engine> {

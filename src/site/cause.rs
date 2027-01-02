@@ -15,7 +15,7 @@ use laravel::view::TemplateError;
 use laravel::view::minijinja::{self, ErrorKind};
 
 use super::draw::THEME;
-use super::theme::{Files, is_plain};
+use super::theme::{Files, is_plain, within_the_theme};
 
 /// One step of the way from what is wrong to the page.
 #[derive(Debug)]
@@ -147,7 +147,7 @@ fn file_of(error: &minijinja::Error, files: &Files) -> (PathBuf, Option<String>)
 
         (path, contents)
     };
-    let Some(path) = name.strip_prefix(THEME).and_then(|name| name.strip_prefix("::")) else {
+    let Some(path) = within_the_theme(name) else {
         // A page of the site's own. Its name may have dots for the folders.
         let path = if name.ends_with(".html") {
             name.to_owned()
@@ -167,6 +167,9 @@ fn file_of(error: &minijinja::Error, files: &Files) -> (PathBuf, Option<String>)
     let in_its_place = of_the_site.join("vendor").join(THEME).join(path);
     if in_its_place.is_file() {
         return read(in_its_place);
+    }
+    if let Some(own) = files.of_the_site(path) {
+        return (in_its_place, String::from_utf8(own.to_vec()).ok());
     }
 
     (files.path(path), text_of(files, path))

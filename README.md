@@ -1470,7 +1470,10 @@ The templates are written as all templates of the framework are, and each of the
   `theme().check().unwrap()`. Both commands are in debug builds alone: whoever makes a theme has the sources.
 
 **One template of somebody else's theme** is replaced by a file of the same name in `resources/views/vendor/theme`. The rest stays
-the theme's.
+the theme's. One that the theme doesn't have is taken too: `single-docs.html` for a type of your own. The folder has to be where the
+program runs; with `.theme(a_theme::theme().with(laravel::embed!("resources/views/vendor/theme")))` its files are built into the
+program, and a server needs nothing else (`the_templates_of_the_site_come_with_the_program`). Then a style sheet or a script of your
+own lies in `assets` beside them, and `{{ asset("shop.css") }}` gives its address.
 
 ### A page is drawn once
 
