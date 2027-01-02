@@ -12,7 +12,7 @@ use common::site::{
     HILLS, PAPER, SEA, SECRET, SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked, with_files,
 };
 use common::types::{doc, nested_docs, set, under};
-use common::{Account, add, add_category, bare, enter, moment, page, people, plant, titled};
+use common::{Account, add, add_category, bare, bulk, enter, moment, page, people, plant, titled};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -249,6 +249,16 @@ async fn a_list_says_what_is_in_it_and_where_it_goes_on(app: Application) -> lar
     assert_eq!(html(&app, "/?utm_source=letter&page=3").await, last);
     // The first one has one address.
     assert_eq!(html(&app, "/?page=1").await, first);
+    // Of two numbers the first one counts, and where there is no list none does.
+    assert_eq!(html(&app, "/?page=3&page=2").await, last);
+    let post = html(&app, "/blog/post-7").await;
+    for number in ["1", "2", "9999", "x"] {
+        assert_eq!(
+            html(&app, &format!("/blog/post-7?page={number}")).await,
+            post,
+            "{number}"
+        );
+    }
 
     Ok(())
 }
@@ -457,6 +467,110 @@ async fn what_is_not_public_is_at_no_address(app: Application) -> laravel::Resul
     Ok(())
 }
 
+/// Nothing that leads anywhere, and no page that it leads to, says a word of what isn't public: no list, no number, no neighbour, no
+/// menu, no category and no tag, no feed and no site map.
+#[laravel::test(app = create)]
+async fn no_page_says_a_word_of_what_is_not_public(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let ada = enter(&app, "Ada").await;
+    let news = add_category(&app, &ada, "News", None).await?.to_string();
+    let about = under(Kind::Page, &people.author, "About", None).await?;
+    for (title, status, date, tags) in [
+        ("Shown first", "publish", "2026-12-01T10:00", "Ink"),
+        ("Hidden draft", "draft", "2026-12-02T10:00", "Ink, Hidden tag"),
+        ("Hidden pending", "pending", "2026-12-03T10:00", "Ink"),
+        ("Hidden binned", "publish", "2026-12-04T10:00", "Ink, Hidden tag"),
+        ("Hidden planned", "publish", "2099-12-05T10:00", "Ink, Hidden tag"),
+        ("Shown last", "publish", "2026-12-06T10:00", "Ink"),
+    ] {
+        let values = [
+            ("title", title),
+            ("body", "<p>x</p>"),
+            ("status", status),
+            ("published_at", date),
+            ("categories", &news),
+            ("tags", tags),
+        ];
+        add(&app, &ada, "posts", &values).await.assert_redirect();
+        titled(title).await?;
+    }
+    let binned = titled("Hidden binned").await?.id;
+    bulk(&app, &ada, "posts", "trash", &[binned]).await;
+    for (title, status) in [("Hidden page", Status::Draft), ("Hidden bin", Status::Trash)] {
+        let at = moment("2026-12-01T10:00:00Z");
+        let mut page = plant(Kind::Page, &people.author, title, status, at).await?;
+        update!(page {
+            parent_id: Some(about.id)
+        })
+        .await?;
+    }
+
+    let pages = walked(&app).await;
+    for address in [
+        "/",
+        "/feed",
+        "/sitemap.xml",
+        "/blog/shown-first",
+        "/blog/shown-last",
+        "/about",
+        "/category/news",
+        "/tag/ink",
+    ] {
+        assert!(pages.contains_key(address), "{address}: {:?}", pages.keys());
+    }
+    for (address, page) in &pages {
+        assert!(!page.to_lowercase().contains("hidden"), "{address}: {page}");
+    }
+    for list in ["/", "/category/news", "/tag/ink"] {
+        assert!(line(&pages[list], "pagination").contains(", 2 in all"), "{list}");
+    }
+    assert_eq!(
+        line(&pages["/blog/shown-first"], "next"),
+        "Shown last > /blog/shown-last"
+    );
+    assert_eq!(
+        line(&pages["/blog/shown-last"], "previous"),
+        "Shown first > /blog/shown-first"
+    );
+    // Nobody is told that there is such a tag either.
+    app.get("/tag/hidden-tag").await.assert_not_found();
+
+    Ok(())
+}
+
+fn with_posts_at_the_root() -> Application {
+    drawn_by(probe()).with_env("CONTENT_POST_ADDRESS", "/{slug}").create()
+}
+
+#[laravel::test(app = with_posts_at_the_root)]
+async fn posts_can_be_at_the_root_beside_the_pages(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let at = moment("2026-12-01T10:00:00Z");
+    let about = plant(Kind::Page, &people.author, "About", Status::Publish, at).await?;
+    under(Kind::Page, &people.author, "Hello", Some(about.id)).await?;
+    for title in ["Hello", "About"] {
+        plant(Kind::Post, &people.author, title, Status::Publish, at).await?;
+    }
+    assert_eq!(
+        line(&html(&app, "/hello").await, "entry").split(" | ").nth(1),
+        Some("post")
+    );
+    assert_eq!(
+        line(&html(&app, "/about/hello").await, "here"),
+        "entry | Hello | /about/hello"
+    );
+    // One address is of one of them, whichever the site names.
+    let about = html(&app, "/about").await;
+    assert_eq!(line(&about, "here"), "entry | About | /about");
+    for (address, page) in walked(&app).await {
+        if address.starts_with("/about") || address == "/hello" {
+            assert!(page.contains(&format!("href=\"{SITE}{address}\"")), "{address}: {page}");
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = create)]
 async fn a_page_named_as_something_of_the_site_stays_where_it_is(app: Application) -> laravel::Result<()> {
     let people = people().await?;
@@ -468,6 +582,15 @@ async fn a_page_named_as_something_of_the_site_stays_where_it_is(app: Applicatio
     }
     let category = titled("Category").await?;
     under(Kind::Page, &people.author, "News", Some(category.id)).await?;
+    // Below a page named as the posts' folder is what no post has the name of.
+    let blog = titled("Blog").await?;
+    for title in ["Hello", "Rules"] {
+        under(Kind::Page, &people.author, title, Some(blog.id)).await?;
+    }
+    assert_eq!(
+        line(&html(&app, "/blog/rules").await, "here"),
+        "entry | Rules | /blog/rules"
+    );
     // While no category has the name, the page is at the address.
     assert_eq!(line(&html(&app, "/category/news").await, "taken"), "page");
     add_category(&app, &session, "News", None).await?;
