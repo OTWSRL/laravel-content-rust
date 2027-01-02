@@ -13,6 +13,7 @@ use laravel::db;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
+use laravel::view::View;
 use otwdesign_content::{ContentType, Kind, Search, SearchFor, Status, search_for};
 
 const NOW: &str = "2026-12-22T10:00:00Z";
@@ -77,6 +78,13 @@ async fn nothing_is_found_or_counted_that_is_not_public() -> laravel::Result<()>
             assert_eq!(found(secret).await?, Vec::<String>::new(), "{secret}");
             assert_eq!(search_for(secret).any_word().keys().await?.total, 0, "{secret}");
         }
+
+        // Nor does the work say that there is one: a word that only such an entry has is asked for as often as one that none has.
+        let count = counted();
+        assert_eq!(found("planned").await?, Vec::<String>::new());
+        let of_planned = count();
+        assert_eq!(found("plonked").await?, Vec::<String>::new());
+        assert_eq!(of_planned, count());
 
         // Its time comes, and nothing has run.
         app.travel_to(now + 1.hour());
@@ -308,6 +316,99 @@ async fn a_language_without_spaces_finds_what_it_says() -> laravel::Result<()> {
             ("\u{1F31E}", vec![]),
         ] {
             assert_eq!(found(typed).await?, finds, "{typed}");
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::query]
+struct Looking {
+    s: Option<String>,
+    page: Option<u64>,
+}
+
+/// `GET /find?s=…`
+async fn find(Query(looking): Query<Looking>) -> laravel::Result<View> {
+    let search = search_for(looking.s.as_deref().unwrap_or_default()).kind(Kind::Post);
+    let text = search.text().to_owned();
+    let Some(found) = search.page(looking.page.unwrap_or(1)).await? else {
+        laravel::abort!(404);
+    };
+
+    Ok(view("host::find", data! { text => text, found => found }))
+}
+
+/// An application without a theme shows what is found on a page of its own.
+#[laravel::test]
+async fn a_page_of_the_applications_own_shows_what_is_found() -> laravel::Result<()> {
+    with_any_host(
+        "content_search_own_page",
+        content(Search::new(), [docs()]),
+        |app| {
+            app.with_services(|app| {
+                app.views().namespace("host", laravel::embed!("tests/views"));
+            })
+            .with_routing(|routing, _| {
+                routing.web(|route| {
+                    route.get("/find", find);
+                });
+            })
+        },
+        async |app| {
+            let eve = account_as("Eve", "editor").await?;
+            let water = post(&eve, "Water and light", "<p>The roses stand in <b>water</b></p>").await?;
+            under(doc(), &eve, "Water", None).await?;
+            let slug = water.public_slug.expect("it is public");
+            let page = app.get("/find?s=%22Water%22").await;
+            page.assert_ok();
+            for there in [
+                "value=\"&quot;Water&quot;\"",
+                "<h1>1 found</h1>",
+                &format!("<h2><a href=\"/blog/{slug}\">Water and light</a></h2>"),
+                "<p>The roses stand in <mark>water</mark></p>",
+            ] {
+                assert!(page.text().contains(there), "{there} in {}", page.text());
+            }
+            assert!(app.get("/find").await.text().contains("<h1>0 found</h1>"));
+            app.get("/find?s=water&page=2").await.assert_not_found();
+
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// What a search asks the database, however much there is and however much of it is found.
+#[laravel::test]
+async fn a_search_runs_a_fixed_number_of_statements() -> laravel::Result<()> {
+    with_a_search("content_search_statements", [nested_docs()], async |_, eve| {
+        let count = counted();
+        // PostgreSQL is told how long each may take, in a transaction that begins and is undone.
+        let told = if driver() == "postgres" { 3 } else { 0 };
+        for many in [1, 9] {
+            for number in 0..many {
+                let above = under(doc(), eve, &format!("Garden {many}{number}"), None).await?.id;
+                under(doc(), eve, &format!("Water {many}{number}"), Some(above)).await?;
+                post(eve, &format!("Roses {many}{number}"), "<p>Water</p>").await?;
+            }
+            for (search, runs) in [
+                // The keys and how many, and the texts of those that are shown.
+                (search_for("water").kind(Kind::Post), 2),
+                // And where they stand.
+                (search_for("water"), 3),
+                // Nothing has the word. One that is too short has no ending to do without.
+                (search_for("iris"), 1),
+                (search_for("tulipsss"), 3),
+            ] {
+                count();
+                let page = search.clone().page(1).await?;
+                assert_eq!(count(), runs + told, "{search:?} finds {page:?}");
+            }
+            count();
+            search_for("water").keys().await?;
+            assert_eq!(count(), 1 + told);
         }
 
         Ok(())

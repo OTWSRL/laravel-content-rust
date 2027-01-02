@@ -4,7 +4,7 @@
 mod common;
 
 use common::menus::{entry, front, link, stored};
-use common::searching::{InTheWay, asked_of_the_table, content, post};
+use common::searching::{InTheWay, asked_of_the_table, content, drop_it, post};
 use common::server::with_any_host;
 use common::site::{as_visitors_see_it, begun, html, line, probe, said, set as choose};
 use common::types::{doc, nested_docs, set, under};
@@ -12,10 +12,11 @@ use common::*;
 use laravel::db::{self, values};
 use laravel::http::middleware::Throttle;
 use laravel::http::{Next, StatusCode, middleware};
+use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::view;
-use otwdesign_content::{ContentType, Kind, Search, Theme, in_theme, redraw_pages};
+use otwdesign_content::{ContentType, Kind, Search, Status, Theme, in_theme, redraw_pages};
 
 /// Runs `test` with a site that `theme` draws, with `search` and `types`, and a database of its own: MySQL finds by its index
 /// only what is kept for good.
@@ -323,6 +324,36 @@ async fn nothing_of_a_search_is_kept() -> laravel::Result<()> {
 }
 
 /// Where others look for too much, a visitor is told so on a page of the theme, and every other page is there as ever.
+/// A program saves outside of a transaction, and the search can't write its words: the entry is saved by then, so the page that was kept
+/// of it is no more.
+#[laravel::test]
+async fn what_the_search_fails_at_is_on_no_kept_page() -> laravel::Result<()> {
+    with_a_site(
+        "content_site_search_fails",
+        (probe(), Search::new()),
+        [],
+        async |app, ada| {
+            let mut tea = post(ada, "Tea", "<p>Come in</p>").await?;
+            assert!(html(app, "/blog/tea").await.contains("Come in"));
+            drop_it().await?;
+
+            assert!(
+                update!(tea {
+                    body: "<p>We are closed</p>"
+                })
+                .await
+                .is_err()
+            );
+            assert!(html(app, "/blog/tea").await.contains("We are closed"));
+            assert!(update!(tea { status: Status::Draft }).await.is_err());
+            app.get("/blog/tea").await.assert_status(404);
+
+            Ok(())
+        },
+    )
+    .await
+}
+
 #[laravel::test]
 async fn too_many_searches_are_said_on_a_page_of_the_theme() -> laravel::Result<()> {
     with_a_site(

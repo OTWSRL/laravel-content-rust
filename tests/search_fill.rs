@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Instant;
 
-use common::searching::{asked_of_the_table, content, having_word, post, rows};
+use common::searching::{asked_of_the_table, content, drop_it, having_word, post, rows};
 use common::server::{another_host, until_somebody_waits, with_any_host};
 use common::types::{doc, nested_docs, under};
 use common::*;
@@ -12,7 +12,7 @@ use laravel::db::{self, AssertSqlSafe, col};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use otwdesign_content::{ContentType, Entry, Kind, Search, Status};
+use otwdesign_content::{ContentType, Entry, Kind, Search, Status, search_for};
 
 /// Runs the command and gives its code and all that it says.
 async fn filled(app: &Application, command: &str) -> (u8, String) {
@@ -74,7 +74,8 @@ async fn refuses_none_any_more() -> laravel::Result<()> {
     run("drop trigger refuses".to_owned()).await
 }
 
-/// The migration of its table is there once the search is switched on, so whoever ran `migrate` before that has no such table.
+/// The migration of its table is there once the search is switched on, so whoever ran `migrate` before that has no such table. Until
+/// it has run, what needs the table is an error with nothing changed.
 #[laravel::test]
 async fn without_the_table_the_command_says_what_comes_first() -> laravel::Result<()> {
     with_any_host(
@@ -83,8 +84,27 @@ async fn without_the_table_the_command_says_what_comes_first() -> laravel::Resul
         |app| app,
         async |app| {
             let eve = account_as("Eve", "editor").await?;
-            post(&eve, "Water", "").await?;
-            run("drop table content_search".to_owned()).await?;
+            let eves = enter(app, "Eve").await;
+            let mut water = post(&eve, "Water", "").await?;
+            drop_it().await?;
+            assert!(search_for("water").keys().await.is_err());
+            let typed = [("title", "Ice"), ("status", "publish")];
+            save(app, &eves, "posts", water.id, &typed).await.assert_status(500);
+            add(app, &eves, "posts", &typed).await.assert_status(500);
+            // What no visitor sees needs no row.
+            add(app, &eves, "posts", &[("title", "Mist"), ("status", "draft")])
+                .await
+                .assert_added("posts");
+            let titles = async || {
+                db::table("content_entries")
+                    .order_by("id")
+                    .pluck::<String>("title")
+                    .await
+            };
+            assert_eq!(titles().await?, ["Water", "Mist"]);
+            // A program that writes outside of a transaction has written its entry by then. It is told.
+            assert!(update!(water { title: "Steam" }).await.is_err());
+            assert_eq!(titles().await?, ["Steam", "Mist"]);
             for command in ["content:search", "content:search --fresh"] {
                 let (code, said) = filled(app, command).await;
                 assert_eq!(code, 1, "{said}");

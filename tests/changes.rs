@@ -558,25 +558,31 @@ async fn read_inside(event: Event<ContentChanged>, read: Arc<Mutex<Vec<Value>>>)
     Ok(())
 }
 
-/// A listener inside finds the entry as it will be, its terms included. What it writes is kept with it, and where it fails
-/// nothing is kept and nobody hears of it afterwards.
-#[laravel::test]
-async fn a_listener_inside_the_change_is_part_of_it() -> laravel::Result<()> {
-    let (heard, read) = (Heard::default(), Arc::<Mutex<Vec<Value>>>::default());
-    let inside = Arc::clone(&read);
-    let app = heard.listening(having([]).with_events(move |events, _| {
+/// An application with a listener inside the change that does as [`read_inside`] says.
+fn reading(heard: &Heard, read: &Arc<Mutex<Vec<Value>>>) -> Application {
+    let inside = Arc::clone(read);
+    let writes = Arc::<tokio::sync::Mutex<()>>::default();
+
+    heard.listening(having([]).with_events(move |events, _| {
         events.listen_at_dispatch(move |event: Event<ContentChanged>| {
             // Its own write is heard of too, and it writes once.
-            let read = Arc::clone(&inside);
+            let (read, writes) = (Arc::clone(&inside), Arc::clone(&writes));
             async move {
-                static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-                match WRITES.try_lock() {
+                match writes.try_lock() {
                     Ok(_writes) => read_inside(event, read).await,
                     Err(_) => Ok(()),
                 }
             }
         });
-    }));
+    }))
+}
+
+/// A listener inside finds the entry as it will be, its terms included. What it writes is kept with it, and where it fails
+/// nothing is kept and nobody hears of it afterwards.
+#[laravel::test]
+async fn a_listener_inside_the_change_is_part_of_it() -> laravel::Result<()> {
+    let (heard, read) = (Heard::default(), Arc::<Mutex<Vec<Value>>>::default());
+    let app = reading(&heard, &read);
     app.scope(async || {
         app.travel_to(moment(NOW));
         account_as("Eve", "editor").await?;
@@ -597,6 +603,34 @@ async fn a_listener_inside_the_change_is_part_of_it() -> laravel::Result<()> {
             1,
             "the listener behind the one that failed wasn't asked"
         );
+
+        Ok(())
+    })
+    .await
+}
+
+/// A program's change is undone where a listener inside it fails, within a transaction of the program's own. Outside of one the entry
+/// is written by then and stays so. The program is told in both.
+#[laravel::test]
+async fn a_program_has_its_change_undone_within_a_transaction_alone() -> laravel::Result<()> {
+    let (heard, read) = (Heard::default(), Arc::<Mutex<Vec<Value>>>::default());
+    let app = reading(&heard, &read);
+    app.scope(async || {
+        app.travel_to(moment(NOW));
+        let eve = account_as("Eve", "editor").await?;
+        let id = plant(Kind::Post, &eve, "Hello", Status::Publish, moment(NOW)).await?.id;
+        let is_called = async || Ok::<_, laravel::Error>(stored(id).await?.expect("it is there").title);
+        let refused = async || {
+            let mut post = stored(id).await?.expect("it is there");
+            update!(post { title: "Refused" }).await
+        };
+
+        let within = db::transaction(async |_| refused().await).await;
+        assert!(within.unwrap_err().to_string().contains("the index is full"));
+        assert_eq!(is_called().await?, "Hello");
+
+        assert!(refused().await.unwrap_err().to_string().contains("the index is full"));
+        assert_eq!(is_called().await?, "Refused");
 
         Ok(())
     })

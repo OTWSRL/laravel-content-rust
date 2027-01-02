@@ -1,0 +1,6 @@
+<form action="/find"><input type="search" name="s" value="{{ text }}" aria-label="Search"></form>
+<h1>{{ found.total }} found</h1>
+{% for result in found.entries %}
+    <h2><a href="/blog/{{ result.path }}">{{ result.entry.title }}</a></h2>
+    <p>{{ result.piece.marked|safe }}</p>
+{% endfor %}

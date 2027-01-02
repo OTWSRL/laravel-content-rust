@@ -26,26 +26,34 @@ async fn key(title: &str) -> laravel::Result<i64> {
 
 #[laravel::test]
 async fn a_site_without_a_search_has_no_table_and_asks_nothing_more() -> laravel::Result<()> {
+    // How many statements all of these changes run, and how many of each name the table. All of them only together: what becomes
+    // of earlier versions is seen to behind the answer, so a statement of one change may be counted with the next.
     let doors = async |app: &Application| {
         app.travel_to(moment(NOW));
         account_as("Eve", "editor").await?;
         let eve = enter(app, "Eve").await;
         let count = counted();
         let asked = asked_of_the_table();
+        let mut of_each = Vec::new();
         let pairs = [("title", "Hello"), ("status", "publish")];
         add(app, &eve, "posts", &pairs).await.assert_added("posts");
+        of_each.push(asked().len());
         let id = key("Hello").await?;
-        save(app, &eve, "posts", id, &[("title", "Hi"), ("status", "publish")])
-            .await
-            .assert_redirect();
+        for status in ["publish", "draft", "draft", "publish"] {
+            save(app, &eve, "posts", id, &[("title", status), ("status", status)])
+                .await
+                .assert_redirect();
+            of_each.push(asked().len());
+        }
         for action in ["trash", "restore", "trash", "delete"] {
             bulk(app, &eve, "posts", action, &[id]).await.assert_redirect();
+            of_each.push(asked().len());
         }
 
-        Ok::<_, laravel::Error>((count(), asked()))
+        Ok::<_, laravel::Error>((count(), of_each))
     };
     let app = having([]).create();
-    let (without, asked) = app
+    let (without, of_each) = app
         .scope(async || {
             let names = laravel::db::connection(&driver())?.schema().tables().await?;
             assert!(!names.iter().any(|table| table.name.contains("search")), "{names:?}");
@@ -53,13 +61,20 @@ async fn a_site_without_a_search_has_no_table_and_asks_nothing_more() -> laravel
             doors(&app).await
         })
         .await?;
-    assert_eq!(asked, Vec::<String>::new());
+    assert_eq!(of_each, [0; 9]);
 
-    // The same with a search, to show that the counting counts.
     let app = searching([]).create();
-    let (with, asked) = app.scope(async || doors(&app).await).await?;
-    assert!(!asked.is_empty());
-    assert_eq!(with, without + asked.len() + 2, "{asked:#?}");
+    let (with, of_each) = app.scope(async || doors(&app).await).await?;
+    // The words of an entry that is public are written: on SQLite into a table of their own beside its row. One that was public has
+    // its row taken out, which MySQL and MariaDB are asked for first. A draft costs nothing, and what is deleted has no row.
+    let (written, out) = match &*driver() {
+        "sqlite" => (2, 1),
+        "postgres" => (1, 1),
+        _ => (1, 2),
+    };
+    assert_eq!(of_each, [written, written, out, 0, written, out, 0, 0, 0]);
+    // And an entry that is public, or was until then, is read once more.
+    assert_eq!(with, without + of_each.iter().sum::<usize>() + 4);
 
     Ok(())
 }
