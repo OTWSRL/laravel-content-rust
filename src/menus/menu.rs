@@ -36,7 +36,8 @@ pub struct Menu {
 /// ```
 ///
 /// The place is one that the application has named ([`Content::menu_place`](crate::Content::menu_place)) or its theme has. Until
-/// somebody has made a menu for it there are no items. The templates of a theme have `menus` in place of this.
+/// somebody has made a menu for it there are no items; the first place of a theme has the first ten pages that stand under no
+/// other. The templates of a theme have `menus` in place of this.
 ///
 /// On a site without a theme it is one statement, and a second one where an entry in the menu stands under another. On one with a
 /// theme the menus are kept with its pages, and it is one small statement that asks whether anything has changed.
@@ -58,7 +59,7 @@ impl Menu {
     async fn items(self) -> laravel::Result<Vec<MenuItem>> {
         let registry = laravel::resolve::<Registry>().await?;
         let places = places::all(&registry).await?;
-        if !places.iter().any(|(name, _)| *name == self.place) {
+        if !places.iter().any(|place| place.name == self.place) {
             return Err(unknown(&self.place));
         }
         let menus = match &registry.menus.theme {

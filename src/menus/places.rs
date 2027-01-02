@@ -17,6 +17,9 @@ use super::stored::PLACES;
 /// The most characters the name of a place has: the table holds no more.
 const LONGEST: usize = 40;
 
+/// How many pages the first place of a theme has until somebody puts a menu there: about as many as are read in one line.
+pub(crate) const FIRST_PAGES: u64 = 10;
+
 /// What the name of a place is, for whoever wrote one that is none.
 pub(crate) const A_NAME: &str = "a small letter, then small letters, digits and `_`, 40 characters at most";
 
@@ -25,8 +28,14 @@ pub(crate) fn is_a_name(name: &str) -> bool {
     is_a_plain_name(name, LONGEST)
 }
 
-/// A place: the name that code, a theme and the table have for it, and what people call it.
-pub(crate) type Place = (String, String);
+/// A place that shows a menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// What code, a theme and the table call it.
+    pub(crate) name: String,
+    /// What people call it.
+    pub(crate) label: String,
+}
 
 type Found<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
@@ -151,8 +160,11 @@ pub(crate) async fn all(registry: &Registry) -> laravel::Result<Vec<Place>> {
         None => Vec::new(),
     };
     for (name, label) in &registry.menus.named {
-        if !places.iter().any(|(there, _)| there == name) {
-            places.push(((*name).to_owned(), label.clone().into_owned()));
+        if !places.iter().any(|there| there.name == *name) {
+            places.push(Place {
+                name: (*name).to_owned(),
+                label: label.clone().into_owned(),
+            });
         }
     }
 

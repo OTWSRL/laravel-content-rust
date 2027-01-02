@@ -224,7 +224,7 @@ impl Facts {
         Ok(list)
     }
 
-    /// The menus that somebody has made, by the places they are shown at.
+    /// The menus that the pages show, by their places.
     pub(crate) async fn menus(&self) -> laravel::Result<Arc<Menus>> {
         if let Some(menus) = self.read.menus.get(&()) {
             return Ok(menus);
@@ -233,6 +233,11 @@ impl Facts {
         self.read.menus.learn((), Arc::clone(&menus));
 
         Ok(menus)
+    }
+
+    /// The place of the theme that has the first pages of the site until somebody puts a menu there.
+    pub(crate) fn first_place(&self) -> Option<&str> {
+        self.definition.menus.iter().next().map(|(name, _)| name)
     }
 
     /// The names of all places that a menu is shown at: the theme's, and those that the application's code has named.

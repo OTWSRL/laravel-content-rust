@@ -538,19 +538,22 @@ impl Drawing {
 
     // What a template brings to a page by itself.
 
-    /// The items of the menu at `place`. `None` where nobody has made one for it.
-    pub(crate) fn menu(&self, place: &str) -> Option<Vec<MenuItem>> {
-        if !self.facts.settings.has_menus {
-            return None;
+    /// The items of the menu at `place`.
+    pub(crate) fn menu(&self, place: &str) -> Vec<MenuItem> {
+        // Nothing is asked for a place that has nothing.
+        if !self.facts.settings.has_menus && self.facts.first_place() != Some(place) {
+            return Vec::new();
         }
+        // Where they aren't read yet the page is drawn again with them.
         let Some(menus) = self.known().menus.to(&()) else {
-            // The page is drawn again with it.
-            return Some(Vec::new());
+            return Vec::new();
         };
-        let items = menus.get(place)?;
+        let Some(items) = menus.get(place) else {
+            return Vec::new();
+        };
         let has_categories = items.iter().any(|item| item.is_a_category);
 
-        Some(as_shown(items, &self.here(has_categories)))
+        as_shown(items, &self.here(has_categories))
     }
 
     /// The page as the items of a menu are held against it. Which categories stand above the one that is shown is asked
@@ -600,19 +603,6 @@ impl Drawing {
             above,
             categories,
         }
-    }
-
-    /// The pages that stand under no other, as the items of a menu.
-    pub(crate) fn pages_at_the_top(&self) -> Value {
-        let tree = self.tree(Kind::Page);
-        let shown = self.page.entry.as_ref().filter(|entry| entry.brief.kind == Kind::Page);
-        let above: Vec<i64> = shown.map_or_else(Vec::new, |entry| {
-            tree.above(entry.brief.id).iter().map(|node| node.id).collect()
-        });
-
-        tree.right_below(None)
-            .map(|node| given::a_page(self, (node.id, &node.title, &node.url), &above))
-            .collect()
     }
 
     pub(crate) fn latest(self: &Arc<Self>, latest: &Latest) -> Value {

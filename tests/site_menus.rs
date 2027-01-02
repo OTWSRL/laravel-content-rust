@@ -1,5 +1,7 @@
 //! The menus that somebody has made, as the pages of a theme have them.
 
+use std::collections::BTreeMap;
+
 use laravel::db::{self, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::model::update;
@@ -150,6 +152,99 @@ async fn a_place_without_a_menu_is_as_it_was_and_a_menu_without_an_item_is_empty
     assert_eq!(places, [None, None]);
     assert_eq!(now_at_the_top(&app).await?, "[About > /about]");
     assert_eq!(whole(&app, "/", "foot").await, "");
+
+    Ok(())
+}
+
+/// A site has eleven pages and no menu yet. Nobody reads a bar with all of them, and no theme can do anything about it.
+#[laravel::test(app = create)]
+async fn until_there_is_a_menu_the_first_place_has_the_first_ten_pages(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let mut ids = BTreeMap::new();
+    for (title, order) in [
+        ("Eleventh", 2),
+        ("\u{c9}clair", 1),
+        ("zoo", 1),
+        ("Cherry", 1),
+        ("banana", 1),
+        ("Apple", 1),
+        ("ab", 1),
+        ("a-b", 1),
+        ("9", 1),
+        ("10", 1),
+        ("Zebra", 0),
+    ] {
+        let id = public(Kind::Page, &people, title).await?;
+        set(id, values! { menu_order: order }).await?;
+        ids.insert(title, id);
+    }
+    // None of these is among them: what nobody is shown, and what stands under another page, shown or not.
+    let later = moment("2999-01-01T00:00:00Z");
+    let draft = plant(Kind::Page, &people.author, "0 draft", Status::Draft, moment(THEN)).await?;
+    plant(Kind::Page, &people.author, "0 thrown away", Status::Trash, moment(THEN)).await?;
+    plant(Kind::Page, &people.author, "0 planned", Status::Publish, later).await?;
+    under(Kind::Page, &people.author, "0 below a draft", Some(draft.id)).await?;
+    under(Kind::Page, &people.author, "0 below", Some(ids["Zebra"])).await?;
+    public(Kind::Post, &people, "0 post").await?;
+    let first = async |path: &str| {
+        let shown = whole(&app, path, "top").await;
+
+        shown
+            .split(['[', ']'])
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let titles = async || -> laravel::Result<Vec<String>> {
+        redraw_pages().await?;
+        let titles = first("/")
+            .await
+            .into_iter()
+            .map(|item| item.split(" > ").next().unwrap_or_default().to_owned());
+
+        Ok(titles.collect())
+    };
+    let ten = [
+        "Zebra",
+        "10",
+        "9",
+        "a-b",
+        "ab",
+        "Apple",
+        "banana",
+        "Cherry",
+        "zoo",
+        "\u{c9}clair",
+    ];
+    let statements = Statements::listen();
+    assert_eq!(titles().await?, ten);
+    // The database is asked for ten, and not for all there are.
+    let asked: Vec<String> = statements
+        .take()
+        .into_iter()
+        .filter(|asked| asked.contains("`parent_id` is null") || asked.contains("\"parent_id\" is null"))
+        .collect();
+    assert!(asked.len() == 1 && asked[0].contains("limit 10"), "{asked:#?}");
+
+    // Where somebody is, is marked among them as in a menu.
+    for (path, mark) in [
+        ("/10", "10 > /10 current active"),
+        ("/zebra/0-below", "Zebra > /zebra active"),
+    ] {
+        let marked: Vec<String> = first(path)
+            .await
+            .into_iter()
+            .filter(|item| item.ends_with("active"))
+            .collect();
+        assert_eq!(marked, [mark], "{path}");
+    }
+
+    set(ids["10"], values! { status: "draft" }).await?;
+    let titles = titles().await?;
+    assert_eq!(
+        (titles.len(), titles.last().map(String::as_str)),
+        (10, Some("Eleventh"))
+    );
 
     Ok(())
 }
@@ -592,7 +687,7 @@ async fn menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_o
     let flat = public(doc(), &people, "Guides").await?;
     let nested = under(doc(), &people.author, "Install", Some(flat)).await?.id;
     let statements = Statements::listen();
-    // Without a menu there are the pages that stand under no other.
+    // Without a menu there are the first pages that stand under no other.
     let (front_page, about_menus) = asked(&app, &statements, "/").await?;
     assert_eq!(about_menus, 0);
     let (without, about_menus) = asked(&app, &statements, "/about").await?;
@@ -600,9 +695,9 @@ async fn menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_o
 
     stored("Main", &["top"], &[entry(about), entry(flat), list("docs")]).await?;
     stored("Small", &["foot"], &[front(), entry(about)]).await?;
-    // The one for the pages is gone, and the one for the menus is there. A page is asked about all pages for itself.
+    // The one for the pages is gone, and the one for the menus is there.
     assert_eq!(asked(&app, &statements, "/").await?, (front_page, 1));
-    assert_eq!(asked(&app, &statements, "/about").await?, (without + 1, 1));
+    assert_eq!(asked(&app, &statements, "/about").await?, (without, 1));
 
     // The next page of the same moment has them already, and one that is kept asks whether anything has changed.
     html(&app, "/docs/guides").await;
@@ -616,7 +711,7 @@ async fn menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_o
 
     db::table("content_menus").delete().await?;
     stored("Main", &["top"], &[entry(about), entry(flat), entry(nested)]).await?;
-    assert_eq!(asked(&app, &statements, "/about").await?, (without + 2, 1));
+    assert_eq!(asked(&app, &statements, "/about").await?, (without + 1, 1));
 
     // As many as a menu can have, in both places, and five levels deep.
     db::table("content_menus").delete().await?;
@@ -630,7 +725,7 @@ async fn menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_o
     }
     stored("Main", &["top"], &many).await?;
     stored("Small", &["foot"], &many).await?;
-    assert_eq!(asked(&app, &statements, "/about").await?, (without + 2, 1));
+    assert_eq!(asked(&app, &statements, "/about").await?, (without + 1, 1));
     let page = html(&app, "/about").await;
     assert_eq!(whole_in(&page, "top").matches(" > ").count(), 200);
     assert_eq!(whole_in(&page, "top"), whole_in(&page, "foot"));

@@ -9,13 +9,14 @@ use laravel::db::{self, Condition, Driver, Json, Source, col};
 use serde_json::Value;
 
 use crate::entry::{Kind, Loose, TABLE, driver, public_at};
-use crate::path::{is_a_part, links_to};
+use crate::path::{self, is_a_part, links_to};
 use crate::reading::on_the_site;
 use crate::term::{self, TermKind, called};
 
 use super::item::{Item, Leads, Menus, Ways};
 use super::link;
 use super::outline::{end_below, without};
+use super::places::FIRST_PAGES;
 use super::stored::{ITEMS, PLACES};
 
 /// A place and an item of its menu, with what was found of what the item leads to. A menu without an item is one row with
@@ -56,6 +57,28 @@ pub(crate) async fn at_the_places(places: Vec<String>, ways: &Ways) -> laravel::
     let paths = paths.into_iter().map(|(id, link)| (id, link.path)).collect();
 
     Ok(on_the_pages(rows, &paths, ways))
+}
+
+/// The first pages of the site, as the first place of a theme has them until somebody puts a menu there.
+pub(crate) async fn first_pages(ways: &Ways) -> laravel::Result<Vec<Item>> {
+    let pages = path::first_pages(FIRST_PAGES).await?;
+
+    Ok(pages
+        .into_iter()
+        .filter(|page| is_a_part(&page.public_slug))
+        .filter_map(|page| {
+            let url = ways.entry(Kind::Page, page.id, &page.public_slug)?;
+
+            Some(Item {
+                title: ways.titled(&page.title),
+                at: ways.addresses.at(&url),
+                url,
+                new_tab: false,
+                level: 0,
+                is_a_category: false,
+            })
+        })
+        .collect())
 }
 
 fn rows_of(places: Vec<String>) -> db::Builder {
