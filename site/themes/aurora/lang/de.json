@@ -9,6 +9,16 @@
     "Older posts": "Ältere Beiträge",
     "More posts": "Weitere Beiträge",
     "Edit": "Bearbeiten",
+    "Search": "Suche",
+    "Search results for “:text”": "Suchergebnisse für „:text“",
+    "Too many searches at the moment. Try again in a moment.": "Gerade wird zu viel gesucht. Bitte gleich noch einmal versuchen.",
+    ":count results": {
+        "one": ":count Ergebnis",
+        "other": ":count Ergebnisse"
+    },
+    "Nothing has all of these words. Try fewer of them, or others.": "Nirgends stehen alle diese Wörter. Bitte mit weniger oder mit anderen versuchen.",
+    "Previous page": "Vorige Seite",
+    "Next page": "Nächste Seite",
     "Page not found": "Seite nicht gefunden",
     "There is nothing at this address.": "Unter dieser Adresse gibt es nichts.",
     "Go to the front page": "Zur Startseite",

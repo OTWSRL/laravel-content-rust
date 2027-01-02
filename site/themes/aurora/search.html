@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+
+{# What a visitor looks for. The title says it, also where there are too many searches at the moment. #}
+{% block content %}
+    <h1>{{ here.title }}</h1>
+
+    {% if entries %}
+        <p class="quiet">{{ trans_choice(pagination.total, ":count result", ":count results") }}</p>
+        {% for entry in entries %}
+            <article class="in-list">
+                <h2><a href="{{ entry.url }}">{{ entry.title }}</a></h2>
+                {# The piece of the text around the words, each of them in a <mark>. #}
+                {% if entry.excerpt %}<p>{{ entry.excerpt }}</p>{% endif %}
+            </article>
+        {% endfor %}
+        {% if pagination.last > 1 %}
+            <nav class="pages" aria-label="{{ __("Pages") }}">
+                {% if pagination.previous %}<a href="{{ pagination.previous }}" rel="prev">{{ __("Previous page") }}</a>{% endif %}
+                {% if pagination.next %}<a href="{{ pagination.next }}" rel="next">{{ __("Next page") }}</a>{% endif %}
+            </nav>
+        {% endif %}
+    {% elif search.text and not search.busy %}
+        <p>{{ __("Nothing has all of these words. Try fewer of them, or others.") }}</p>
+    {% endif %}
+{% endblock %}

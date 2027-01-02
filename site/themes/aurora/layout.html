@@ -21,6 +21,13 @@
                 {% endfor %}
             </nav>
         {% endif %}
+        {# A site may have no search. #}
+        {% if search %}
+            <form class="search-form" action="{{ search.url }}" role="search">
+                <input type="search" name="s" value="{{ search.text }}" aria-label="{{ __("Search") }}" required>
+                <button>{{ __("Search") }}</button>
+            </form>
+        {% endif %}
     </header>
 
     <main id="_content">

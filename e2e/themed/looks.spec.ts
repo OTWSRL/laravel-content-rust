@@ -14,6 +14,9 @@ const PAGES = [
     '/docs',
     '/docs/the-big-oven/heat-it-up',
     '/contact',
+    '/search',
+    '/search?s=the&page=2',
+    '/search?s=nothing+of+it',
     '/nowhere',
 ];
 
