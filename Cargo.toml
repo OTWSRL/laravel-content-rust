@@ -20,6 +20,10 @@ features = ["laravel/database-sqlite"]
 name = "otwdesign_content"
 
 [dependencies]
+# Compress a page of a theme once, in the two ways that browsers take. An application without a theme has neither in its
+# program.
+brotli = { version = "9", default-features = false, features = ["std"] }
+flate2 = "1"
 # The number a theme's words are counted by, and below the plural that a language has for it. The framework counts its own
 # translations with these three crates, in these versions: nothing is added to an application's build.
 fixed_decimal = { version = "0.7", default-features = false }

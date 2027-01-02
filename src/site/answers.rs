@@ -29,9 +29,19 @@ impl<K: Ord + Clone, V: Clone> Answers<K, V> {
         known
     }
 
+    /// Whether somebody asked for what isn't there yet.
+    pub(crate) fn is_waiting(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     /// What was asked for since the last time, for whoever finds the answers.
     pub(crate) fn asked(&mut self) -> Vec<K> {
         std::mem::take(&mut self.asked).into_iter().collect()
+    }
+
+    /// Every answer there is.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &V> {
+        self.known.values()
     }
 
     /// Keeps an answer to each of `asked`, also that there is none: nothing is asked for twice.

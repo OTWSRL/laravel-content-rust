@@ -1,0 +1,10 @@
+{
+    "Older posts": "Ältere Beiträge",
+    "By :name": "Von :name",
+    ":count posts": {
+        "one": ":count Beitrag",
+        "other": ":count Beiträge"
+    },
+    "Page not found": "Seite nicht gefunden",
+    "Latest posts": "Neueste Beiträge"
+}

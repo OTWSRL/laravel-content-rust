@@ -1,0 +1,2 @@
+@font-face { font-family: Probe; src: url(fonts/probe.woff2) format("woff2"); }
+body { color: var(--accent); }

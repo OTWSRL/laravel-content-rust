@@ -25,6 +25,7 @@ pub mod pictures;
 pub mod proxy;
 pub mod reading;
 pub mod server;
+pub mod site;
 pub mod types;
 
 laravel::db::migrations!(pub fn migrations = "tests/migrations");
@@ -284,6 +285,11 @@ async fn direct_bulk(Params(slug): Params<String>, request: Request) -> laravel:
 /// A host with a database, its users, the admin and this package.
 pub fn bare() -> ApplicationBuilder {
     host(None, otwdesign_content::service_provider())
+}
+
+/// The same host with what it says of this package.
+pub fn with(content: ContentServiceProvider<Account>) -> ApplicationBuilder {
+    host(None, content)
 }
 
 /// The same host, whose admin reads requests of up to eight megabytes where the framework

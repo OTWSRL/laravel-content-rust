@@ -63,6 +63,7 @@ use otwdesign_admin::{Admin, AdminUser, RegistersAdmin, SiteAddress, begin_again
 
 use on_site::{Page, Site};
 use registry::{Registry, Type};
+use site::{Public, Site as PublicSide};
 
 pub use brief::Brief;
 pub use changes::{About, Change, ContentChanged};
@@ -78,7 +79,7 @@ pub use reading::{Filed, Term, TermLink, categories, filed, filed_by_key, find_t
 pub use registry::{Content, ContentType, RegistersContent};
 pub use screen::Entries;
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
-pub use site::Theme;
+pub use site::{PageKind, Part, Place, ShownPage, Theme, redraw_pages};
 pub use term::TermKind;
 pub use terms::Terms;
 
@@ -89,6 +90,9 @@ pub struct ContentServiceProvider<U> {
     types: Vec<ContentType>,
     pages: BTreeMap<Kind, Page>,
     behind: Option<MiddlewareGroup>,
+    public: Option<Arc<dyn Public>>,
+    /// Whether the scripts of a text run on the pages of the theme.
+    scripts: bool,
     user: PhantomData<fn() -> U>,
 }
 
@@ -106,6 +110,8 @@ pub const fn service_provider<U: AdminUser>() -> ContentServiceProvider<U> {
         types: Vec::new(),
         pages: BTreeMap::new(),
         behind: None,
+        public: None,
+        scripts: true,
         user: PhantomData,
     }
 }
@@ -173,18 +179,48 @@ impl<U: AdminUser> ContentServiceProvider<U> {
         self
     }
 
+    /// Has `theme` draw the site: its posts and pages, its lists, categories and tags, and the page for an address where nothing
+    /// is. It answers wherever the application has no route of its own and no file.
+    ///
+    /// ```ignore
+    /// providers.add(otwdesign_content::service_provider::<User>().theme(otwdesign_content::theme!("themes/aurora")));
+    /// ```
+    ///
+    /// Posts are at `/blog/{slug}` then and pages at `/{path}`, unless `CONTENT_POST_ADDRESS` and `CONTENT_PAGE_ADDRESS` say
+    /// another, and both have a View link and a Preview in the admin. A route for `/` and a fallback that the application has
+    /// come first: take out those that the theme is to answer.
+    #[must_use]
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.public = Some(Arc::new(PublicSide::<U>::of(theme)));
+        self
+    }
+
+    /// Takes the scripts out of what somebody wrote before the theme prints it: scripts, handlers such as `onclick`, and frames
+    /// of other sites, whoever wrote them. Without this they run on the site's pages, as in WordPress. Only who has the
+    /// capability `unfiltered_html` can store any; see the admin's README.
+    ///
+    /// It is for the pages of a [`theme`](Self::theme). What is stored stays as it is.
+    #[must_use]
+    pub const fn without_scripts(mut self) -> Self {
+        self.scripts = false;
+        self
+    }
+
     /// What the site says of its entries of `kind`. An address that is none is refused by [`boot`](Self::boot).
     fn site(&self, kind: Kind, settings: &ContentConfig) -> Site {
+        let (usual, page) = self.public.as_ref().map(|public| public.of(kind)).unzip();
+
         Site {
-            address: settings.seen_at(kind).ok().flatten(),
-            page: self.pages.get(&kind).cloned(),
+            // What is said and is none isn't made good by the theme's own: the start ends with it.
+            address: settings.seen_at(kind).unwrap_or_default().or_else(|| usual.flatten()),
+            page: self.pages.get(&kind).cloned().or(page),
             behind: self.behind.clone(),
         }
     }
 
     /// Has a type that was added get its capabilities, its screen and its place in the menu, whenever it is added.
     fn give_screens(&self, app: &mut Registrar) {
-        let (pages, behind) = (self.pages.clone(), self.behind.clone());
+        let (pages, behind, public) = (self.pages.clone(), self.behind.clone(), self.public.clone());
 
         app.content().give_screens(Arc::new(move |app, added: &Type| {
             let site = Site {
@@ -193,7 +229,11 @@ impl<U: AdminUser> ContentServiceProvider<U> {
                     .address
                     .as_deref()
                     .and_then(|address| SiteAddress::new(address).ok()),
-                page: pages.get(&added.kind).or(added.page.as_ref()).cloned(),
+                page: pages
+                    .get(&added.kind)
+                    .or(added.page.as_ref())
+                    .cloned()
+                    .or_else(|| public.as_ref().map(|public| public.of(added.kind).1)),
                 behind: behind.clone(),
             };
             let admin = app.admin();
@@ -281,6 +321,11 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         admin.dashboard(dashboard::AtAGlance).dashboard(activity);
         // Where WordPress has it among its settings.
         admin.settings(settings::Reading).under("settings").order(20);
+        if let Some(public) = &self.public {
+            app.content().registry().site.themed = true;
+            public.register(app, self.scripts);
+            app.events().listen_at_dispatch(site::content_changed);
+        }
         app.migrations().add(migrations());
         app.commands().add::<cut::CutBodies>();
         app.commands().add::<unfiled::FilePosts>();
@@ -356,6 +401,9 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
                 "Content: a page of the site was handed over for previews of `{}`, and no type of content has that key",
                 kind.name(),
             );
+        }
+        if let Some(public) = &self.public {
+            public.boot(app).await?;
         }
 
         Ok(())

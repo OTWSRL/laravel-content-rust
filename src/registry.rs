@@ -12,6 +12,7 @@ use otwdesign_admin::SiteAddress;
 use crate::entry::Entry;
 use crate::kind::{A_KEY, Kind, is_key};
 use crate::on_site::{Page, in_the_log};
+use crate::site;
 
 /// A type of content beside posts and pages: documents, products, events. What makes one is its key and what its entries
 /// are called; everything else can be left out.
@@ -277,6 +278,8 @@ pub(crate) struct Registry {
     problems: Vec<String>,
     /// What gives an added type its screens, once this package's provider has run: it alone knows the application's users.
     screens: Option<Screens>,
+    /// What was said of the pages that a theme draws.
+    pub(crate) site: site::Said,
 }
 
 /// Registers the screens of a type with the admin, and what goes with them.
@@ -297,6 +300,7 @@ impl Default for Registry {
             types: vec![Type::posts(), Type::pages()],
             problems: Vec::new(),
             screens: None,
+            site: site::Said::default(),
         }
     }
 }

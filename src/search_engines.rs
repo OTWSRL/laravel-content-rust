@@ -40,8 +40,8 @@ const LOOK_TAKES: i64 = 5;
 /// When the last look began, before the first one.
 const NEVER: i64 = i64::MIN;
 
-const ROBOTS: HeaderName = HeaderName::from_static("x-robots-tag");
-const DISCOURAGED: &str = "noindex, nofollow";
+pub(crate) const ROBOTS: HeaderName = HeaderName::from_static("x-robots-tag");
+pub(crate) const DISCOURAGED: &str = "noindex, nofollow";
 
 /// What this copy of the application knows of the setting on one connection.
 #[derive(Debug)]

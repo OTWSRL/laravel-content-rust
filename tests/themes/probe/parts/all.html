@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="{{ site.language }}" dir="{{ site.direction }}">
+<head>
+{{ head() }}
+<link rel="stylesheet" href="{{ asset("probe.css") }}">
+</head>
+<body class="{{ here.classes }}">
+site: {{ site.title }} | {{ site.tagline }} | {{ site.url }} | {{ site.posts_url }} | {{ site.feed_url }} | {{ site.year }} | {{ site.logo is none }}
+here: {{ here.kind }} | {{ here.title }} | {{ here.url }}
+{% for crumb in here.breadcrumbs %}crumb: {{ crumb.title }} > {{ crumb.url }}
+{% endfor -%}
+{% for item in menus.top %}menu: {{ item.title }} > {{ item.url }}{% if item.current %} current{% endif %}{% if item.active %} active{% endif %} {{ item.children | length }}
+{% endfor -%}
+foot menu: {{ menus.foot | length }}
+theme: {{ theme.phone }} | {{ theme.address }} | {{ theme.letters }} | {{ theme.show_author }} | {{ theme.accent }} | {{ theme.banner is none }}
+{% if entry -%}
+entry: {{ entry.id }} | {{ entry.type }} | {{ entry.slug }} | {{ entry.title }} | {{ entry.url }} | {{ entry.author }}
+dates: {{ entry.date }} | {{ entry.date("%d.%m.%Y") }} | {{ entry.date.iso }} | {{ entry.updated.iso is none }}
+excerpt: {{ entry.excerpt }}
+image: {{ image(entry.image) }}
+categories: {% for category in entry.categories %}[{{ category.name }} > {{ category.url }} {{ category.slug }} {{ category.kind }}]{% endfor %}
+tags: {% for tag in entry.tags %}[{{ tag.name }} > {{ tag.url }}]{% endfor %}
+previous: {% if entry.previous %}{{ entry.previous.title }} > {{ entry.previous.url }}{% endif %}
+next: {% if entry.next %}{{ entry.next.title }} > {{ entry.next.url }}{% endif %}
+children: {% for child in entry.children %}[{{ child.title }} > {{ child.url }}]{% endfor %}
+headings: {% for heading in entry.headings %}[{{ heading.level }} {{ heading.id }} {{ heading.text }}]{% endfor %}
+{{ before_entry() -}}
+<article>{{ entry.body }}</article>
+{{ after_entry() -}}
+{% if entry.edit_url %}edit: {{ entry.edit_url }}
+{% endif -%}
+{% endif -%}
+{% if term -%}
+term: {{ term.name }} | {{ term.url }} | {{ term.slug }} | {{ term.kind }} | {{ term.description }}
+{% endif -%}
+{% for entry in entries %}listed: {{ entry.title }} > {{ entry.url }} | {{ entry.author }} | {{ entry.date("%Y-%m-%d") }} | {{ entry.excerpt }} |{% for category in entry.categories %} {{ category.name }}{% endfor %}{% if entry.edit_url %} | edit {{ entry.edit_url }}{% endif %}
+{% endfor -%}
+{% if pagination -%}
+pagination: {{ pagination.current }} of {{ pagination.last }}, {{ pagination.total }} in all | {{ pagination.previous }} | {{ pagination.next }} |{% for page in pagination.pages %} {% if page.gap %}...{% else %}{{ page.number }}{% if page.current %}*{% endif %}{% endif %}{% endfor %}
+{% endif -%}
+words: {{ __("Older posts") }} | {{ __("By :name", name="<Ada>") }} | {{ trans_choice(1, ":count post", ":count posts") }} | {{ trans_choice(2, ":count post", ":count posts") }}
+{{ foot() }}
+</body>
+</html>

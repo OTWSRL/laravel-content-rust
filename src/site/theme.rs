@@ -100,11 +100,6 @@ impl Files {
     pub(crate) const fn can_change(&self) -> bool {
         self.folder.is_some()
     }
-
-    /// The folder on this machine, where it is read.
-    pub(crate) fn folder(&self) -> Option<&Path> {
-        self.folder.as_deref()
-    }
 }
 
 impl Theme {

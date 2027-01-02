@@ -1,9 +1,49 @@
 //! The public side: a theme draws the site's posts and pages.
 
 mod address;
+mod answers;
+mod assets;
+mod date;
 mod definition;
+mod draw;
+mod drawing;
+mod engine;
+mod facts;
+mod feed;
+mod find;
+mod functions;
+mod given;
+mod head;
 mod html;
+mod kept;
+mod mark;
+mod page;
+mod picture;
+mod places;
+mod public;
+mod record;
+mod serve;
+mod shelf;
+mod sitemap;
+mod source;
+mod stored;
 mod theme;
+mod tree;
+mod visitor;
 mod words;
+mod xml;
 
+pub(crate) use mark::content_changed;
+pub use mark::redraw_pages;
+pub use places::{PageKind, Part, Place, ShownPage};
+pub(crate) use public::{Public, Site};
 pub use theme::Theme;
+
+/// What was said of the public side while the application starts.
+#[derive(Debug, Default)]
+pub(crate) struct Said {
+    /// Whether the application has a theme, and so a public side.
+    pub(crate) themed: bool,
+    /// What other packages put at the places of its pages.
+    pub(crate) places: Vec<places::Placed>,
+}

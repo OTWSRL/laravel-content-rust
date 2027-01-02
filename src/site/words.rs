@@ -36,7 +36,7 @@ impl Words {
         let mut own = Vec::new();
         for language in languages(locale) {
             // Both ways of writing one are around: `pt-BR.json`, `pt_BR.json`.
-            let names = [language.replace('_', "-"), language.replace('-', "_")];
+            let names = [language.replace('_', "-"), language.clone()];
             let spelled = if names[0] == names[1] { &names[..1] } else { &names[..] };
             for name in spelled {
                 let path = format!("lang/{name}.json");
@@ -45,7 +45,7 @@ impl Words {
                         format!("the theme's `{path}`: {error}. It has words on the left and on the right")
                     })?;
                     own.push(Spoken {
-                        language: language.to_owned(),
+                        language: language.clone(),
                         words,
                     });
                 }
@@ -89,20 +89,83 @@ impl Words {
     }
 }
 
-/// `locale` and the broader languages it belongs to, the nearest first: `zh_Hant_TW`, `zh_Hant`, `zh`.
-fn languages(locale: &str) -> impl Iterator<Item = &str> {
+/// `text` with what `values` has for the names in it: `:name` is the value, `:Name` the value with a capital, `:NAME` all in
+/// capitals. A name that none of them has stays as it is written. It is how the framework fills in its own translations.
+pub(crate) fn fill_in(text: &str, values: &[(&str, String)]) -> String {
+    let mut filled = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(':') {
+        filled.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let end = rest
+            .find(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
+            .unwrap_or(rest.len());
+        let (name, behind) = rest.split_at(end);
+        match value(name, values) {
+            Some(value) => filled.push_str(&value),
+            None => {
+                filled.push(':');
+                filled.push_str(name);
+            }
+        }
+        rest = behind;
+    }
+    filled.push_str(rest);
+
+    filled
+}
+
+fn value<'a>(name: &str, values: &'a [(&str, String)]) -> Option<Cow<'a, str>> {
+    if let Some((_, value)) = values.iter().find(|(known, _)| *known == name) {
+        return Some(Cow::Borrowed(value));
+    }
+
+    values.iter().find_map(|(known, value)| {
+        if name == with_a_capital(known) {
+            Some(Cow::Owned(with_a_capital(value)))
+        } else if name == known.to_uppercase() {
+            Some(Cow::Owned(value.to_uppercase()))
+        } else {
+            None
+        }
+    })
+}
+
+fn with_a_capital(text: &str) -> String {
+    let mut letters = text.chars();
+
+    letters
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// `locale` and the broader languages it belongs to, the nearest first: `zh_Hant_TW`, `zh_Hant`.
+///
+/// It ends where the letters would be others: who reads Chinese in the script of Taiwan isn't given the one of the mainland.
+fn languages(locale: &str) -> Vec<String> {
     // A language is a file's name here, and never a way to another folder.
-    let locale = if locale
+    if !locale
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        locale
-    } else {
-        ""
-    };
+        return Vec::new();
+    }
+    let parts: Vec<&str> = locale.split(['-', '_']).filter(|part| !part.is_empty()).collect();
+    let script = parts
+        .iter()
+        .position(|part| part.len() == 4)
+        .filter(|&at| at > 0 && parts[at] != "Hans");
+    let fewest = script.map_or(1, |at| at + 1);
+    let mut languages: Vec<String> = (fewest..=parts.len())
+        .rev()
+        .map(|many| parts[..many].join("_"))
+        .collect();
+    if let (None, ["zh" | "ZH", "TW" | "HK" | "MO" | "tw" | "hk" | "mo", ..]) = (script, parts.as_slice()) {
+        languages.retain(|language| language.contains('_'));
+        languages.push("zh_Hant".to_owned());
+    }
 
-    std::iter::successors(Some(locale), |nearer| nearer.rfind(['-', '_']).map(|at| &nearer[..at]))
-        .filter(|language| !language.is_empty())
+    languages
 }
 
 /// What `said` has for `count` in `language`: a text for every number, or one for each form that the language has.
@@ -169,14 +232,19 @@ mod tests {
 
     #[test]
     fn a_language_has_broader_ones_and_is_no_way_to_another_folder() {
-        assert_eq!(
-            languages("zh_Hant_TW").collect::<Vec<_>>(),
-            ["zh_Hant_TW", "zh_Hant", "zh"]
-        );
-        assert_eq!(languages("pt-BR").collect::<Vec<_>>(), ["pt-BR", "pt"]);
-        assert_eq!(languages("en").collect::<Vec<_>>(), ["en"]);
+        for (locale, expected) in [
+            ("en", vec!["en"]),
+            ("pt-BR", vec!["pt_BR", "pt"]),
+            // Other letters are no help to who reads these.
+            ("zh_Hant_TW", vec!["zh_Hant_TW", "zh_Hant"]),
+            ("zh-TW", vec!["zh_TW", "zh_Hant"]),
+            ("sr_Latn", vec!["sr_Latn"]),
+            ("zh_Hans_CN", vec!["zh_Hans_CN", "zh_Hans", "zh"]),
+        ] {
+            assert_eq!(languages(locale), expected, "{locale}");
+        }
         for none in ["", "../secret", "de/../../x", "de.json"] {
-            assert_eq!(languages(none).count(), 0, "{none}");
+            assert!(languages(none).is_empty(), "{none}");
         }
     }
 
@@ -199,6 +267,25 @@ mod tests {
         assert_eq!(form(&json!("Posts: :count"), "1", "de"), Some("Posts: :count"));
         assert_eq!(form(&json!({ "one": "", "other": "viele" }), "1", "de"), Some("viele"));
         assert_eq!(form(&json!(7), "1", "de"), None);
+    }
+
+    #[test]
+    fn a_name_in_a_text_is_filled_in_as_the_framework_does_it() {
+        let values = [("name", "ada".to_owned()), ("count", "3".to_owned())];
+        for (text, expected) in [
+            (":count by :name", "3 by ada"),
+            (":Name, :NAME.", "Ada, ADA."),
+            ("12:30 :other :", "12:30 :other :"),
+            (":names", ":names"),
+            ("", ""),
+        ] {
+            assert_eq!(fill_in(text, &values), expected, "{text}");
+        }
+        // What is filled in isn't read again.
+        assert_eq!(
+            fill_in(":name", &[("name", ":count".to_owned()), ("count", "3".to_owned())]),
+            ":count"
+        );
     }
 
     #[test]

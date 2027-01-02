@@ -1,0 +1,74 @@
+//! From a page to its HTML: the template that is chosen for it, and the rounds until it has all it prints.
+
+use std::sync::Arc;
+
+use laravel::view::view;
+
+use super::drawing::{Drawing, Viewer};
+use super::facts::Facts;
+use super::functions::{at_its_own_address, for_everybody, with_everything};
+use super::page::Page;
+use super::theme::is_plain;
+
+/// How the theme's templates are named from outside the theme: `theme::index.html`.
+pub(crate) const THEME: &str = "theme";
+
+/// How often a page is drawn until it has all it asks for. What was read in one round lets a template ask for more in the
+/// next, a few times at the most; more than this is a template that never comes to an end.
+const ROUNDS: usize = 20;
+
+/// A page as it was drawn.
+#[derive(Debug)]
+pub(crate) struct Drawn {
+    pub(crate) html: String,
+    pub(crate) drawing: Arc<Drawing>,
+}
+
+/// Draws `page` with the theme's template for it. `other_origin` is where the request asked for the site, where that isn't the
+/// site's own address.
+///
+/// # Errors
+///
+/// What is wrong in the template, with its file and line, or what the database said.
+pub(crate) async fn draw(
+    facts: &Arc<Facts>,
+    page: Page,
+    viewer: Viewer,
+    other_origin: Option<&str>,
+) -> laravel::Result<Drawn> {
+    let template = template_for(&page)?;
+    let drawing = Drawing::new(Arc::clone(facts), page, viewer);
+    let mut view = with_everything(for_everybody(view(template, ())), &drawing);
+    if let Some(other) = other_origin {
+        view = at_its_own_address(view, other, &facts.engine.addresses.absolute(""));
+    }
+    for _ in 0..ROUNDS {
+        // What goes wrong while something is still missing may be right once it is there.
+        let html = view.render();
+        if !drawing.load().await? {
+            return Ok(Drawn {
+                html: html?.into_string(),
+                drawing,
+            });
+        }
+    }
+
+    Err(laravel::Error::msg(format!(
+        "{:?} still asked for more after it was drawn {ROUNDS} times",
+        drawing.page.url
+    )))
+}
+
+/// The first template for `page` that there is: in the theme, or in the folder where the application puts its own in place of
+/// the theme's.
+fn template_for(page: &Page) -> laravel::Result<String> {
+    page.templates()
+        .into_iter()
+        // The name may be made of a slug, which somebody typed.
+        .filter(|name| is_plain(name))
+        .map(|name| format!("{THEME}::{name}.html"))
+        .find(|name| laravel::view::exists(name))
+        .ok_or_else(|| {
+            laravel::Error::msg("the theme has no `index.html`, which draws every page that has no template of its own")
+        })
+}

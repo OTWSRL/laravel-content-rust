@@ -5,6 +5,7 @@ use laravel::db::{self, AssertSqlSafe};
 use laravel::foundation::{Application, ApplicationBuilder};
 use laravel::model;
 use laravel::testing::prelude::*;
+use otwdesign_content::ContentServiceProvider;
 
 use super::{Account, database, driver, migrations};
 
@@ -26,9 +27,14 @@ async fn drops(name: &str) -> laravel::Result<()> {
     run(format!("drop database if exists {name}")).await
 }
 
+/// What a host says of this package that says nothing.
+fn plain() -> ContentServiceProvider<Account> {
+    otwdesign_content::service_provider()
+}
+
 /// The host application, on the database at `url`, as it is served: in the environment `testing` a change of the admin's
-/// is a part of a test's transaction.
-fn on(connection: &str, url: String) -> ApplicationBuilder {
+/// is a part of a test's transaction. `content` is what it says of this package.
+fn on(connection: &str, url: String, content: ContentServiceProvider<Account>) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("APP_ENV", "staging")
@@ -40,7 +46,7 @@ fn on(connection: &str, url: String) -> ApplicationBuilder {
         })
         .with_providers(|providers| {
             providers.add(otwdesign_admin::service_provider::<Account>());
-            providers.add(otwdesign_content::service_provider::<Account>());
+            providers.add(content);
         })
 }
 
@@ -61,12 +67,23 @@ pub async fn with_a_site(
     has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
     test: impl AsyncFn(&Application) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    with_a_host(name, by_way_of, plain(), has, test).await
+}
+
+/// The same with an application that says `content` of this package.
+pub async fn with_a_host(
+    name: &str,
+    by_way_of: impl FnOnce(&str) -> String,
+    content: ContentServiceProvider<Account>,
+    has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+    test: impl AsyncFn(&Application) -> laravel::Result<()>,
+) -> laravel::Result<()> {
     let (connection, url) = database();
     if connection == "sqlite" {
         eprintln!("One writer at a time on SQLite: this test runs on PostgreSQL, MySQL and MariaDB.");
         return Ok(());
     }
-    let there = on(&connection, url.clone()).create();
+    let there = on(&connection, url.clone(), plain()).create();
     let made = there.scope(async || {
         drops(name).await?;
 
@@ -79,7 +96,7 @@ pub async fn with_a_site(
         .and_then(|rest| rest.split_once('@'))
         .expect("a user");
     let host = by_way_of(rest.split('/').next().expect("a host"));
-    let plain = if connection == "postgres" {
+    let in_the_clear = if connection == "postgres" {
         "sslmode=disable"
     } else {
         "ssl-mode=DISABLED"
@@ -93,7 +110,8 @@ pub async fn with_a_site(
     };
     let app = has(on(
         &connection,
-        format!("{connection}://{user}@{host}/{name}?{plain}{words}"),
+        format!("{connection}://{user}@{host}/{name}?{in_the_clear}{words}"),
+        content,
     ))
     .create();
     let ended = app.scope(async || {
@@ -127,12 +145,22 @@ pub async fn with_any_site(
     has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
     test: impl AsyncFn(&Application) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    with_any_host(name, plain(), has, test).await
+}
+
+/// The same with an application that says `content` of this package.
+pub async fn with_any_host(
+    name: &str,
+    content: ContentServiceProvider<Account>,
+    has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+    test: impl AsyncFn(&Application) -> laravel::Result<()>,
+) -> laravel::Result<()> {
     if driver() != "sqlite" {
-        return with_a_site(name, str::to_owned, has, test).await;
+        return with_a_host(name, str::to_owned, content, has, test).await;
     }
     let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
     let _ = std::fs::remove_file(&file);
-    let app = has(on("sqlite", format!("sqlite://{}?mode=rwc", file.display()))).create();
+    let app = has(on("sqlite", format!("sqlite://{}?mode=rwc", file.display()), content)).create();
 
     app.scope(async || {
         app.command("migrate --force").await.assert_exit_code(0);
@@ -145,10 +173,19 @@ pub async fn with_any_site(
 /// Another copy of the application `app`, on the same database, with what `has` gives it: what one has in memory the
 /// other doesn't have.
 pub fn another(app: &Application, has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder) -> Application {
+    another_host(app, plain(), has)
+}
+
+/// The same with a copy that says `content` of this package.
+pub fn another_host(
+    app: &Application,
+    content: ContentServiceProvider<Account>,
+    has: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder,
+) -> Application {
     let database = &app.config().database;
     let connection = database.connections[&database.default].clone();
 
-    has(on(&database.default, String::new()))
+    has(on(&database.default, String::new(), content))
         .with_config(move |config, _| {
             let name = config.database.default.clone();
             config.database.connections.insert(name, connection);

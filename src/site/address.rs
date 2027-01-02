@@ -13,11 +13,51 @@ pub(crate) const FEED: &str = "/feed";
 pub(crate) const SITEMAP: &str = "/sitemap.xml";
 pub(crate) const ROBOTS: &str = "/robots.txt";
 
+/// A file that the site answers with by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum File {
+    Feed,
+    /// The sitemap, or one of its parts, by its number.
+    Sitemap(Option<u64>),
+    Robots,
+}
+
+impl File {
+    /// The file at `path`, which comes before any page of that name.
+    pub(crate) fn at(path: &str) -> Option<Self> {
+        match path {
+            FEED => Some(Self::Feed),
+            SITEMAP => Some(Self::Sitemap(None)),
+            ROBOTS => Some(Self::Robots),
+            _ => {
+                let number = path.strip_prefix("/sitemap-")?.strip_suffix(".xml")?;
+
+                number_in(number).map(|number| Self::Sitemap(Some(number)))
+            }
+        }
+    }
+}
+
+/// The address of a part of the sitemap.
+pub(crate) fn sitemap_at(number: usize) -> String {
+    format!("/sitemap-{number}.xml")
+}
+
 /// Where posts, pages, categories and tags are on a site with a theme that says nothing else.
 const POSTS: &str = "/blog/{slug}";
 const PAGES: &str = "/{path}";
 const CATEGORIES: &str = "/category/{slug}";
 const TAGS: &str = "/tag/{slug}";
+
+/// Where entries of `kind` are on a site with a theme that says nothing of it.
+pub(crate) fn usual(kind: Kind) -> Option<SiteAddress> {
+    match kind {
+        Kind::Post => SiteAddress::new(POSTS).ok(),
+        Kind::Page => SiteAddress::new(PAGES).ok(),
+        // A type that was added says itself where its entries are.
+        Kind::Own(_) => None,
+    }
+}
 
 /// The longest address anything is looked for at, in bytes. The longest there is has ten slugs of 200 letters, each of
 /// which takes three bytes more where it isn't a plain one.
@@ -79,8 +119,8 @@ fn decoded(part: &str) -> Result<String, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Named {
     Term(TermKind, String),
-    /// An entry, by its slug, or by its path in an address (each slug of it as an address writes it).
-    Entry(Kind, String),
+    /// An entry of one of these types, by its path: the slugs of those above it and its own, each as an address writes it.
+    Entry(Vec<Kind>, String),
     /// All entries of a type.
     List(Kind),
 }
@@ -173,21 +213,13 @@ impl Addresses {
         self.entries.iter().any(|(there, _)| *there == kind)
     }
 
-    /// The kinds whose entries this application shows.
-    pub(crate) fn kinds(&self) -> impl Iterator<Item = Kind> + '_ {
-        self.entries
-            .iter()
-            .filter(|(_, at)| at.here.is_some())
-            .map(|(kind, _)| *kind)
+    /// Whether the page of each entry of `kind` is on this application, and not on another host.
+    pub(crate) fn is_shown_here(&self, kind: Kind) -> bool {
+        self.of_kind(kind).is_some_and(|at| at.here.is_some())
     }
 
     fn of_kind(&self, kind: Kind) -> Option<&Where> {
         self.entries.iter().find(|(there, _)| *there == kind).map(|(_, at)| at)
-    }
-
-    /// Whether an entry of `kind` is found by its path, the slugs of those above it and its own.
-    pub(crate) fn takes_a_path(&self, kind: Kind) -> bool {
-        self.of_kind(kind).is_some_and(|at| at.address.takes_a_path())
     }
 
     /// The address of the entry of `kind` with this slug, or this path. Nothing for a name that is no part of an address.
@@ -211,7 +243,7 @@ impl Addresses {
 
     /// `address` with the name of the site in front of it: what a search engine and a feed are given.
     pub(crate) fn absolute(&self, address: &str) -> String {
-        if address.starts_with('/') && !address.starts_with("//") {
+        if address.is_empty() || address.starts_with('/') && !address.starts_with("//") {
             format!("{}{address}", self.origin)
         } else {
             address.to_owned()
@@ -228,13 +260,17 @@ impl Addresses {
         }
         let list = self.entries.iter().find(|(kind, _)| self.list(*kind) == Some(path));
         for (kind, at) in &self.entries {
-            if let Some(name) = at.name_in(path) {
-                let name = if at.address.takes_a_path() {
-                    encoded(name)
-                } else {
-                    name.to_owned()
-                };
-                named.push(Named::Entry(*kind, name));
+            let Some(name) = at.name_in(path).map(encoded) else {
+                continue;
+            };
+            // Types that share an address are looked through at once.
+            let sharing = named.iter_mut().find_map(|named| match named {
+                Named::Entry(kinds, there) if *there == name => Some(kinds),
+                _ => None,
+            });
+            match sharing {
+                Some(kinds) => kinds.push(*kind),
+                None => named.push(Named::Entry(vec![*kind], name)),
             }
         }
         // Somebody who made a page at the address of a list wants to see it there.
@@ -302,10 +338,15 @@ pub(crate) fn page_in(query: Option<&str>) -> Option<u64> {
     let Some(asked) = asked else {
         return Some(1);
     };
-    // Written as the site writes it: `07`, `+7` and `7.0` would be one page more each for whoever keeps pages.
-    let plain = asked.len() <= 9 && asked.bytes().all(|digit| digit.is_ascii_digit()) && !asked.starts_with('0');
 
-    plain.then(|| asked.parse().ok()).flatten()
+    number_in(asked)
+}
+
+/// A number from 1 on, written as the site writes it: `07`, `+7` and `7.0` would be one address more each for one page.
+fn number_in(written: &str) -> Option<u64> {
+    let plain = written.len() <= 9 && written.bytes().all(|digit| digit.is_ascii_digit()) && !written.starts_with('0');
+
+    plain.then(|| written.parse().ok()).flatten()
 }
 
 #[cfg(test)]
@@ -344,11 +385,11 @@ mod tests {
     #[test]
     fn an_address_is_first_what_it_says_and_then_a_page() {
         let site = addresses(None, None);
-        let page = |path: &str| Named::Entry(Kind::Page, path.to_owned());
+        let page = |path: &str| Named::Entry(vec![Kind::Page], path.to_owned());
 
         assert_eq!(
             site.named("/blog/hello"),
-            [Named::Entry(Kind::Post, "hello".to_owned()), page("blog/hello")]
+            [Named::Entry(vec![Kind::Post], "hello".to_owned()), page("blog/hello")]
         );
         assert_eq!(
             site.named("/category/news"),
@@ -374,17 +415,33 @@ mod tests {
         );
         assert_eq!(
             site.named("/docs"),
-            [Named::Entry(Kind::Page, "docs".to_owned()), Named::List(docs)]
+            [Named::Entry(vec![Kind::Page], "docs".to_owned()), Named::List(docs)]
         );
         assert_eq!(
             site.named("/docs/guides/install"),
             [
-                Named::Entry(docs, "guides/install".to_owned()),
-                Named::Entry(Kind::Page, "docs/guides/install".to_owned())
+                Named::Entry(vec![docs], "guides/install".to_owned()),
+                Named::Entry(vec![Kind::Page], "docs/guides/install".to_owned())
             ]
         );
-        assert_eq!(site.named("/note-one")[0], Named::Entry(notes, "one".to_owned()));
-        assert!(site.takes_a_path(docs) && !site.takes_a_path(notes));
+        assert_eq!(site.named("/note-one")[0], Named::Entry(vec![notes], "one".to_owned()));
+    }
+
+    #[test]
+    fn types_that_share_an_address_are_asked_about_at_once_the_pages_last() {
+        let docs = Kind::own("docs");
+        let types = [(docs, "/{path}".to_owned())];
+        let site = Addresses::new(&settings(Some("/{slug}"), None), &types, "https://www.example.com").unwrap();
+
+        assert_eq!(
+            site.named("/caf\u{e9}"),
+            [Named::Entry(vec![Kind::Post, docs, Kind::Page], "caf%C3%A9".to_owned())]
+        );
+        assert_eq!(
+            site.named("/guides/install"),
+            [Named::Entry(vec![docs, Kind::Page], "guides/install".to_owned())],
+            "a post is in no folder"
+        );
     }
 
     #[test]
@@ -415,7 +472,10 @@ mod tests {
         assert_eq!(here.entry(Kind::Post, "hello").as_deref(), Some("/news/hello"));
         // And one that only begins like it is none.
         let other = addresses(Some("https://www.example.com.evil.example/{slug}"), None);
-        assert_eq!(other.named("/hello"), [Named::Entry(Kind::Page, "hello".to_owned())]);
+        assert_eq!(
+            other.named("/hello"),
+            [Named::Entry(vec![Kind::Page], "hello".to_owned())]
+        );
     }
 
     #[test]
