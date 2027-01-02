@@ -11,6 +11,7 @@ use otwdesign_admin::Attachment;
 
 use crate::brief::Brief;
 use crate::entry::Kind;
+use crate::menus::Menus;
 use crate::reading::Term;
 use crate::registry::Type;
 use crate::term::TermKind;
@@ -456,6 +457,11 @@ impl Source for MadeUp {
 
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>> {
         ready(self.tags.iter().take(up_to(most)).cloned().collect())
+    }
+
+    /// Nobody has made one.
+    fn menus<'a>(&'a self, _: &'a Facts) -> Reading<'a, Menus> {
+        ready(Menus::new())
     }
 }
 

@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use laravel::db::{self, col, values};
+use laravel::db::{self, IntoExpr, col, values};
+
+use crate::menus::some_place_has_one;
 
 use super::facts::{PER_PAGE, Settings};
 use super::mark;
@@ -23,13 +25,15 @@ struct Row {
     logo_id: Option<i64>,
     icon_id: Option<i64>,
     theme: Option<String>,
-    discourages_search_engines: bool,
+    discourages_search_engines: Option<bool>,
+    has_menus: bool,
 }
 
 /// What is chosen now. Where nobody ever has, it is as a new site is.
 pub(crate) async fn settings() -> laravel::Result<Settings> {
-    let row: Option<Row> = db::table(TABLE)
-        .filter(col("id").eq(ROW))
+    // There is one answer also where nobody has chosen anything and there is no row: a menu may have been made.
+    let row: Option<Row> = db::table(db::raw!("(select 1 as chosen) site"))
+        .left_join(TABLE, col("content_settings.id").eq(ROW))
         .select([
             "front_page_id",
             "posts_page_id",
@@ -41,6 +45,7 @@ pub(crate) async fn settings() -> laravel::Result<Settings> {
             "theme",
             "discourages_search_engines",
         ])
+        .add_select([some_place_has_one().into_expr().alias("has_menus")])
         .get()
         .await?
         .into_iter()
@@ -62,7 +67,8 @@ impl From<Row> for Settings {
             logo: row.logo_id,
             icon: row.icon_id,
             theme: row.theme.as_deref().map(read).unwrap_or_default(),
-            discouraged: row.discourages_search_engines,
+            discouraged: row.discourages_search_engines.unwrap_or(false),
+            has_menus: row.has_menus,
         }
     }
 }

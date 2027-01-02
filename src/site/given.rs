@@ -9,6 +9,7 @@ use laravel::view::minijinja::value::Value;
 
 use crate::brief::Brief;
 use crate::entry::Kind;
+use crate::menus::MenuItem;
 use crate::reading::Term;
 use crate::term::TermKind;
 
@@ -124,6 +125,9 @@ impl Parts for Menus {
 
     fn part(&self, name: &str) -> Option<Value> {
         let place = self.names().iter().position(|there| *there == name)?;
+        if let Some(items) = self.0.menu(name) {
+            return Some(as_items(&items));
+        }
 
         // Until somebody has made a menu for it, the first place has the pages that stand under no other.
         Some(if place == 0 {
@@ -387,6 +391,18 @@ pub(crate) fn pagination(drawing: &Drawing, list: &str) -> Value {
     )
 }
 
+/// The items of a menu that somebody has made, each with those below it.
+fn as_items(items: &[MenuItem]) -> Value {
+    items
+        .iter()
+        .map(|of| {
+            let marks = (of.current, of.active);
+
+            item(&of.title, &of.url, marks, of.new_tab, as_items(&of.children))
+        })
+        .collect()
+}
+
 /// A page as an item of a menu that leads to it: whether it is the one shown, or stands above it.
 pub(crate) fn a_page(drawing: &Drawing, (id, title, url): (i64, &str, &str), above: &[i64]) -> Value {
     let shown = drawing
@@ -404,6 +420,7 @@ pub(crate) fn a_page(drawing: &Drawing, (id, title, url): (i64, &str, &str), abo
         title,
         url,
         (current, current || above.contains(&id)),
+        false,
         Vec::<Value>::new().into(),
     )
 }

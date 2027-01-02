@@ -23,6 +23,7 @@ mod in_front;
 mod kept;
 mod make;
 mod mark;
+mod menus;
 mod own;
 mod packed;
 mod page;
@@ -43,6 +44,7 @@ mod visitor;
 mod words;
 mod xml;
 
+pub(crate) use address::{Addresses, At, FRONT, plain};
 pub(crate) use check::CheckTheme;
 pub use check::ThemeMistakes;
 pub(crate) use make::MakeTheme;

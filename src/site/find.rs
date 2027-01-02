@@ -134,12 +134,17 @@ async fn look(facts: &Facts, asked: Asked<'_>) -> laravel::Result<Found> {
         let found = match named {
             Named::Term(kind, slug) => term(facts, asked, kind, &slug).await?,
             Named::Entry(kinds, path) => match find_by_path(&kinds, &path).await? {
-                Some(path::Found { entry, path, moved, .. }) if moved => {
-                    // What is here comes before what was here once.
-                    elsewhere = elsewhere.or_else(|| moved_to(facts, &entry, &path));
-                    Found::Nothing
+                Some(path::Found { entry, path, moved, .. }) => {
+                    let there = moved.then(|| moved_to(facts, &entry, &path)).flatten();
+                    // An address that names an entry by its slug alone leads to it wherever that stands.
+                    if moved && there.as_deref() != Some(asked.written) {
+                        // What is here comes before what was here once.
+                        elsewhere = elsewhere.or(there);
+                        Found::Nothing
+                    } else {
+                        entry_at(facts, asked, entry, &path).await?
+                    }
                 }
-                Some(path::Found { entry, path, .. }) => entry_at(facts, asked, entry, &path).await?,
                 None => Found::Nothing,
             },
             Named::List(kind) => archive(facts, asked, kind).await?,

@@ -136,6 +136,7 @@ fn branches(nodes: &[Node], marks: &impl Fn(&Node) -> (bool, bool)) -> Value {
             &node.title,
             &node.url,
             (current, current || above),
+            false,
             branches(&behind[..below], marks),
         ));
         rest = &behind[below..];
@@ -144,8 +145,9 @@ fn branches(nodes: &[Node], marks: &impl Fn(&Node) -> (bool, bool)) -> Value {
     items.into_iter().collect()
 }
 
-/// An item of a menu: a link, whether it leads to the page that is shown or to one above it, and the items below it.
-pub(crate) fn item(title: &str, url: &str, (current, active): (bool, bool), children: Value) -> Value {
+/// An item of a menu: a link, whether it leads to the page that is shown or to one above it, whether it opens in a new tab,
+/// and the items below it.
+pub(crate) fn item(title: &str, url: &str, (current, active): (bool, bool), new_tab: bool, children: Value) -> Value {
     Record::of(
         "an item of a menu",
         title,
@@ -154,8 +156,7 @@ pub(crate) fn item(title: &str, url: &str, (current, active): (bool, bool), chil
             ("url", url.into()),
             ("current", current.into()),
             ("active", active.into()),
-            // Only whoever makes a menu by hand asks for one.
-            ("new_tab", false.into()),
+            ("new_tab", new_tab.into()),
             ("children", children),
         ],
     )

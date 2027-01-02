@@ -106,6 +106,23 @@ fn on_a_published_post() -> Condition {
     )
 }
 
+/// Those of the categories and tags `ids`, a query for keys, that have a page on the site, as [`find_term`] finds them. It is
+/// for a statement that reads entries too, whose conditions name columns without their table: no name here is one of theirs.
+pub(crate) fn on_the_site(ids: Builder) -> Builder {
+    let of = |kind: TermKind| col("content_terms.kind").eq(kind.name()) & term::is_a(kind);
+
+    db::table(TERMS)
+        .join(TAGS, col("tags.id").eq(col("content_terms.tag_id")))
+        .filter(col("content_terms.tag_id").is_in(ids))
+        .filter(of(TermKind::Category) | (of(TermKind::Tag) & on_a_published_post()))
+        .select([
+            col("tags.id").alias("term_id"),
+            col("tags.name").alias("term_names"),
+            col("content_terms.slug").alias("term_slug"),
+            col("content_terms.kind").alias("term_kind"),
+        ])
+}
+
 /// Every category, each after the one it is under, with how many are above it: 0 at the top. Those
 /// under one category come by name.
 ///

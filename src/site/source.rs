@@ -9,6 +9,7 @@ use otwdesign_admin::{Attachment, Library};
 
 use crate::brief::Brief;
 use crate::entry::{Entry, Kind, TABLE, published};
+use crate::menus::{Menus, at_the_places};
 use crate::path::tree_of;
 use crate::reading::{self, Filed, Term, filed_by_key, post_counts};
 use crate::term::TERMS;
@@ -74,6 +75,9 @@ pub(crate) trait Source: Send + Sync {
 
     /// The `most` tags that the most posts have.
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>>;
+
+    /// The menus that somebody has made, by the places they are shown at.
+    fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus>;
 }
 
 /// The site's database, and who finds its users' names there.
@@ -243,6 +247,10 @@ impl Source for Database {
 
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>> {
         Box::pin(reading::tags(most))
+    }
+
+    fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus> {
+        Box::pin(async { at_the_places(facts.menu_places(), &facts.ways()).await })
     }
 }
 

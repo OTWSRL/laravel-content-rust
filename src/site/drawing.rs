@@ -15,9 +15,11 @@ use otwdesign_admin::Attachment;
 
 use crate::brief::Brief;
 use crate::entry::Kind;
+use crate::menus::{Here, MenuItem, Menus, as_shown, begins_of};
 use crate::reading::Term;
 use crate::term::TermKind;
 
+use super::address::{At, FRONT};
 use super::answers::Answers;
 use super::callable::Said;
 use super::facts::Facts;
@@ -80,6 +82,7 @@ struct Known {
     lists: Answers<Latest, Arc<Vec<Listing>>>,
     categories: Answers<(), Arc<Vec<(Term, usize)>>>,
     tags: Answers<u64, Arc<Vec<Term>>>,
+    menus: Answers<(), Arc<Menus>>,
     parts: Answers<Place, places::Drawn>,
 }
 
@@ -96,6 +99,7 @@ impl Known {
             || self.lists.is_waiting()
             || self.categories.is_waiting()
             || self.tags.is_waiting()
+            || self.menus.is_waiting()
             || self.parts.is_waiting()
     }
 }
@@ -240,6 +244,10 @@ impl Drawing {
         for most in self.take(|known| known.tags.asked(), &mut asked) {
             let tags = facts.tags(most).await?;
             self.known().tags.learn(vec![most], |_| Arc::clone(&tags));
+        }
+        for nothing_more in self.take(|known| known.menus.asked(), &mut asked) {
+            let menus = facts.menus().await?;
+            self.known().menus.learn(vec![nothing_more], |()| Arc::clone(&menus));
         }
         for place in self.take(|known| known.parts.asked(), &mut asked) {
             let parts = places::parts(&facts.engine.places, place, self.shown()).await;
@@ -529,6 +537,70 @@ impl Drawing {
     }
 
     // What a template brings to a page by itself.
+
+    /// The items of the menu at `place`. `None` where nobody has made one for it.
+    pub(crate) fn menu(&self, place: &str) -> Option<Vec<MenuItem>> {
+        if !self.facts.settings.has_menus {
+            return None;
+        }
+        let Some(menus) = self.known().menus.to(&()) else {
+            // The page is drawn again with it.
+            return Some(Vec::new());
+        };
+        let items = menus.get(place)?;
+        let has_categories = items.iter().any(|item| item.is_a_category);
+
+        Some(as_shown(items, &self.here(has_categories)))
+    }
+
+    /// The page as the items of a menu are held against it. Which categories stand above the one that is shown is asked
+    /// where a menu `has_categories`.
+    fn here(&self, has_categories: bool) -> Here {
+        let addresses = &self.facts.engine.addresses;
+        let path_of = |address: &str| match addresses.at(address) {
+            At::Path(path) => Some(path),
+            At::Whole(_) | At::Elsewhere => None,
+        };
+        // A further page of a list is the list.
+        let address = self.page.url.split('?').next().unwrap_or_default();
+        let path = path_of(address);
+        let posts = || self.facts.posts_url().and_then(|posts| path_of(&posts));
+        let (mut above, mut categories) = (Vec::new(), Vec::new());
+        match (&self.page.what, &self.page.entry, &self.page.term) {
+            (What::Entry, Some(entry), _) if entry.brief.kind == Kind::Post => above.extend(posts()),
+            (What::Entry, Some(entry), _) => {
+                let kind = entry.brief.kind;
+                above.extend(addresses.list_above(kind).and_then(|(_, list)| path_of(list)));
+                // Its own address says what it stands under, unless that names it alone: then the tree is asked.
+                match addresses.above(kind, path.as_deref().unwrap_or_default()) {
+                    Some(of_it) => above.extend(of_it),
+                    None if self.facts.stands_under_others(kind) => {
+                        let tree = self.tree(kind);
+                        above.extend(tree.above(entry.brief.id).iter().filter_map(|node| path_of(&node.url)));
+                    }
+                    None => {}
+                }
+            }
+            (What::Term, _, Some(term)) => {
+                above.extend(posts());
+                if has_categories {
+                    let of_it = self.categories_above(term);
+                    categories.extend(of_it.iter().filter_map(|(_, address)| path_of(address)));
+                }
+            }
+            (What::Own, ..) => above.extend(path.iter().flat_map(|path| begins_of(path))),
+            _ => {}
+        }
+        // Everything is under the front page, and nobody wants to see it marked on each.
+        above.retain(|path| path != FRONT);
+
+        Here {
+            path,
+            address: self.page.url.clone(),
+            above,
+            categories,
+        }
+    }
 
     /// The pages that stand under no other, as the items of a menu.
     pub(crate) fn pages_at_the_top(&self) -> Value {

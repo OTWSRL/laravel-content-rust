@@ -389,6 +389,7 @@ impl Check {
             addresses,
             names: Arc::new(|_| Box::pin(async { Ok(BTreeMap::new()) })),
             places: Vec::new(),
+            menu_places: Vec::new(),
             session: String::new(),
             scripts: true,
             name: config.app.name.clone(),

@@ -544,7 +544,7 @@ fn is_of_china(character: char) -> bool {
 /// Whether nothing is drawn for `character` by itself: a control character, or one that Unicode has a program not draw, which is
 /// its property `Default_Ignorable_Code_Point` and a few that annotate a text, are a blank or stand for something that
 /// isn't one.
-fn is_unseen(character: char) -> bool {
+pub(crate) fn is_unseen(character: char) -> bool {
     (character.is_control() && !character.is_whitespace())
         || matches!(
             character,
