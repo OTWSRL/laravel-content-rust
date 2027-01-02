@@ -17,7 +17,9 @@ use laravel::session::csrf_token;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::view::Html;
+use otwdesign_admin::capability::ACCESS_ADMIN;
 use otwdesign_admin::{Checked, Person, RegistersAdmin, SignInStep, Visit, Way, Ways};
+use otwdesign_content::capability::POSTS;
 use otwdesign_content::{ContentType, Entry, Kind, PageKind, Place, RegistersContent, ShownPage, Status};
 use serde_json::json;
 use spatie_permission::HasRoles;
@@ -26,7 +28,7 @@ mod common;
 
 use common::site::{Statements, drawn_by, html, line, probe, said, shown};
 use common::types::{doc, docs};
-use common::{Account, PASSWORD, add_category, enter, moment, page, people, plant, typed};
+use common::{Account, PASSWORD, account_as, add_category, enter, moment, page, people, plant, role_with, typed};
 
 const THEN: &str = "2026-12-01T10:00:00Z";
 
@@ -231,6 +233,67 @@ async fn whoever_has_not_passed_the_second_step_is_given_no_link() -> laravel::R
     Ok(())
 }
 
+/// The link leads into the admin. Somebody may hold each right on the posts and not the one to go in there.
+#[laravel::test]
+async fn whoever_may_not_open_the_admin_is_given_no_link() -> laravel::Result<()> {
+    let app = with_a_door(drawn_by(probe())).create();
+    app.scope(async || {
+        let people = people().await?;
+        plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+        let edits = [POSTS.edit, POSTS.edit_others, POSTS.edit_published];
+        for (name, rights, links) in [
+            ("inside", [&edits[..], &[ACCESS_ADMIN]].concat(), 1),
+            ("outside", edits.to_vec(), 0),
+        ] {
+            role_with(name, &rights).await?;
+            let somebody = account_as(name, name).await?;
+            let session = app.get(format!("/door/{}", somebody.id)).await;
+            session.assert_ok();
+            let page = seen(&app, &session, "/blog/hello").await;
+            assert_eq!(said(&page.text(), "edit").len(), links, "{name}");
+        }
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+/// The cookies that a browser has from `given`, as it sends them.
+fn cookies(given: &TestResponse) -> String {
+    let cookies: Vec<&str> = given
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok()?.split(';').next())
+        .collect();
+
+    cookies.join("; ")
+}
+
+/// A cookie by the name of the session's that holds none: cut off, made up, or left by another site at the same host.
+#[laravel::test(app = create)]
+async fn a_session_that_nobody_can_read_is_nobodys(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+    let everybodys = html(&app, "/blog/hello").await;
+    let own = cookies(&enter(&app, "Ada").await);
+    let (_, own) = own.split_once("laravel_session=").expect("a session");
+    let own = own.split(';').next().unwrap_or_default();
+    let long = "a".repeat(4_000);
+    for value in ["", "x", "eyJpdiI6IiJ9", "%00%ff", &long, &own[..own.len() / 2]] {
+        let page = app
+            .get("/blog/hello")
+            .header("cookie", format!("laravel_session={value}"))
+            .await;
+        page.assert_ok();
+        assert_eq!(page.text(), everybodys, "{value}");
+        assert_eq!(page.header("cache-control"), Some("public, no-cache"), "{value}");
+        assert_eq!(page.header("set-cookie"), None, "{value}");
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn looking_at_a_page_signs_nobody_in() -> laravel::Result<()> {
     let times = Arc::new(AtomicUsize::new(0));
@@ -270,14 +333,12 @@ async fn looking_at_a_page_signs_nobody_in() -> laravel::Result<()> {
         assert_eq!(times.load(Ordering::SeqCst), 0);
         // And with a session of a guest's beside it.
         let guests = app.get("/admin/login").await;
-        let session = guests
-            .headers()
-            .get("set-cookie")
-            .expect("a session")
-            .to_str()
-            .expect("text");
-        let both = format!("{}; {remembers}", session.split(';').next().unwrap_or_default());
-        let page = app.get("/blog/hello").header("cookie", both).await;
+        let session = cookies(&guests);
+        assert!(session.contains("laravel_session="), "{session}");
+        let page = app
+            .get("/blog/hello")
+            .header("cookie", format!("{session}; {remembers}"))
+            .await;
         assert!(said(&page.text(), "edit").is_empty());
         assert_eq!(times.load(Ordering::SeqCst), 0);
         // The browser that is signed in has its link by its session.

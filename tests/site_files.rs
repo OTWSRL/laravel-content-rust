@@ -109,6 +109,39 @@ async fn a_style_is_compressed_while_somebody_works_on_it_too(app: Application) 
     is_sent_as_it_is_taken(&app).await
 }
 
+/// A file is fetched by its name below `assets`. What else the theme has, and what lies beside it, is at no address, whether the
+/// files are in the program or read from the folder.
+#[laravel::test]
+async fn no_address_leads_out_of_the_folder_with_the_files() -> laravel::Result<()> {
+    for app in [create(), at_work()] {
+        app.scope(async || {
+            app.get("/vendor/theme/theme.css").await.assert_ok();
+            for path in [
+                "../theme.json",
+                "%2e%2e/theme.json",
+                "..%2ftheme.json",
+                "%2e%2e%2ftheme.json",
+                "..%5ctheme.json",
+                "../layout.html",
+                "%2e%2e%2f%2e%2e%2f%2e%2e%2fCargo.toml",
+                "fonts/..%2ftheme.css",
+                ".%2ftheme.css",
+                "%2ftheme.css",
+                "%2fetc%2fhosts",
+                "theme.css%00",
+                "",
+            ] {
+                app.get(format!("/vendor/theme/{path}")).await.assert_not_found();
+            }
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
 fn with_small_files() -> Application {
     drawn_by(probe()).create()
 }
