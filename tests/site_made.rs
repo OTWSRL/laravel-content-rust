@@ -1,4 +1,5 @@
-//! Answers of the application's own that are kept as the site's pages are: `kept_like_a_page`.
+//! Answers of the application's own that are kept as the site's pages are, `kept_like_a_page`, and what it has read of the site for
+//! many of them, `remembered`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use otwdesign_content::{Kind, Status, kept_like_a_page, published, redraw_pages};
+use otwdesign_content::{Kind, Status, kept_like_a_page, published, redraw_pages, remembered};
 
 mod common;
 
@@ -25,6 +26,7 @@ static SLOW: AtomicUsize = AtomicUsize::new(0);
 static SEEN: AtomicUsize = AtomicUsize::new(0);
 static LARGE: AtomicUsize = AtomicUsize::new(0);
 static FOUND: AtomicUsize = AtomicUsize::new(0);
+static READ: AtomicUsize = AtomicUsize::new(0);
 
 async fn titles() -> laravel::Result<Option<String>> {
     let posts = published(Kind::Post).in_brief().await?;
@@ -128,6 +130,47 @@ async fn of_one(request: Request) -> laravel::Result<Response> {
     .await
 }
 
+/// The titles of all posts, read once for many answers.
+struct Titles(String);
+
+async fn remembered_titles() -> laravel::Result<String> {
+    let titles = remembered(|| async {
+        READ.fetch_add(1, Ordering::SeqCst);
+
+        Ok(Titles(titles().await?.unwrap_or_default()))
+    })
+    .await?;
+
+    Ok(titles.0.clone())
+}
+
+/// `GET /for?ann`: an answer for whoever asks, in the language that stands behind a `,`.
+async fn for_whom(request: Request) -> laravel::Result<Response> {
+    let asked = request.uri().query().unwrap_or_default();
+    let (name, language) = asked.split_once(',').unwrap_or((asked, "en"));
+    lang::set_locale(language);
+
+    Ok(Response::new(format!("{} for {name}", remembered_titles().await?)))
+}
+
+/// `GET /being-changed`: what is read inside a change that isn't kept.
+async fn being_changed() -> laravel::Result<Response> {
+    let mut read = String::new();
+    let undone: laravel::Result<()> = db::transaction(async |_| {
+        db::query!("update content_entries set title = 'Never was'")
+            .update()
+            .await?;
+        redraw_pages().await?;
+        read = remembered_titles().await?;
+
+        Err(laravel::Error::msg("something else is wrong"))
+    })
+    .await;
+    assert!(undone.is_err());
+
+    Ok(Response::new(read))
+}
+
 fn with_answers(app: ApplicationBuilder) -> ApplicationBuilder {
     app.with_routing(|routing, _| {
         routing.routes(|route| {
@@ -139,6 +182,8 @@ fn with_answers(app: ApplicationBuilder) -> ApplicationBuilder {
             route.get("/slow", slow);
             route.get("/large", large);
             route.get("/of/{name}", of_one);
+            route.get("/for", for_whom);
+            route.get("/being-changed", being_changed);
         });
     })
 }
@@ -290,6 +335,45 @@ async fn what_is_made_inside_a_change_is_for_whoever_made_it(app: Application) -
     Ok(())
 }
 
+#[laravel::test(app = create)]
+async fn what_was_read_of_the_site_is_remembered_until_something_is_changed(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    app.travel_to(moment("2026-12-20T09:00:00Z"));
+    plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+    let soon = moment("2026-12-20T09:05:00Z");
+    plant(Kind::Post, &people.author, "Soon", Status::Publish, soon).await?;
+    assert_eq!(html(&app, "/for?ann").await, r#"["Hello"] for ann"#);
+
+    let statements = Statements::listen();
+    for name in ["ben", "cem"] {
+        assert_eq!(
+            html(&app, &format!("/for?{name}")).await,
+            format!(r#"["Hello"] for {name}"#)
+        );
+        assert_eq!(statements.take().len(), 1, "{name}");
+    }
+    assert_eq!(READ.load(Ordering::SeqCst), 1);
+    html(&app, "/for?ann,de").await;
+    assert_eq!(READ.load(Ordering::SeqCst), 2, "another language");
+
+    // What is read inside a change is for that alone, also where the next change has the same number.
+    assert_eq!(html(&app, "/being-changed").await, r#"["Never was"]"#);
+    redraw_pages().await?;
+    assert_eq!(html(&app, "/for?ann").await, r#"["Hello"] for ann"#);
+
+    app.travel_to(soon);
+    assert_eq!(html(&app, "/for?ann").await, r#"["Soon","Hello"] for ann"#);
+    let read = READ.load(Ordering::SeqCst);
+    app.travel_to(soon + 9.minutes());
+    html(&app, "/for?ann").await;
+    assert_eq!(READ.load(Ordering::SeqCst), read);
+    app.travel_to(soon + 11.minutes());
+    html(&app, "/for?ann").await;
+    assert_eq!(READ.load(Ordering::SeqCst), read + 1, "none is older than ten minutes");
+
+    Ok(())
+}
+
 /// The host while somebody works on it.
 fn at_work() -> Application {
     with_answers(drawn_by(begun())).with_env("APP_DEBUG", "true").create()
@@ -304,13 +388,13 @@ async fn it_is_made_for_each_visit_while_somebody_works_on_the_site(app: Applica
     }
 }
 
-/// What it says where the site has no theme.
+/// What both say where the site has no theme.
 async fn refused(request: Request) -> laravel::Result<Response> {
-    let refused = kept_like_a_page(&request, "text/plain", titles).await;
+    let kept = kept_like_a_page(&request, "text/plain", titles).await.map(|_| ());
+    let read = remembered_titles().await.map(|_| ());
+    let said = [kept, read].map(|refused| refused.map_or_else(|error| error.to_string(), |()| "answered".to_owned()));
 
-    Ok(Response::new(
-        refused.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
-    ))
+    Ok(Response::new(said.join("\n")))
 }
 
 fn without_a_theme() -> Application {
@@ -326,8 +410,12 @@ fn without_a_theme() -> Application {
 #[laravel::test(app = without_a_theme)]
 async fn a_site_without_a_theme_is_told_what_it_lacks(app: Application) {
     let said = html(&app, "/refused").await;
-    assert!(
-        said.starts_with("`kept_like_a_page` needs a site with a theme"),
-        "{said}"
-    );
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    for (line, name) in lines.into_iter().zip(["kept_like_a_page", "remembered"]) {
+        assert!(
+            line.starts_with(&format!("`{name}` needs a site with a theme")),
+            "{said}"
+        );
+    }
 }

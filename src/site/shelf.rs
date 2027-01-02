@@ -1,6 +1,7 @@
 //! What this copy of the site has in memory: the answers it has sent, ready to be sent again, what it knows of the site, how many
-//! entries its lists have, and one drawing for all who wait for the same page.
+//! entries its lists have, what the application has read for itself, and one drawing for all who wait for the same page.
 
+use std::any::TypeId;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -12,12 +13,17 @@ use tokio::sync::watch;
 use super::facts::Facts;
 use super::kept::Kept;
 use super::numbers::Numbers;
+use super::remembered::Remembered;
 
 /// The most memory that answers take, in bytes: a thousand pages of the usual size.
 const MOST: usize = 24 * 1024 * 1024;
 
 /// How many languages what is known of the site is kept in.
 const LANGUAGES: usize = 16;
+
+/// How many values of the application's own are remembered. Each is of another type or in another language, so a program has a
+/// few of them.
+const REMEMBERED: usize = 1_000;
 
 /// What came of looking for what is at an address.
 #[derive(Debug, Clone)]
@@ -41,6 +47,8 @@ pub(crate) struct Shelf {
     facts: Halves<String, Arc<Facts>>,
     /// How many entries each list has, in every language.
     numbers: Arc<Numbers>,
+    /// What the application has read for itself, by its language and its type.
+    remembered: Halves<(String, TypeId), Remembered>,
 }
 
 impl Default for Shelf {
@@ -50,6 +58,7 @@ impl Default for Shelf {
             flights: Mutex::default(),
             facts: Halves::of(LANGUAGES),
             numbers: Arc::default(),
+            remembered: Halves::of(REMEMBERED),
         }
     }
 }
@@ -241,6 +250,11 @@ impl Shelf {
     /// Where it is kept how many entries each list has.
     pub(crate) fn numbers(&self) -> Arc<Numbers> {
         Arc::clone(&self.numbers)
+    }
+
+    /// Where it is kept what the application has read for itself.
+    pub(crate) const fn remembered(&self) -> &Halves<(String, TypeId), Remembered> {
+        &self.remembered
     }
 
     /// Who draws what is at `address`, for somebody who was told that the site has seen `mark` changes: the asker, or whoever

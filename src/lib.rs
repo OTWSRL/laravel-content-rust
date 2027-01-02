@@ -98,7 +98,7 @@ pub use search::{
 pub use search_engines::{DiscourageSearchEngines, discourages_search_engines};
 pub use site::{
     Heading, PageKind, Part, Place, ShownPage, Theme, ThemeMistakes, choose_front_page, headings, in_theme,
-    kept_like_a_page, redraw_pages,
+    kept_like_a_page, redraw_pages, remembered,
 };
 pub use term::TermKind;
 pub use terms::Terms;
