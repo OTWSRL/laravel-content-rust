@@ -55,15 +55,7 @@ pub(super) const MARKS: [Mark; 10] = [
 pub(super) const BODY: &str = "x-body";
 
 /// A text with one of each that the editor writes.
-const EVERYTHING: &str = "<p>Fish &amp; chips, <a href=\"/about\">a link</a>, <strong>strong</strong> words and <code>code</code>.</p>\n\
-    <h2>What it costs &lt;x-heading&gt;</h2>\n\
-    <p><img class=\"alignright\" src=\"/media/1/boat-300.jpg\" alt=\"A boat\" width=\"300\" height=\"200\">Beside a picture.</p>\n\
-    <table><thead><tr><th>What</th><th>How much</th></tr></thead><tbody><tr><td>Fish</td><td>7.50</td></tr></tbody></table>\n\
-    <h3>More</h3>\n<ul><li>One<ul><li>Below it</li></ul></li></ul>\n<ol><li>First</li></ol>\n\
-    <h2>More</h2>\n<blockquote><p>A quote.</p></blockquote>\n\
-    <pre><code>fn main() { println!(\"{}\", 1 &lt; 2); }</code></pre>\n\
-    <figure><img src=\"/media/1/boat.jpg\" alt=\"\"><figcaption>A boat</figcaption></figure>\n<hr>\n\
-    <iframe src=\"https://www.example.com/film\" title=\"A film\"></iframe>\n";
+const EVERYTHING: &str = include_str!("everything.html");
 
 /// What an entry has in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,5 +451,50 @@ impl Source for MadeUp {
 
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>> {
         ready(self.tags.iter().take(up_to(most)).cloned().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// What the buttons of the editor write, as the admin's README lists it under "Tables, code samples and notes": what a
+    /// style sheet calls each, and what it begins with in a text.
+    const BLOCKS: [(&str, &str); 9] = [
+        ("table", "<table>"),
+        ("th", "<th scope=\"col\">"),
+        ("td", "<td>"),
+        ("pre", "<pre><code class=\"language-"),
+        ("figure.code", "<figure class=\"code\">"),
+        ("figure.code figcaption", "<figcaption>"),
+        (".note", "<aside class=\"note\">"),
+        (".note.is-tip", "<aside class=\"note is-tip\">"),
+        (".note.is-warning", "<aside class=\"note is-warning\">"),
+    ];
+
+    /// What the rules of a style sheet are for.
+    fn named(styles: &str) -> BTreeSet<String> {
+        let rules: String = styles
+            .split("/*")
+            .map(|piece| piece.split_once("*/").map_or(piece, |(_, behind)| behind))
+            .collect();
+
+        rules
+            .split('}')
+            .filter_map(|rule| rule.split_once('{'))
+            .flat_map(|(names, _)| names.split(','))
+            .map(|name| name.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn every_block_of_the_editor_is_in_the_made_up_text_and_in_the_styles_of_a_new_theme() {
+        let named = named(include_str!("../../../stubs/theme/assets/theme.css"));
+        for (name, begins) in BLOCKS {
+            assert!(EVERYTHING.contains(begins), "the made-up text has no {begins}");
+            assert!(named.contains(name), "a new theme has no rule for `{name}`");
+        }
     }
 }

@@ -175,6 +175,13 @@ impl Site {
                     .to_owned(),
             );
         }
+        if !self.themed {
+            steps.push(
+                "Run `cargo run -- admin:install` once. It gives the administrators the right to change what a theme lets \
+                 them choose, which is under Appearance."
+                    .to_owned(),
+            );
+        }
 
         steps
     }
@@ -248,11 +255,12 @@ mod tests {
             build: Some("fn main() {\n    println!(\"cargo::rerun-if-changed=database/migrations\");\n}\n".to_owned()),
         };
         let steps = new.needs("themes/aurora");
-        assert_eq!(steps.len(), 4, "{steps:#?}");
+        assert_eq!(steps.len(), 5, "{steps:#?}");
         assert!(steps[0].contains(&format!("            .theme({PACKAGE}::theme!(\"themes/aurora\")),")));
         assert!(steps[1].contains("the route for `/` and the fallback"));
         assert!(steps[2].starts_with("In `build.rs`"));
         assert!(steps[3].contains("public/robots.txt"));
+        assert!(steps[4].contains("admin:install"));
 
         let without_build = Site { build: None, ..new };
         assert!(without_build.needs("themes/aurora")[2].contains("    fn main() {\n        println!("));

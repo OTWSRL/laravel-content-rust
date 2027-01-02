@@ -92,6 +92,7 @@ async fn a_new_site_gets_a_theme_and_is_told_what_is_missing() {
         "2. In `src/routes/web.rs`, take out what the theme is to draw: the route for `/` and the fallback.",
         "3. In `build.rs`",
         "4. Delete `public/robots.txt`",
+        "5. Run `cargo run -- admin:install` once.",
         "Then start the site.",
     ] {
         assert!(said.contains(step), "{step}: {said}");

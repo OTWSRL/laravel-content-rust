@@ -86,12 +86,14 @@ video {
     height: auto;
 }
 
-pre {
-    overflow-x: auto;
-}
-
+/* The editor has a button for each of these: a table, a code sample (`pre`, in a `figure.code` if it has the name of its file)
+   and a note (`aside.note`, with `is-tip` or `is-warning` beside it for a tip or a warning). */
 table {
+    display: block;
+    overflow-x: auto;
     border-collapse: collapse;
+    /* Words stay whole. A table that is wider than the screen can be moved sideways. */
+    overflow-wrap: normal;
 }
 
 th,
@@ -100,6 +102,40 @@ td {
     border-block-end: 1px solid var(--line);
     text-align: start;
     vertical-align: top;
+}
+
+pre {
+    overflow-x: auto;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--line);
+    font-size: 0.875rem;
+}
+
+figure.code {
+    margin-inline: 0;
+}
+
+figure.code figcaption {
+    color: var(--quiet);
+    font-size: 0.875rem;
+}
+
+figure.code pre {
+    margin-block-start: 0.25rem;
+}
+
+.note {
+    margin-block: 1.5rem;
+    padding-inline-start: 1rem;
+    border-inline-start: 0.25rem solid var(--line);
+}
+
+.note.is-tip {
+    border-color: light-dark(#2f7d4f, #6cc391);
+}
+
+.note.is-warning {
+    border-color: light-dark(#b4540a, #f0a04b);
 }
 
 .alignleft {
