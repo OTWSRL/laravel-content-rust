@@ -15,7 +15,7 @@ use otwdesign_admin::{
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
-use crate::capability::MANAGE_CATEGORIES;
+use crate::capability::{EDIT_THEME_OPTIONS, MANAGE_CATEGORIES};
 use crate::entry::Kind;
 use crate::filing::{self, LeftBehind};
 use crate::rules::{Deleting, Editing};
@@ -71,6 +71,11 @@ impl Actor {
     /// The admin's library of files, when there is one and the person may choose from it.
     pub(crate) async fn library(&self) -> laravel::Result<Option<Library>> {
         Library::of(&self.access).await
+    }
+
+    /// Whether the person holds `capability`.
+    pub(crate) async fn can(&self, capability: &'static str) -> laravel::Result<bool> {
+        self.access.can(capability).await
     }
 
     /// What the person may do when writing entries of `kind`.
@@ -220,6 +225,8 @@ pub(crate) enum Door<'a> {
     Bulk(&'a str),
     /// Any change of the categories or of the tags.
     Terms,
+    /// Any change of the menus.
+    Menus,
 }
 
 impl Door<'_> {
@@ -232,6 +239,7 @@ impl Door<'_> {
             Self::Save => vec![let_in(kind, Action::Edit)],
             Self::Bulk(action) => vec![let_in(kind, Action::List), let_in(kind, Action::Bulk(action))],
             Self::Terms => vec![MANAGE_CATEGORIES],
+            Self::Menus => vec![EDIT_THEME_OPTIONS],
         }
     }
 }

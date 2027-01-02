@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { beginnings } from '../helpers';
+import { barriers, beginnings } from '../helpers';
 
 /** One of every kind of page that the theme draws. What is on them is in `site/src/written.rs`. */
 const PAGES = [
@@ -32,15 +31,6 @@ function complaints(page: Page): string[] {
 
 /** How much wider than the window the page is. */
 const wider = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-
-/** What stands in the way of somebody on the page that is open. */
-async function inTheWay(page: Page): Promise<string[]> {
-    const { violations } = await new AxeBuilder({ page })
-        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
-        .analyze();
-
-    return violations.map((rule) => `${rule.id}: ${rule.nodes.map((node) => node.target.join(' ')).join(', ')}`);
-}
 
 /** Which buttons and fields of the page don't have its letters and colours. */
 const strangers = (page: Page) =>
@@ -79,7 +69,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
                 const said = complaints(page);
                 for (const address of PAGES) {
                     await page.goto(address);
-                    expect(await inTheWay(page), address).toEqual([]);
+                    expect(await barriers(page), address).toEqual([]);
                     expect(await strangers(page), address).toEqual([]);
                 }
                 expect(said).toEqual([]);
@@ -87,7 +77,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
             test('so can a form in a new theme', async ({ page }) => {
                 await openAsNew(page, '/contact');
-                expect(await inTheWay(page)).toEqual([]);
+                expect(await barriers(page)).toEqual([]);
                 expect(await strangers(page)).toEqual([]);
             });
         });

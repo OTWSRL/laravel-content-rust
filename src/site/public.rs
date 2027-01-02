@@ -15,7 +15,6 @@ use laravel::view::minijinja::Environment;
 use otwdesign_admin::{AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
-use crate::capability::EDIT_THEME_OPTIONS;
 use crate::entry::Kind;
 use crate::on_each;
 use crate::on_site::Page;
@@ -27,6 +26,7 @@ use super::assets::Assets;
 use super::draw::THEME;
 use super::engine::Engine;
 use super::mark::content_changed;
+use super::menus::MenusOfTheTheme;
 use super::reading::Reading;
 use super::serve::{self, Answers};
 use super::shelf::Shelf;
@@ -68,10 +68,11 @@ impl<U: AdminUser> Public for Site<U> {
         app.content().registry().site.themed = true;
         let admin = app.admin();
         admin.settings(Reading).under("settings").order(20);
-        // As in WordPress it is nobody's but an administrator's.
-        admin.capability(EDIT_THEME_OPTIONS, "Change what the site looks like");
         admin.settings(Appearance).under("appearance");
         admin.extend(Kind::Page.screen(), TemplateBox);
+        app.content().registry().menus.theme = Some(Arc::new(MenusOfTheTheme));
+        // They bring the right to change what the site looks like, which the screen of the theme asks for too.
+        app.content().show_menus();
         // Inside the change, so that no page is kept that doesn't have it.
         app.events().listen_at_dispatch(content_changed);
         app.views().namespace(THEME, self.theme.embedded());
@@ -136,6 +137,7 @@ async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> l
         types,
         names: Arc::new(|ids| Box::pin(async move { names::<U>(&ids).await })),
         places: registry.site.places.clone(),
+        menu_places: registry.menus.names(),
         session: app.config().session.cookie.clone(),
         scripts,
         name: config().app.name.clone(),

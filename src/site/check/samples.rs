@@ -115,6 +115,18 @@ impl Scene {
             )?,
             Self::of(
                 site,
+                (
+                    &full,
+                    locale,
+                    Settings {
+                        has_menus: true,
+                        ..Settings::default()
+                    },
+                ),
+                ", with a menu at each place",
+            )?,
+            Self::of(
+                site,
                 (&full, FROM_THE_RIGHT, Settings::default()),
                 ", on a site in Arabic",
             )?,

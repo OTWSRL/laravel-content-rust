@@ -5,7 +5,7 @@ mod common;
 use laravel::model::update;
 use laravel::testing::prelude::*;
 
-use common::site::{drawn_by, html, line, probe, shown};
+use common::site::{drawn_by, html, line, probe, said, shown};
 use common::types::{doc, nested_docs, under};
 use common::*;
 use otwdesign_content::{Entry, Kind, Status};
@@ -130,6 +130,36 @@ async fn an_entry_of_a_nested_type_is_found_under_what_it_stood_under() -> larav
         })
         .await?;
         leads_to(&app, "/docs/guides/install", "/docs/install").await;
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+/// An address that was said with `{slug}` names a page alone. What it stands under is said on its page, and isn't in its address.
+#[laravel::test]
+async fn a_page_that_is_named_by_its_slug_alone_is_there_whatever_it_stands_under() -> laravel::Result<()> {
+    let app = drawn_by(probe()).with_env("CONTENT_PAGE_ADDRESS", "/p/{slug}").create();
+    app.scope(async || {
+        let people = people().await?;
+        let about = under(Kind::Page, &people.author, "About", None).await?;
+        let mut team = under(Kind::Page, &people.author, "Team", Some(about.id)).await?;
+        menus::stored("Main", &["top"], &[menus::entry(about.id), menus::entry(team.id)]).await?;
+
+        let page = html(&app, "/p/team").await;
+        assert_eq!(line(&page, "here"), "entry | Team | /p/team");
+        assert_eq!(said(&page, "crumb"), ["About > /p/about"]);
+        assert_eq!(
+            said(&page, "menu"),
+            ["About > /p/about active 0", "Team > /p/team current active 0"]
+        );
+        assert_eq!(line(&html(&app, "/p/about").await, "children"), "[Team > /p/team]");
+        app.get("/p/about/team").await.assert_not_found();
+        app.get("/p/about%2Fteam").await.assert_not_found();
+
+        renamed(&mut team, "people").await?;
+        leads_to(&app, "/p/team", "/p/people").await;
+        html(&app, "/p/people").await;
 
         Ok::<_, laravel::Error>(())
     })

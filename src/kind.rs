@@ -109,9 +109,15 @@ impl Kind {
 /// It names the type in the table, in the admin's addresses and in the names of its capabilities, and it stands in a
 /// statement as it is (`Words::in_the_statement`, in `entry`): so nothing else makes a kind.
 pub(crate) fn is_key(key: &str) -> bool {
-    key.len() <= LONGEST
-        && key.starts_with(|first: char| first.is_ascii_lowercase())
-        && key
+    is_a_plain_name(key, LONGEST)
+}
+
+/// Whether `name` is a small letter, then small letters, digits and `_`, `longest` characters at most: what code, a file and
+/// the table call something by.
+pub(crate) fn is_a_plain_name(name: &str, longest: usize) -> bool {
+    name.len() <= longest
+        && name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }

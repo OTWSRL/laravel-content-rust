@@ -12,8 +12,8 @@ use laravel::prelude::*;
 use laravel::view::Html;
 use otwdesign_admin::{Library, SiteAddress};
 use otwdesign_content::{
-    Brief, Entry, Found, FoundPage, Kind, Neighbours, Term, TermKind, TermLink, categories, filed, find_by_path,
-    find_page, find_term, post_counts, published, tree_of,
+    Brief, Entry, Found, FoundPage, Kind, MenuItem, Neighbours, Term, TermKind, TermLink, categories, filed,
+    find_by_path, find_page, find_term, post_counts, published, tree_of,
 };
 
 use crate::{app, seo};
@@ -96,11 +96,64 @@ pub async fn home() -> laravel::Result<Html> {
         })
         .collect();
 
-    Ok(Html::raw(format!(
+    let content = format!(
         "{}<h1>Blog</h1>{}<h2>Categories</h2><ul>{categories}</ul>",
         menu(Kind::Page, app::PAGE).await?,
         list(&posts)
-    )))
+    );
+
+    between_menus(Some("/"), content).await
+}
+
+/// A page with `content`, and above and below it the menu that somebody has put there. What leads to this page is marked in
+/// them, where it is `at` an address: a preview isn't.
+async fn between_menus(at: Option<&str>, content: String) -> laravel::Result<Html> {
+    let [top, foot] = ["top", "foot"].map(|place| {
+        let menu = otwdesign_content::menu(place);
+
+        match at {
+            Some(address) => menu.at(address),
+            None => menu,
+        }
+    });
+
+    let (top, foot) = (nav("Top", &top.await?), nav("Foot", &foot.await?));
+
+    Ok(Html::raw(top + &content + &foot))
+}
+
+/// The menu of one place. A place without one leaves no mark.
+fn nav(name: &str, menu: &[MenuItem]) -> String {
+    if menu.is_empty() {
+        return String::new();
+    }
+
+    format!("<nav aria-label=\"{name}\">{}</nav>", items(menu))
+}
+
+/// The items of a menu, each with those below it. One without an address is a heading for them.
+fn items(menu: &[MenuItem]) -> String {
+    let items: String = menu
+        .iter()
+        .map(|item| {
+            let title = text(&item.title);
+            let current = if item.current { " aria-current=\"page\"" } else { "" };
+            let new_tab = if item.new_tab { " target=\"_blank\"" } else { "" };
+            let shown = match item.url.as_str() {
+                "" => format!("<span>{title}</span>"),
+                url => format!("<a href=\"{}\"{current}{new_tab}>{title}</a>", text(url)),
+            };
+            let below = if item.children.is_empty() {
+                String::new()
+            } else {
+                items(&item.children)
+            };
+
+            format!("<li>{shown}{below}</li>")
+        })
+        .collect();
+
+    format!("<ul>{items}</ul>")
 }
 
 /// Where an entry is, by its path, when its type is at `at`: the address the admin links to.
@@ -149,7 +202,9 @@ pub async fn post(request: Request) -> laravel::Result<Response> {
         return Ok(Redirect::to(address(app::POST, &path)?).into_response());
     }
 
-    Ok(show_post(entry).await?.into_response())
+    let content = whole_post(&entry).await?;
+
+    Ok(between_menus(Some(request.path()), content).await?.into_response())
 }
 
 /// Links to the post before one and to the one after it, whichever there is.
@@ -167,23 +222,27 @@ fn beside(neighbours: &Neighbours) -> String {
     link(&neighbours.older, "prev", "Older") + &link(&neighbours.newer, "next", "Newer")
 }
 
-/// The page of `post`, with what it is filed under and what stands beside it: for a visitor, and in the admin for a
-/// preview.
+/// The admin's preview of a post: its page, as a visitor would get it.
 pub async fn show_post(post: Entry) -> laravel::Result<Html> {
-    let filed = filed(std::slice::from_ref(&post))
+    between_menus(None, whole_post(&post).await?).await
+}
+
+/// A post with what it is filed under and what stands beside it.
+async fn whole_post(post: &Entry) -> laravel::Result<String> {
+    let filed = filed(std::slice::from_ref(post))
         .await?
         .remove(&post.id)
         .unwrap_or_default();
-    let neighbours = published(Kind::Post).next_to(&post).await?;
+    let neighbours = published(Kind::Post).next_to(post).await?;
 
-    Ok(Html::raw(format!(
+    Ok(format!(
         "{}{}{}{}{}",
-        head(&post).await?,
-        written(&post).await?,
+        head(post).await?,
+        written(post).await?,
         links("In", "category", &filed.categories),
         links("Tagged", "tag", &filed.tags),
         beside(&neighbours)
-    )))
+    ))
 }
 
 /// What a search engine is told of `entry`: what somebody wrote for it, or the entry's own title.
@@ -209,12 +268,14 @@ pub async fn page(request: Request) -> laravel::Result<Response> {
         return Ok(Redirect::to(address(app::PAGE, &path)?).into_response());
     }
 
-    Ok(show_page(page).await?.into_response())
+    let content = written(&page).await?;
+
+    Ok(between_menus(Some(request.path()), content).await?.into_response())
 }
 
-/// The page of `page`, for a visitor and for a preview.
+/// The admin's preview of a page.
 pub async fn show_page(page: Entry) -> laravel::Result<Html> {
-    Ok(Html::raw(written(&page).await?))
+    between_menus(None, written(&page).await?).await
 }
 
 /// What a post's page and a page's own have in common: the title, the picture, the excerpt and the text. Whatever
@@ -240,30 +301,30 @@ async fn written(entry: &Entry) -> laravel::Result<String> {
 }
 
 /// `GET /category/{slug}`: the ten newest posts of a category and of those under it.
-pub async fn category(Params(slug): Params<String>) -> laravel::Result<Html> {
+pub async fn category(Params(slug): Params<String>, request: Request) -> laravel::Result<Html> {
     let Some(category) = find_term(TermKind::Category, &slug).await? else {
         laravel::abort!(404);
     };
     let posts = published(Kind::Post).in_category(&slug).limit(10).in_brief().await?;
 
-    Ok(archive(&category, &posts))
+    between_menus(Some(request.path()), archive(&category, &posts)).await
 }
 
 /// `GET /tag/{slug}`: the ten newest posts with a tag.
-pub async fn tag(Params(slug): Params<String>) -> laravel::Result<Html> {
+pub async fn tag(Params(slug): Params<String>, request: Request) -> laravel::Result<Html> {
     let Some(tag) = find_term(TermKind::Tag, &slug).await? else {
         laravel::abort!(404);
     };
     let posts = published(Kind::Post).tagged(&slug).limit(10).in_brief().await?;
 
-    Ok(archive(&tag, &posts))
+    between_menus(Some(request.path()), archive(&tag, &posts)).await
 }
 
-fn archive(term: &Term, posts: &[Brief]) -> Html {
-    Html::raw(format!(
+fn archive(term: &Term, posts: &[Brief]) -> String {
+    format!(
         "<h1>{}</h1><p>{}</p>{}",
         text(&term.name),
         text(&term.description),
         list(posts)
-    ))
+    )
 }

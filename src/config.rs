@@ -32,7 +32,8 @@ pub struct ContentConfig {
     #[env("CONTENT_PAGE_ADDRESS")]
     pub page_address: Option<String>,
     /// Where the site lists the posts of a category, with `{slug}` where its slug stands. With a theme it is
-    /// `/category/{slug}` unless this says another; a site that draws its lists itself has no use for it.
+    /// `/category/{slug}` unless this says another. A site that draws its lists itself says here where they are, if it
+    /// has them: a menu then links to them.
     #[env("CONTENT_CATEGORY_ADDRESS")]
     pub category_address: Option<String>,
     /// Where the site lists the posts with a tag: as [`category_address`](Self::category_address), and `/tag/{slug}`.

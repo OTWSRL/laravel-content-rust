@@ -702,6 +702,36 @@ pub(crate) fn all_above_are_public(kind: Kind, now: Timestamp) -> Option<Conditi
     }))
 }
 
+/// A page that stands under no other: its slug is all of its path.
+#[derive(Debug, Clone, db::FromRow)]
+pub(crate) struct FirstPage {
+    pub(crate) id: i64,
+    pub(crate) title: String,
+    pub(crate) public_slug: String,
+}
+
+/// The first `most` of the public pages that stand under no other, in the order of [`page_tree`].
+///
+/// One under a page that isn't public isn't among them: it stands under another, though no visitor knows.
+pub(crate) async fn first_pages(most: u64) -> laravel::Result<Vec<FirstPage>> {
+    // As `in_order` has the title. The database's own order would be that of its language, or that of no case at all.
+    let title = match driver() {
+        Some(Driver::Postgres) => db::raw!("lower(title) collate \"C\""),
+        Some(Driver::MySql | Driver::MariaDb) => db::raw!("cast(lower(title) as binary)"),
+        _ => db::raw!("lower(title)"),
+    };
+
+    db::table(TABLE)
+        .filter(public_now(Kind::Page, laravel::now().timestamp()) & Entry::parent_id.is_null())
+        .order_by(Entry::menu_order.asc())
+        .order_by(db::expr(title).asc())
+        .order_by(Entry::id.asc())
+        .limit(most)
+        .select(["id", "title", "public_slug"])
+        .get()
+        .await
+}
+
 /// Every public page in the order of a menu, each after the one it stands under, with its path: for a menu of the pages, a
 /// list of them, or a sitemap.
 ///

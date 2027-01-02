@@ -307,6 +307,46 @@ impl Template {
         Some(self.line(tag.at.start))
     }
 
+    /// Where it prints the address of an item of a menu, and no `if` around it asks for one.
+    pub(super) fn line_linking_an_item(&self) -> Option<usize> {
+        let items = self.items_of_menus();
+        // Whether each `if` that isn't over yet asks for the address of an item.
+        let mut asked: Vec<bool> = Vec::new();
+        for tag in &self.tags {
+            let has_an_address = tag.tokens.windows(3).any(|part| {
+                items.contains(self.text(&part[0]))
+                    && self.is_sign(part.get(1), ".")
+                    && self.is_name(part.get(2), "url")
+            });
+            let does = tag.tokens.first().filter(|_| tag.does).map(|first| self.text(first));
+            match does {
+                Some("if") => asked.push(has_an_address),
+                Some("endif") => drop(asked.pop()),
+                None if has_an_address && !asked.contains(&true) => return Some(self.line(tag.at.start)),
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    /// What it calls the items of a menu: `link` in `{% for link in menus.top %}`, and in `{% for link in link.children %}`.
+    /// A macro is given them under any name, and there it is taken to be `item`.
+    fn items_of_menus(&self) -> BTreeSet<&str> {
+        let named = self.tags.iter().filter(|tag| tag.does).filter_map(|tag| {
+            let [does, name, _, list @ ..] = &tag.tokens[..] else {
+                return None;
+            };
+            let is_a_menu = ["menus", "children"]
+                .iter()
+                .any(|part| list.iter().any(|token| self.is_name(Some(token), part)));
+
+            (self.text(does) == "for" && is_a_menu).then(|| self.text(name))
+        });
+
+        named.chain(["item"]).collect()
+    }
+
     /// Every use of the function `name`.
     pub(super) fn calls(&self, name: &str) -> Vec<Call<'_>> {
         let mut calls = Vec::new();
@@ -676,6 +716,46 @@ mod tests {
 
     fn says<'a>(words: &'a [Word<'_>]) -> Vec<(&'a str, usize)> {
         words.iter().map(|word| (&*word.says, word.line)).collect()
+    }
+
+    #[test]
+    fn a_link_of_an_item_of_a_menu_asks_first_whether_there_is_an_address() {
+        for (source, line) in [
+            ("{% for item in menus.top %}\n<a href=\"{{ item.url }}\">", Some(2)),
+            // Whatever it is called, wherever it stands.
+            (
+                "{% for link in menus.foot recursive %}\n\n<a href=\"{{ link.url }}\">",
+                Some(3),
+            ),
+            (
+                "{% for page in page.children %}{% if page.title %}<a href=\"{{ page.url }}\">{% endif %}",
+                Some(1),
+            ),
+            (
+                "{% macro list(items) %}{% for item in items %}<a href=\"{{ item.url }}\">",
+                Some(1),
+            ),
+            // The one on the second line has asked, and the one on the third hasn't.
+            (
+                "{% for item in menus.top %}\n<a {% if item.url %}href=\"{{ item.url }}\"{% endif %}>\n<a href=\"{{ item.url }}\">",
+                Some(3),
+            ),
+            (
+                "{% for item in menus.top %}<a {% if item.url %}href=\"{{ item.url }}\"{% endif %}>",
+                None,
+            ),
+            (
+                "{% for item in menus.top %}{% if not item.url %}{{ item.title }}{% else %}<a href=\"{{ item.url }}\">{% endif %}",
+                None,
+            ),
+            (
+                "{% for item in menus.top %}{% if item.url and item.title %}{% if site.logo %}{% endif %}<a href=\"{{ item.url }}\">{% endif %}",
+                None,
+            ),
+            ("{% for entry in entries %}<a href=\"{{ entry.url }}\">", None),
+        ] {
+            assert_eq!(read(source).line_linking_an_item(), line, "{source}");
+        }
     }
 
     #[test]

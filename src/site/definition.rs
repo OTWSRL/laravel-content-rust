@@ -12,11 +12,10 @@ use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-/// The most characters a name of a menu or of a setting has.
-const LONGEST: usize = 40;
+use crate::menus::{A_NAME, is_a_name};
 
-/// What a name is, for whoever wrote one that is none.
-const A_NAME: &str = "a small letter, then small letters, digits and `_`, 40 characters at most";
+/// The most characters a word of a choice has.
+const LONGEST: usize = 40;
 
 /// What a word of a choice is.
 const A_WORD: &str = "letters, digits, `-` and `_`, 40 characters at most";
@@ -149,17 +148,7 @@ macro_rules! text_by_a_rule {
     };
 }
 
-text_by_a_rule!(
-    Name,
-    |written| {
-        written.len() <= LONGEST
-            && written.starts_with(|first: char| first.is_ascii_lowercase())
-            && written
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    },
-    format_args!("no name, which is {A_NAME}")
-);
+text_by_a_rule!(Name, is_a_name, format_args!("no name, which is {A_NAME}"));
 text_by_a_rule!(
     Word,
     |written| {

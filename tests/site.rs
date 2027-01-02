@@ -4,7 +4,9 @@ use laravel::db::values;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
-use otwdesign_content::{ContentConfig, ContentServiceProvider, ContentType, Kind, Status, service_provider};
+use otwdesign_content::{
+    ContentConfig, ContentServiceProvider, ContentType, Kind, Status, redraw_pages, service_provider,
+};
 
 mod common;
 
@@ -12,7 +14,7 @@ use common::site::{
     HILLS, PAPER, SEA, SECRET, SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked, with_files,
 };
 use common::types::{doc, nested_docs, set, under};
-use common::{Account, add, add_category, bare, bulk, enter, moment, page, people, plant, titled, with};
+use common::{Account, add, add_category, bare, bulk, enter, menus, moment, page, people, plant, titled, with};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -358,6 +360,7 @@ async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
             "#top",
         ];
         let lost = ["", ".", "..", "one/two", "/", "three\tfour", "five\u{85}"];
+        let mut in_a_menu = Vec::new();
         // One of each beside one of the others, whichever way they are in order.
         for kind in [Kind::Post, Kind::Page, doc(), notes] {
             for (day, slug) in (1..).step_by(2).zip(found).chain((2..).step_by(2).zip(lost)) {
@@ -372,6 +375,7 @@ async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
                 )
                 .await?;
                 set(entry.id, values! { slug: slug, public_slug: slug }).await?;
+                in_a_menu.push(menus::entry(entry.id));
             }
         }
 
@@ -385,12 +389,25 @@ async fn whatever_is_on_the_site_leads_somewhere() -> laravel::Result<()> {
             "{:?}",
             pages.keys()
         );
-        for (address, page) in &pages {
+        // And with each of them in a menu that is on every page.
+        menus::stored("Everything", &["top"], &in_a_menu).await?;
+        redraw_pages().await?;
+        let with_a_menu = walked(&app).await;
+        assert!(pages.keys().eq(with_a_menu.keys()), "{:?}", with_a_menu.keys());
+        for (address, page) in pages.iter().chain(&with_a_menu) {
             assert!(
                 !page.contains("Lost"),
                 "`{address}` names one that no address leads to: {page}"
             );
         }
+        let (front, found) = (&with_a_menu["/"], found.len() * 4);
+        let named = front
+            .split("</nav>")
+            .next()
+            .unwrap_or_default()
+            .matches("Found")
+            .count();
+        assert_eq!(named, found, "{front}");
 
         Ok::<_, laravel::Error>(())
     })

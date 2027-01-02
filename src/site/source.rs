@@ -9,6 +9,7 @@ use otwdesign_admin::{Attachment, Library};
 
 use crate::brief::Brief;
 use crate::entry::{Entry, Kind, TABLE, published};
+use crate::menus::{Menus, at_the_places, first_pages};
 use crate::path::tree_of;
 use crate::reading::{self, Filed, Term, filed_by_key, post_counts};
 use crate::term::TERMS;
@@ -74,6 +75,9 @@ pub(crate) trait Source: Send + Sync {
 
     /// The `most` tags that the most posts have.
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>>;
+
+    /// The menus that the pages show, by their places. One that has none isn't among them.
+    fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus>;
 }
 
 /// The site's database, and who finds its users' names there.
@@ -243,6 +247,25 @@ impl Source for Database {
 
     fn tags(&self, most: u64) -> Reading<'_, Vec<Term>> {
         Box::pin(reading::tags(most))
+    }
+
+    fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus> {
+        Box::pin(async {
+            let ways = facts.ways();
+            let mut menus = if facts.settings.has_menus {
+                at_the_places(facts.menu_places(), &ways).await?
+            } else {
+                Menus::new()
+            };
+            // Until somebody puts a menu there.
+            if let Some(first) = facts.first_place()
+                && !menus.contains_key(first)
+            {
+                menus.insert(first.to_owned(), first_pages(&ways).await?);
+            }
+
+            Ok(menus)
+        })
     }
 }
 

@@ -2668,6 +2668,138 @@ def a_box_of_what_a_program_writes(number):
     sql(f"delete from seo_listings where title like '{RUN} %'")
 
 
+MENUS = "/admin/nav-menus"
+# Six people at three menus, each of them with ten things to do.
+MENU_PEOPLE, MENU_STEPS = 6, 10
+
+
+def save_menu(session, menu):
+    """Sends a menu as the script of its screen does, and returns the status of the answer and what it says."""
+    request = urllib.request.Request(BASE + MENUS, data=json.dumps(menu).encode(), method="POST")
+    for name, value in (("Content-Type", "application/json"), ("Accept", "application/json"),
+                        ("Sec-Fetch-Site", "same-origin"), ("Origin", BASE)):
+        request.add_header(name, value)
+    try:
+        answer = session.open(request)
+        return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def menu_saved(answer):
+    """The key of the menu that a save made or changed."""
+    status, said = answer
+    assert status == 200, answer
+    return int(said["to"].split("menu=")[1])
+
+
+def some_items(chance, leads, most):
+    """Up to `most` items of a menu, none of them more than one level below the one before it."""
+    items, level = [], -1
+    for _ in range(chance.randrange(most + 1)):
+        level = chance.randint(0, min(level + 1, 4))
+        items.append({**chance.choice(leads), "level": level})
+    return items
+
+
+def expect_whole_menus(scenario):
+    """Whether what the tables have of the menus is menus: no item stands more than one level below the one before it, and
+    whatever one leads to is there."""
+    before = {}
+    for line in sql("select concat(menu_id, '|', level) from content_menu_items order by menu_id, position"):
+        menu, level = (int(number) for number in line.split("|"))
+        expect(scenario, f"the level of an item of menu {menu} (the one before it has {before.get(menu, -1)})",
+               0 <= level <= before.get(menu, -1) + 1, True)
+        before[menu] = level
+    for leads_to, table in (("entry", TABLE), ("term", "tags")):
+        expect(scenario, f"items that lead to what isn't in {table}",
+               one(f"select count(*) from content_menu_items where leads_to = '{leads_to}' "
+                   f"and target_id not in (select id from {table})"), "0")
+
+
+def menus_saved_chosen_and_deleted_at_once(number):
+    """Six people at three menus that lead to the same pages and categories, for a while. They save them, longer and shorter, and
+    take places with them; they choose the menu of each place; they delete for good what is in the menus; and they add menus whose
+    names they take from each other, and delete those. Every answer is the screen's own, no save is lost, the server ends no
+    transaction to break a deadlock, and every menu is whole at the end. Returns how many saves were made."""
+    scenario = "menus saved, chosen and deleted at once"
+    adas = login("admin@example.test")
+    pages = planted(f"{RUN} menu page {number}", 24, PEOPLE["editor@example.test"], "page")
+    groups = [category(adas, f"{RUN} menu group {number} {which}") for which in range(4)]
+    leads = ([{"leads_to": "entry", "id": page} for page in pages]
+             + [{"leads_to": "term", "id": group} for group in groups]
+             + [{"leads_to": "link", "address": "/", "words": "Home"}, {"leads_to": "link", "words": "More"}])
+    chance = random.Random(number)
+    names = [f"{RUN} menu {number} {which}" for which in ("one", "two", "three")]
+    menus = [menu_saved(save_menu(adas, {"name": name, "items": some_items(chance, leads, 60) or leads})) for name in names]
+    # Half of the pages go, and two of the categories. They are in the menus by now, and in the Trash they stay there.
+    going = pages[::2]
+    sql(f"update {TABLE} set status = 'trash', trashed_status = 'draft' where id in ({', '.join(map(str, going))})")
+    saves, wrong_answers = [], []
+    before = deadlocks()
+
+    def one_person(which):
+        chance = random.Random(number * 100 + which)
+        versions = dict.fromkeys(menus, 1)
+        shown = {"top": None, "foot": None}
+
+        def saves_it(menu):
+            ticks = {place: {"shown": shown[place], "ticked": chance.random() < 0.4}
+                     for place in shown if chance.random() < 0.5}
+            status, said = save_menu(adas, {"id": menu, "version": versions[menu], "name": names[menus.index(menu)],
+                                            "items": some_items(chance, leads, 60), "places": ticks})
+            if status == 200:
+                saves.append(menu)
+                versions[menu] += 1
+            elif status == 409:
+                # As whoever is told does it: theirs is there, and the next time it is this one's in its place.
+                versions[menu] = said.get("version", versions[menu])
+                shown.update(said.get("places", {}))
+            else:
+                wrong_answers.append((status, said))
+
+        def chooses():
+            places = {place: str(chance.choice([0, *menus])) for place in shown}
+            form = {f"place[{place}]": menu for place, menu in places.items()}
+            form.update({f"was[{place}]": str(shown[place] or 0) for place in shown})
+            return call(adas, "POST", f"{MENUS}/locations", form)[0]
+
+        def adds_and_deletes():
+            status, said = save_menu(adas, {"name": f"{RUN} menu {number} more {chance.randrange(2)}",
+                                            "items": some_items(chance, leads, 20)})
+            if status == 422 and list(said["errors"]) == ["name"]:
+                return 302
+            return call(adas, "POST", f"{MENUS}/{menu_saved((status, said))}/delete", {})[0]
+
+        for _ in range(MENU_STEPS):
+            act = chance.random()
+            if act < 0.5:
+                saves_it(chance.choice(menus))
+                continue
+            if act < 0.65:
+                status = chooses()
+            elif act < 0.8:
+                status = call(adas, "POST", "/admin/pages/bulk",
+                              {"action": "delete", "ids[]": [str(page) for page in chance.sample(going, 3)]})[0]
+            elif act < 0.85:
+                status = call(adas, "POST", f"{CATEGORIES}/bulk",
+                              {"action": "delete", "ids[]": [str(group) for group in chance.sample(groups[:2], 1)]})[0]
+            else:
+                status = adds_and_deletes()
+            if status != 302:
+                wrong_answers.append(status)
+
+    at_once(MENU_PEOPLE, one_person)
+    expect(scenario, "answers that are none of the screen's", wrong_answers, [])
+    expect(scenario, "transactions the server ended to break a deadlock", deadlocks() - before, 0)
+    for menu in menus:
+        expect(scenario, "how often a menu was saved, by its own count",
+               int(one(f"select version from content_menus where id = {menu}")), 1 + saves.count(menu))
+    expect_whole_menus(scenario)
+    sql(f"delete from content_menus where name like '{RUN} %'")
+    return len(saves)
+
+
 SCENARIOS = [
     deletions_of_other_entries_at_once,
     bulk_actions_over_the_same_entries_at_once,
@@ -2727,6 +2859,7 @@ SCENARIOS = [
     types_at_one_address_at_once,
     an_old_address_changes_hands,
     a_box_of_what_a_program_writes,
+    menus_saved_chosen_and_deleted_at_once,
     a_client_that_hangs_up,
     a_client_that_hangs_up_inside_the_commit,
 ]
@@ -2757,6 +2890,7 @@ address_rounds = len(told["types_at_one_address_at_once"])
 ended_for_address = sum(told["an_old_address_changes_hands"])
 hand_rounds = len(told["an_old_address_changes_hands"])
 slowest_chapter = max(told["chapters_added_under_one_that_moves"], default=0.0)
+menus_saved = sum(told["menus_saved_chosen_and_deleted_at_once"])
 
 if SITE is not None and (ONLY is None or a_copy_told_to_stop_ends_what_is_on_its_way.__name__ in ONLY):
     a_copy_told_to_stop_ends_what_is_on_its_way()
@@ -2783,6 +2917,7 @@ print(f"{ROUNDS} rounds of {ran // ROUNDS if ROUNDS else 0} scenarios; {bulk_rou
       f"instant; {hand_rounds * MOVES_AT_ONCE} old addresses changed hands while the one that had them first was deleted, the "
       f"server ending {ended_for_address} transactions that were then run again; "
       f"the slowest of the chapters added under one that moves was there in {slowest_chapter:.2f}s; "
+      f"menus were saved {menus_saved} times while others chose, deleted and saved them; "
       f"{ended_in_all} transactions ended by the server in the whole run; "
       f"{sum(TOGETHER)} of {len(TOGETHER)} groups of requests were all on their way before the first was answered"
       + ("" if LOG else "; no log named, so no line was looked for"))

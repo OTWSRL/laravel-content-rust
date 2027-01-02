@@ -16,7 +16,8 @@
         {% if menus.top %}
             <nav aria-label="{{ __("Menu") }}">
                 {% for item in menus.top %}
-                    <a href="{{ item.url }}" {% if item.current %}aria-current="page"{% endif %}>{{ item.title }}</a>
+                    <a {% if item.url %}href="{{ item.url }}"{% endif %} {% if item.new_tab %}target="_blank"{% endif %}
+                        {% if item.current %}aria-current="page"{% endif %}>{{ item.title }}</a>
                 {% endfor %}
             </nav>
         {% endif %}

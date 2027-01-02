@@ -9,7 +9,7 @@ use super::super::address::page_of;
 use super::super::html::plain;
 use super::super::page::{Page, What};
 use super::super::words::{for_html, runs_from_the_right};
-use super::made_up::{BODY, MARKS, Mark};
+use super::made_up::{A_WORD, BODY, MARKS, Mark};
 use super::samples::Scene;
 
 /// What the check prints at each of the four places, for its own eyes: an element that no page has.
@@ -43,6 +43,8 @@ pub(super) enum At {
     PrintingAsItIs(&'static str),
     /// The file that prints this part into an attribute without quotes: `alt={{ entry.title }}`.
     WithoutQuotes(&'static str),
+    /// The file that links an item of a menu without asking whether it has an address.
+    LinkingAnItem,
 }
 
 /// What of a page is looked at.
@@ -70,6 +72,9 @@ struct Seen<'a> {
     ends_an_attribute: Vec<&'static Mark>,
     /// The first link or button in which nothing says what it is for.
     without_words: Option<HtmlTag<'a>>,
+    /// The first item of a menu that has no address and is a link, and the first other link whose address is empty.
+    item_to_nowhere: Option<HtmlTag<'a>>,
+    link_to_nowhere: Option<HtmlTag<'a>>,
 }
 
 impl<'a> Seen<'a> {
@@ -83,6 +88,8 @@ impl<'a> Seen<'a> {
         let (mut in_head, mut in_body) = (false, false);
         // The link or the button that isn't over yet, as long as nothing in it says what it is for.
         let mut silent: Option<HtmlTag<'_>> = None;
+        // The link with an empty address that isn't over yet.
+        let mut nowhere: Option<HtmlTag<'_>> = None;
         for (place, piece) in read_html(html).enumerate() {
             let tag = match piece {
                 HtmlPiece::Start(tag) => tag,
@@ -92,10 +99,16 @@ impl<'a> Seen<'a> {
                     if let Some(tag) = silent.take_if(|tag| tag.is(name)) {
                         seen.without_words.get_or_insert(tag);
                     }
+                    if let Some(tag) = nowhere.take_if(|tag| tag.is(name)) {
+                        seen.link_to_nowhere.get_or_insert(tag);
+                    }
                     continue;
                 }
                 HtmlPiece::Text(text) => {
                     silent.take_if(|_| plain(text).chars().any(|letter| !letter.is_whitespace()));
+                    if let Some(tag) = nowhere.take_if(|_| plain(text).contains(A_WORD)) {
+                        seen.item_to_nowhere.get_or_insert(tag);
+                    }
                     continue;
                 }
             };
@@ -103,6 +116,9 @@ impl<'a> Seen<'a> {
                 silent = None;
             } else if is_pressed(&tag) {
                 silent = Some(tag);
+            }
+            if tag.is("a") {
+                nowhere = Some(tag).filter(|tag| tag.attribute("href").is_some_and(|href| href.trim().is_empty()));
             }
             match tag.name().to_ascii_lowercase().as_str() {
                 "html" => seen.html = seen.html.or(Some(tag)),
@@ -207,6 +223,27 @@ pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -
                    `alt`, or give it an `aria-label`. Where it has nothing to show, leave it out"
                 .to_owned(),
             tag: Some(in_short(tag)),
+            is_a_note: false,
+        });
+    }
+    if let Some(tag) = &seen.item_to_nowhere {
+        problems.push(Problem {
+            at: At::LinkingAnItem,
+            says: "an item of a menu can be a word without an address, for what is below it. Here it becomes a link with an empty \
+                   `href`, which loads the same page again. Write `<a {% if item.url %}href=\"{{ item.url }}\"{% endif %}>`"
+                .to_owned(),
+            tag: Some(in_short(tag)),
+            is_a_note: false,
+        });
+    }
+    // A draft has no address yet, and its preview may have a link to it.
+    let is_a_preview = page.entry.is_some() && page.url.is_empty();
+    if let Some(tag) = seen.link_to_nowhere.filter(|_| !is_a_preview) {
+        problems.push(Problem {
+            at: At::Template,
+            says: "a link has an empty `href`, and loads the same page again. Where there is no address, leave the link out"
+                .to_owned(),
+            tag: Some(in_short(&tag)),
             is_a_note: false,
         });
     }
@@ -453,6 +490,45 @@ mod tests {
             ("<a href=\"/a\">A</a> and <a href=\"/b\"></a>", "<a href=\"/b\">"),
         ] {
             assert_eq!(silent(html).as_deref(), Some(shown), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_link_leads_somewhere() {
+        let nowhere = |html: &str| {
+            let seen = Seen::of(html);
+
+            [seen.item_to_nowhere, seen.link_to_nowhere].map(|tag| tag.as_ref().map(in_short))
+        };
+        let a_word = "Fish &amp; \u{201c}chips\u{201d} &lt;x-menu&gt;";
+
+        for html in [
+            format!("<a>{a_word}</a>"),
+            format!("<a href=\"/a\">A</a><span>{a_word}</span>"),
+            "<a href=\"#\">To the top</a>".to_owned(),
+            "<a id=\"here\"></a><link href=\"\">".to_owned(),
+        ] {
+            assert_eq!(nowhere(&html), [None, None], "{html}");
+        }
+        for (html, item, link) in [
+            (format!("<a href=\"\">{a_word}</a>"), Some("<a href=\"\">"), None),
+            (
+                format!("<li><A class=\"item\" href=\" \"><b>{a_word}</b></A><ul></ul></li>"),
+                Some("<A class=\"item\" href=\" \">"),
+                None,
+            ),
+            (
+                "<a class=\"next\" href>Older posts</a>".to_owned(),
+                None,
+                Some("<a class=\"next\" href=\"\">"),
+            ),
+            (
+                format!("<a href=\"\">Older posts</a><a href=\"\">{a_word}</a>"),
+                Some("<a href=\"\">"),
+                Some("<a href=\"\">"),
+            ),
+        ] {
+            assert_eq!(nowhere(&html), [item, link].map(|tag| tag.map(str::to_owned)), "{html}");
         }
     }
 
