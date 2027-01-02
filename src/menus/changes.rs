@@ -5,9 +5,9 @@
 //! other in a circle. On MySQL and MariaDB the first reading decides what a whole change sees, so what is read behind the last
 //! hold is what stands until the change is kept.
 //!
-//! Those two hold the gaps between the rows that a statement passes as well, and whoever puts a row into such a gap waits. So the
-//! rows of a menu and of a place are written and taken out by their whole keys: what is beside them, the next menu, is left
-//! alone.
+//! Those two hold every row that a statement passes, and the gaps between them as well: whoever puts a row into such a gap waits.
+//! So the rows of a menu and of a place are held, written and taken out by their whole keys ([`super::stored`]): what is beside
+//! them, the next menu, is left alone.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -29,7 +29,7 @@ use super::asked::{Asked, Tick, Wanted};
 use super::eyes::Eyes;
 use super::item::Leads;
 use super::outline::without;
-use super::stored::{ITEMS, MENUS, PLACES};
+use super::stored::{ITEMS, MENUS, PLACES, by_key, menus_by_key, take_off};
 
 /// What the site has, by which a menu is judged beside what is in the tables.
 #[derive(Debug, Clone, Default)]
@@ -181,12 +181,7 @@ async fn put(id: i64, items: &[Wanted], positions: &[i32]) -> laravel::Result<()
         .copied()
         .filter(|position| usize::try_from(*position).is_ok_and(|position| position >= rows.len()))
         .collect();
-    if !behind.is_empty() {
-        db::table(ITEMS)
-            .filter(col("menu_id").eq(id) & col("position").is_in(behind))
-            .delete()
-            .await?;
-    }
+    take_off(id, behind).await?;
     if !rows.is_empty() {
         db::table(ITEMS)
             .upsert(rows, ["menu_id", "position"], WHAT_AN_ITEM_IS)
@@ -439,7 +434,7 @@ async fn places_held(places: Vec<String>) -> laravel::Result<BTreeMap<String, Op
     }
     let rows: Vec<db::Values> = places.iter().map(|place| values! { place: place.clone() }).collect();
     db::table(PLACES).upsert(rows, ["place"], ["place"]).await?;
-    let held: Vec<Held> = db::table(PLACES)
+    let held: Vec<Held> = by_key(PLACES)
         .filter(col("place").is_in(places))
         .lock_for_update()
         .select(["place", "menu_id"])
@@ -538,7 +533,7 @@ pub(super) async fn delete<U: AdminUser>(entered: &Entered, id: i64) -> laravel:
 
     let is_there = held(id).await?.is_some();
     // Every place there is, and there are a few: whoever gives one another menu now holds that place and not this menu.
-    let places: Vec<Shown> = db::table(PLACES)
+    let places: Vec<Shown> = by_key(PLACES)
         .order_by(col("place").asc())
         .lock_for_update()
         .select(["place", "menu_id"])
@@ -626,11 +621,8 @@ pub(super) async fn choose<U: AdminUser>(
         Vec::new()
     } else {
         // Nobody deletes one of them until this is kept.
-        db::table(MENUS)
-            .filter(col("id").is_in(menus.iter().copied().collect::<Vec<_>>()))
-            .order_by(col("id").asc())
+        menus_by_key(menus.iter().copied().collect())
             .shared_lock()
-            .select(["id"])
             .get()
             .await?
     };

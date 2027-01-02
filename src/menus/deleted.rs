@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use laravel::db::{self, col, values};
+use laravel::db::{self, col};
 use laravel::event::Event;
 
 use crate::changes::{About, Change, ContentChanged};
@@ -11,7 +11,7 @@ use crate::term::{MOST_ASKED, TAGS};
 
 use super::item::Leads;
 use super::outline::without;
-use super::stored::{ITEMS, MENUS};
+use super::stored::{ITEMS, by_key, menus_by_key, put_below, take_off};
 
 /// An item of a menu that something was deleted from.
 #[derive(Debug, db::FromRow)]
@@ -86,14 +86,8 @@ async fn take_out(
     }
 
     let menus: Vec<i64> = menus.iter().copied().collect();
-    let _: Vec<There> = db::table(MENUS)
-        .filter(col("id").is_in(menus.clone()))
-        .order_by(col("id").asc())
-        .lock_for_update()
-        .select(["id"])
-        .get()
-        .await?;
-    let rows: Vec<Row> = db::table(ITEMS)
+    let _: Vec<There> = menus_by_key(menus.clone()).lock_for_update().get().await?;
+    let rows: Vec<Row> = by_key(ITEMS)
         .filter(col("menu_id").is_in(menus))
         .order_by(col("menu_id").asc())
         .order_by(col("position").asc())
@@ -134,15 +128,12 @@ async fn take_out_of_one(rows: &[Row], goes: impl Fn(&Row) -> bool) -> laravel::
     let Some(menu) = rows.first().map(|row| row.menu_id) else {
         return Ok(());
     };
-    let of_the_menu = || db::table(ITEMS).filter(col("menu_id").eq(menu));
     let gone: Vec<i32> = rows.iter().filter(|row| goes(row)).map(|row| row.position).collect();
     if gone.is_empty() {
         return Ok(());
     }
-    of_the_menu()
-        .filter(col("position").is_in(gone.clone()))
-        .delete()
-        .await?;
+    let items = gone.len();
+    take_off(menu, gone).await?;
 
     let levels: Vec<usize> = rows.iter().map(|row| usize::try_from(row.level).unwrap_or(0)).collect();
     let left = rows.iter().filter(|row| !goes(row));
@@ -155,12 +146,8 @@ async fn take_out_of_one(rows: &[Row], goes: impl Fn(&Row) -> bool) -> laravel::
     }
     // A statement for each level there is, and not for each item.
     for (level, positions) in moved {
-        of_the_menu()
-            .filter(col("position").is_in(positions))
-            .update(values! { level: level })
-            .await?;
+        put_below(menu, positions, level).await?;
     }
-    let items = gone.len();
     db::after_commit(move || async move {
         tracing::info!(%menu, items, "Content: what was deleted was taken out of a menu");
 

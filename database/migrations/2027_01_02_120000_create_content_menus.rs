@@ -6,7 +6,7 @@
 //!
 //! Three new tables. Nothing that was there is changed, so a copy of the version before goes on with its work meanwhile.
 
-use laravel::db::Transaction;
+use laravel::db::{Driver, Transaction};
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     crate::begin_again(tx, &["content_menus", "content_menu_places", "content_menu_items"]).await?;
@@ -23,12 +23,18 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.big_integer("version").default(1);
         })
         .await?;
+    // PostgreSQL has the order of the database's language otherwise, and `aa` before `a_b`.
+    let has_a_language = tx.driver() == Driver::Postgres;
     tx.schema()
         .create("content_menu_places", |table| {
-            // A place is named by a theme or by the application's code, in small letters, digits and `_`.
+            // A place is named by a theme or by the application's code, in small letters, digits and `_`. They are in the order of
+            // their bytes, which is the one that every change holds them in.
             table.charset("ascii");
             table.collation("ascii_bin");
-            table.string("place").length(40).primary();
+            let place = table.string("place").length(40).primary();
+            if has_a_language {
+                place.collation("C");
+            }
             // The one menu that is shown there. A place whose menu was deleted keeps its row, with nothing in it.
             table.foreign_id("menu_id").nullable().index();
             table

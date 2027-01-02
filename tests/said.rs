@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::server::with_a_database;
+use common::server::{waiting, with_a_database};
 use common::*;
 use laravel::db::{self, col};
 use laravel::testing::TestResponse;
@@ -159,19 +159,4 @@ async fn of_two_who_publish_it_the_first_is_told_that_it_is_published() -> larav
         Ok(())
     })
     .await
-}
-
-/// How many sessions wait for a lock in this database.
-async fn waiting() -> laravel::Result<i64> {
-    let asks = if driver() == "postgres" {
-        "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
-    } else {
-        "select count(*) from information_schema.innodb_trx t join information_schema.processlist p \
-         on p.id = t.trx_mysql_thread_id where t.trx_state = 'LOCK WAIT' and p.db = database()"
-    };
-    // MySQL and MariaDB answer from a copy, which is made anew once nobody has asked for a tenth of a second.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let many: Option<i64> = db::default_connection()?.query(asks).scalar().await?;
-
-    Ok(many.unwrap_or_default())
 }
