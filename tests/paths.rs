@@ -10,7 +10,9 @@ use laravel::db::{self, values};
 use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Entry, FoundPage, Kind, Status, TABLE, find_page, page_tree, path_of};
+use otwdesign_content::{
+    Entry, Found, FoundPage, Kind, Status, TABLE, find_by_path, find_page, find_published, page_tree, path_of,
+};
 use serde_json::{Value, json};
 
 const NOW: &str = "2026-12-22T10:00:00Z";
@@ -490,6 +492,59 @@ async fn whatever_stands_before_it_a_page_is_the_same_one(app: Application) -> l
     }
     // Thirteen deep ones, five below something, the three of the rings and the accented one.
     assert_eq!(there, 22);
+
+    Ok(())
+}
+
+/// A post stands alone, and something else may have given it any slug. It is at its path wherever `find_published` has it.
+#[laravel::test(app = create)]
+async fn a_post_is_at_its_path_under_whatever_slug_it_has(app: Application) -> laravel::Result<()> {
+    app.travel_to(moment(NOW));
+    let eve = account_as("Eve", "editor").await?;
+    for slug in [
+        "plain",
+        "two words",
+        "what?x=1#top",
+        "50%+1&more",
+        "Crème-Brûlée",
+        "a/b",
+        "/",
+        "below/",
+        ".",
+        "..",
+        "\"><script>alert(1)</script>",
+    ] {
+        let post = plant(Kind::Post, &eve, "A post", Status::Publish, moment(NOW)).await?;
+        let page = plant(Kind::Page, &eve, "A page", Status::Publish, moment(NOW)).await?;
+        set(post.id, values! { slug: "asked-for", public_slug: slug }).await?;
+        set(page.id, values! { slug: "asked-for", public_slug: slug }).await?;
+
+        let whole = find_published(Kind::Post, slug).await?.expect("the post is there");
+        let asked: String = slug.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        for kinds in [[Kind::Post, Kind::Page], [Kind::Post, Kind::own("docs")]] {
+            let found = find_by_path(&kinds, &asked).await?;
+            let Some(Found { entry, path, moved, .. }) = found else {
+                panic!("{slug} is found");
+            };
+            assert_eq!((entry.id, &*path, moved), (whole.id, slug, false), "{slug}");
+            assert_eq!(entry.id, post.id, "{slug}");
+        }
+        // Written as it is, a `/` parts two of them, and no post is under anything.
+        assert_eq!(
+            find_by_path(&[Kind::Post], &format!("/elsewhere/{asked}"))
+                .await?
+                .map(|found| found.entry.id),
+            None,
+            "{slug}"
+        );
+        // A page with such a slug is at no path, as before.
+        let its_own = find_by_path(&[Kind::Page], &asked).await?.map(|found| found.entry.id);
+        let can_be_a_part = !slug.contains('/') && !matches!(slug, "." | "..");
+        assert_eq!(its_own, can_be_a_part.then_some(page.id), "{slug}");
+    }
+    for nothing in ["", "/", "//", "a/b", "%00", "plain%00"] {
+        assert!(find_by_path(&[Kind::Post], nothing).await?.is_none(), "{nothing}");
+    }
 
     Ok(())
 }
