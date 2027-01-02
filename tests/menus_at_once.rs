@@ -88,12 +88,21 @@ async fn meet_as(
 
 /// Returns once a change waits for a row.
 async fn somebody_waits() -> laravel::Result<()> {
-    let begun = Instant::now();
-    while waiting().await? == 0 {
-        assert!(begun.elapsed() < Duration::from_secs(5), "nobody waits for anything");
-    }
+    so_many_wait(1).await
+}
 
-    Ok(())
+async fn so_many_wait(many: i64) -> laravel::Result<()> {
+    let begun = Instant::now();
+    loop {
+        let waits = waiting().await?;
+        if waits >= many {
+            return Ok(());
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "{waits} wait for something, and not {many}"
+        );
+    }
 }
 
 /// A menu that is there, as somebody sends it who saw it after `version` saves.
@@ -190,6 +199,50 @@ async fn a_place_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     .await
 }
 
+/// What a save has read of a place is so until its menu is kept: whoever takes the place meanwhile waits for it, also where the
+/// place has its row already.
+#[laravel::test]
+async fn a_place_that_was_read_is_nobody_elses_until_the_menu_is_kept() -> laravel::Result<()> {
+    two_at("content_menus_place_read", async |app, _, [ada, abe]| {
+        let first_of_all = id_in(&send(app, ada, json!({ "name": "One", "items": [] })).await);
+        let of_one = db::table("content_menus").filter(col("id").eq(first_of_all));
+        let its_key: Option<String> = of_one.value("name_key").await?;
+        delete(app, ada, first_of_all).await.assert_redirect();
+        let new =
+            |name: &str| json!({ "name": name, "items": links(1, name), "places": { "top": { "ticked": true } } });
+        for had_one in [false, true] {
+            // Somebody else has added a menu of that name and hasn't kept it: the first one has read the place, and waits for this.
+            let mut in_its_way = db::begin().await?;
+            in_its_way
+                .scope(async |_| {
+                    let row = values! { name: "One", name_key: its_key.clone() };
+
+                    db::table("content_menus").insert(row).await
+                })
+                .await?;
+            let second = async {
+                so_many_wait(1).await?;
+                let goes_on = async {
+                    so_many_wait(2).await?;
+                    in_its_way.rollback().await
+                };
+                let (second, waited) = tokio::join!(send(app, abe, new("Two")), goes_on);
+
+                waited.map(|()| second)
+            };
+            let (first, second) = tokio::join!(send(app, ada, new("One")), second);
+
+            let one = id_in(&first);
+            assert_eq!(second?.status(), 409, "it had a menu: {had_one}");
+            assert_eq!(at_the_places().await?, [("top".to_owned(), one)]);
+            delete(app, ada, one).await.assert_redirect();
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 #[laravel::test]
 async fn a_name_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     two_at("content_menus_name", async |app, stop, [ada, abe]| {
@@ -237,12 +290,11 @@ async fn what_is_deleted_as_a_menu_is_saved_is_not_in_it() -> laravel::Result<()
     two_at("content_menus_deletion", async |app, stop, [ada, abe]| {
         let eve = account_as("Eve", "editor").await?;
         let stays = under(Kind::Page, &eve, "Stays", None).await?.id;
-        let lists: [(&str, &str, &str, fn(i64) -> Item); 3] = [
-            ("pages", "content_entries", "entry", entry),
-            ("categories", "tags", "term", term),
-            ("tags", "tags", "term", term),
-        ];
-        for (list, table, leads_to, item) in lists {
+        for (list, table) in [("pages", "content_entries"), ("categories", "tags"), ("tags", "tags")] {
+            let (leads_to, item): (_, fn(i64) -> Item) = match list {
+                "pages" => ("entry", entry),
+                _ => ("term", term),
+            };
             for (was_in_it, is_sent, saves_first) in [
                 (true, true, true),
                 (true, true, false),

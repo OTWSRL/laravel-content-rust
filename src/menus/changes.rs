@@ -421,7 +421,8 @@ async fn called(name: &str) -> laravel::Result<Option<i64>> {
 /// Holds the places `places`, and says which menu each shows. One that nobody has chosen a menu for yet is given its row with it.
 ///
 /// A row that is there is held by being written as it is. Asked for with a hold, one that isn't there would leave the gap it
-/// belongs into held on MySQL and MariaDB: by two people at once, each of whom then waits for the other to put it there.
+/// belongs into held on MySQL and MariaDB: by two people at once, each of whom then waits for the other to put it there. They are
+/// read only then, and nothing is read without a hold before this, so what is found is what the one before has left.
 async fn places_held(places: Vec<String>) -> laravel::Result<BTreeMap<String, Option<i64>>> {
     #[derive(db::FromRow)]
     struct Held {
@@ -434,9 +435,8 @@ async fn places_held(places: Vec<String>) -> laravel::Result<BTreeMap<String, Op
     }
     let rows: Vec<db::Values> = places.iter().map(|place| values! { place: place.clone() }).collect();
     db::table(PLACES).upsert(rows, ["place"], ["place"]).await?;
-    let held: Vec<Held> = by_key(PLACES)
+    let held: Vec<Held> = db::table(PLACES)
         .filter(col("place").is_in(places))
-        .lock_for_update()
         .select(["place", "menu_id"])
         .get()
         .await?;
