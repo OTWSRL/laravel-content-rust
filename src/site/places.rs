@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use laravel::prelude::Request;
 use laravel::task;
@@ -197,9 +197,11 @@ const TAKES: i64 = 3;
 /// How long a page is kept on which a part is missing that failed, in seconds.
 const WITHOUT: i64 = 60;
 
-/// What stands in a page for the part that is drawn for every visit: its number between two characters that no text has.
-/// Whoever writes one into a text all the same has the part there once more.
-const BEGINS: char = '\u{fdd0}';
+/// What stands in a page for the part that is drawn for every visit: this, the number of the part, and [`ENDS`].
+///
+/// It is made when the program starts and is taken out of every page before it is sent, so nobody knows it. A text that somebody
+/// has written is never taken for one, whatever is in it.
+static BEGINS: LazyLock<String> = LazyLock::new(|| format!("\u{fdd0}{}", laravel::str::random(32)));
 const ENDS: char = '\u{fdd1}';
 
 /// What was drawn for a place of one page.
@@ -233,7 +235,7 @@ pub(crate) async fn parts(placed: &[Placed], place: Place, page: &ShownPage) -> 
                 drawn.html.extend(part.html.iter().map(Html::as_str));
                 drawn.until = [drawn.until, part.until].into_iter().flatten().min();
             }
-            Draws::ForEachVisit(_) => drawn.html.push_str(&format!("{BEGINS}{number}{ENDS}")),
+            Draws::ForEachVisit(_) => drawn.html.push_str(&format!("{}{number}{ENDS}", *BEGINS)),
         }
     }
 
@@ -249,13 +251,12 @@ pub(crate) async fn for_this_visit(
 ) -> String {
     let mut whole = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some((before, behind)) = rest.split_once(BEGINS) {
+    while let Some((before, behind)) = rest.split_once(BEGINS.as_str()) {
         whole.push_str(before);
-        let Some((number, behind)) = behind.split_once(ENDS) else {
-            rest = behind;
-            continue;
-        };
-        rest = behind;
+        // The number stands right behind it. Looking for its end would go through the rest of the page each time.
+        let digits = behind.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, behind) = behind.split_at(digits);
+        rest = behind.strip_prefix(ENDS).unwrap_or(behind);
         let one = number.parse().ok().and_then(|number: usize| placed.get(number));
         if let (Some(one), Some(visit)) = (one, visit)
             && let Draws::ForEachVisit(draw) = &one.draws
@@ -271,7 +272,7 @@ pub(crate) async fn for_this_visit(
 
 /// Whether a part of `html` is drawn for every visit.
 pub(crate) fn is_for_each_visit(html: &str) -> bool {
-    html.contains(BEGINS)
+    html.contains(BEGINS.as_str())
 }
 
 impl Placed {

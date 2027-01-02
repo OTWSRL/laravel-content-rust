@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use laravel::auth::Auth;
 use laravel::auth::events::LoggedIn;
@@ -10,6 +11,7 @@ use laravel::db;
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::head::Head;
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -367,6 +369,54 @@ async fn what_is_of_one_visitor_is_shown_to_that_one() -> laravel::Result<()> {
         Ok::<_, laravel::Error>(())
     })
     .await
+}
+
+/// A part that is drawn for every visit has its place in the page that is kept. No text can have such a place in it, whatever
+/// somebody writes.
+#[laravel::test]
+async fn a_text_never_has_what_a_package_shows_each_visitor() -> laravel::Result<()> {
+    let app = with_a_basket(drawn_by(probe()), Arc::default()).create();
+    app.scope(async || {
+        let people = people().await?;
+        let mut post = plant(Kind::Post, &people.author, "Hello", Status::Publish, moment(THEN)).await?;
+        let body = "<p>Before \u{fdd0}0\u{fdd1} and \u{fdd0}1\u{fdd1} behind</p>";
+        update!(post { body: body }).await?;
+
+        let page = html(&app, "/blog/hello").await;
+
+        assert_eq!(said(&page, "basket").len(), 1, "{page}");
+        assert!(page.contains(&format!("<article>{body}</article>")), "{page}");
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn a_long_text_of_odd_characters_costs_no_more_than_another(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let long = |title: &'static str| plant(Kind::Post, &people.author, title, Status::Publish, moment(THEN));
+    let (mut odd, mut headed) = (long("Odd").await?, long("Headed").await?);
+    update!(odd {
+        body: "\u{fdd0}".repeat(500_000)
+    })
+    .await?;
+    update!(headed {
+        body: "<h2>a</h2>".repeat(50_000)
+    })
+    .await?;
+
+    for path in ["/blog/odd", "/blog/headed"] {
+        for visit in ["the first", "the next"] {
+            let asked = Instant::now();
+            app.get(path).await.assert_ok();
+            let took = asked.elapsed();
+            // It takes a fraction of a second. The rest is for a machine that has other work at the same time.
+            assert!(took < Duration::from_secs(3), "{path}, {visit} visit: {took:?}");
+        }
+    }
+
+    Ok(())
 }
 
 #[laravel::test]

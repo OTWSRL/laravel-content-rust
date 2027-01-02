@@ -4,7 +4,7 @@
 //! All of it reads the text with the admin's own reader, so that a `<h2` in a comment, in a script or in the `alt` of a
 //! picture is none.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use otwdesign_admin::{HtmlPiece, read_html};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -44,12 +44,15 @@ impl Body {
         let mut headings = Vec::new();
         // Where an `id` is written into the text, and which.
         let mut written: Vec<(usize, String)> = Vec::new();
-        let mut taken: BTreeSet<String> = read_html(html)
-            .filter_map(|piece| match piece {
-                HtmlPiece::Start(tag) => tag.attribute("id").map(str::to_owned),
-                _ => None,
-            })
-            .collect();
+        let mut ids = Ids {
+            taken: read_html(html)
+                .filter_map(|piece| match piece {
+                    HtmlPiece::Start(tag) => tag.attribute("id").map(str::to_owned),
+                    _ => None,
+                })
+                .collect(),
+            counted: BTreeMap::new(),
+        };
         let mut open: Option<Open> = None;
         for piece in read_html(html) {
             match piece {
@@ -84,7 +87,7 @@ impl Body {
                     let id = match heading.id {
                         Some(id) => plain(&id),
                         None => {
-                            let id = free(an_id(&text), &mut taken);
+                            let id = ids.free(an_id(&text));
                             written.push((heading.behind_the_name, id.clone()));
                             id
                         }
@@ -161,16 +164,29 @@ fn an_id(text: &str) -> String {
     }
 }
 
-/// `id`, or with a number behind it where there is one such on the page.
-fn free(id: String, taken: &mut BTreeSet<String>) -> String {
-    let mut free = id.clone();
-    let mut number = 1;
-    while !taken.insert(free.clone()) {
-        number += 1;
-        free = format!("{id}-{number}");
-    }
+/// The ids of a text.
+struct Ids {
+    taken: BTreeSet<String>,
+    /// The last number that was tried behind each one that was taken already. Counting from the start each time takes as long as
+    /// there are headings that say the same, for each of them.
+    counted: BTreeMap<String, usize>,
+}
 
-    free
+impl Ids {
+    /// `id`, or with a number behind it where there is one such on the page.
+    fn free(&mut self, id: String) -> String {
+        if self.taken.insert(id.clone()) {
+            return id;
+        }
+        let number = self.counted.entry(id.clone()).or_insert(1);
+        loop {
+            *number += 1;
+            let free = format!("{id}-{number}");
+            if self.taken.insert(free.clone()) {
+                return free;
+            }
+        }
+    }
 }
 
 /// What `html` says in its first words, as text. `None` where it says nothing.
@@ -564,6 +580,8 @@ static NAMED: [(&str, char); 253] = [
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     fn headings(html: &str) -> Vec<(u8, String, String)> {
@@ -632,6 +650,13 @@ mod tests {
         );
         // One that stands further down is taken as well, on whatever it stands.
         assert_eq!(headings("<h2>Plans</h2><p id=plans></p>")[0].1, "plans-2");
+        assert_eq!(
+            headings("<h2>A</h2><h2>A</h2><h2>A 3</h2><h2>A</h2><h2>A 3</h2>")
+                .into_iter()
+                .map(|(_, id, _)| id)
+                .collect::<Vec<_>>(),
+            ["a", "a-2", "a-3", "a-4", "a-3-2"]
+        );
         // A word of a megabyte makes no `id` of one.
         assert_eq!(
             headings(&format!("<h2>{}</h2>", "a".repeat(100_000)))[0].1.len(),
@@ -710,5 +735,63 @@ mod tests {
              srcset=\"https://www.example.com/media/1-300.jpg 300w, https://www.example.com/media/1-600.jpg 600w,\
              https://x.example/1.jpg 900w\"><!-- <a href=\"/no\"> --><p title='href=\"/no\"'>/no</p>"
         );
+    }
+
+    /// The longest texts there are, of the kinds that make a reader of texts slow: what is done with each takes as long as the
+    /// text is, and no longer for what is in it.
+    #[test]
+    fn the_work_grows_with_the_length_and_nothing_else() {
+        fn shapes(length: usize) -> Vec<(&'static str, String)> {
+            let fill = |unit: &str| unit.repeat(length / unit.len() + 1);
+            vec![
+                ("plain words", fill("word ")),
+                ("one word", fill("a")),
+                ("marks that are no letters", format!("<h2>{}</h2>", fill("-"))),
+                ("headings that say the same", fill("<h2>a</h2>")),
+                ("headings that say a number", fill("<h2>a 2</h2><h2>a</h2>")),
+                ("headings with an id", fill("<h2 id=a>a</h2>")),
+                ("headings that never end", fill("<h2>a")),
+                ("headings in a heading", format!("<h2>{}", fill("<b>a"))),
+                ("ends of headings", fill("</h2>")),
+                ("ampersands", fill("&")),
+                ("names that never end", fill("&amp")),
+                ("numbers that are none", fill("&#x;")),
+                ("no-break spaces", fill("&nbsp;")),
+                ("tags", fill("<p>")),
+                ("a tag that never ends", format!("<a {}", fill("href=/ "))),
+                ("attributes", format!("<a {}>", fill("href=/ "))),
+                ("links", fill("<a href=/>")),
+                ("sizes of a picture", format!("<img srcset=\"{}\">", fill("/a 1w,"))),
+                ("commas", format!("<img srcset=\"{}\">", fill(","))),
+                ("comments that never end", fill("<!--a")),
+                ("characters that no text needs", fill("\u{fdd0}")),
+            ]
+        }
+        let time = |text: &str| {
+            let started = Instant::now();
+            let _ = Body::of(text);
+            let _ = first_words(text);
+            let _ = with_whole_addresses(text, "https://www.example.com");
+            let _ = plain(text);
+            started.elapsed()
+        };
+        // Sixteen times the text, and four times that for a clock that counts the work of other programs too. The best of a
+        // few readings is taken. Work that grew by the square would take 256 times as long, however often it is read.
+        let fits = |quick: Duration, slow: Duration| slow <= quick.max(Duration::from_micros(500)) * 64;
+        for ((name, small), (_, large)) in shapes(5_000).into_iter().zip(shapes(80_000)) {
+            let (mut quick, mut slow) = (Duration::MAX, Duration::MAX);
+            let begun = Instant::now();
+            let fitted = (0..20)
+                .take_while(|_| begun.elapsed() < Duration::from_secs(10))
+                .any(|_| {
+                    quick = quick.min(time(&small));
+                    slow = slow.min(time(&large));
+                    fits(quick, slow)
+                });
+            assert!(
+                fitted,
+                "{name}: at best {quick:?} for 5,000 characters and {slow:?} for 80,000, unoptimised"
+            );
+        }
     }
 }
