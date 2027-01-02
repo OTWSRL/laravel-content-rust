@@ -12,7 +12,7 @@
         "address": { "type": "textarea", "label": "Address", "default": "12 Mill Lane\n<Exeter>" },
         "letters": { "type": "select", "label": "Letters", "choices": { "plain": "Plain", "serif": "As in a book" }, "default": "plain" },
         "show_author": { "type": "checkbox", "label": "Show who wrote a post", "default": true },
-        "accent": { "type": "color", "label": "Accent colour", "default": "#7a3b12" },
+        "accent": { "type": "color", "label": "Accent color", "default": "#7a3b12" },
         "banner": { "type": "image", "label": "Picture on the front page" }
     }
 }

@@ -1,0 +1,7 @@
+{% extends "layout.html" %}
+
+{# An address where nothing is. #}
+{% block content %}
+    <h1>{{ here.title }}</h1>
+    <p>{{ __("There is nothing at this address.") }} <a href="{{ site.url }}">{{ __("Go to the front page") }}</a></p>
+{% endblock %}

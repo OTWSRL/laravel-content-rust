@@ -1,0 +1,7 @@
+{# One post in a list. #}
+<article class="in-list">
+    <h2><a href="{{ entry.url }}">{{ entry.title }}</a></h2>
+    <p class="quiet"><time datetime="{{ entry.date.iso }}">{{ entry.date }}</time></p>
+    {{ image(entry.image, sizes="(min-width: 44rem) 42rem, 100vw") }}
+    <p>{{ entry.excerpt }}</p>
+</article>

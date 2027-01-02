@@ -8,7 +8,7 @@ use crate::pages;
 use crate::pictures::{self, Pictures};
 use crate::seo::SeoServiceProvider;
 
-laravel::db::migrations!(fn migrations = "database/migrations");
+laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 
 /// Where a post is seen, and a page: under those above it.
 const POST: &str = "/blog/{slug}";

@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+
+{# The posts of one category, below what the category says about itself. #}
+{% block content %}
+    <h1>{{ term.name }}</h1>
+    {% if term.description %}<p>{{ term.description }}</p>{% endif %}
+
+    {% for entry in entries %}
+        {% include "parts/entry.html" %}
+    {% else %}
+        <p>{{ __("There is nothing here yet.") }}</p>
+    {% endfor %}
+
+    {% include "parts/pages.html" %}
+{% endblock %}

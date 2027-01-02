@@ -1,0 +1,22 @@
+{
+    "name": "Aurora",
+    "menus": {
+        "top": "Top of the page"
+    },
+    "templates": {
+        "wide.html": "Full width"
+    },
+    "settings": {
+        "accent": {
+            "type": "color",
+            "label": "Accent color",
+            "default": "#2f6f4f"
+        },
+        "footer": {
+            "type": "textarea",
+            "label": "Text at the foot of each page",
+            "help": "For example where your company is.",
+            "default": ""
+        }
+    }
+}

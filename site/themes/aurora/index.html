@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+
+{# Every list: the latest posts, a category, a tag. #}
+{% block content %}
+    <h1>{{ here.title }}</h1>
+
+    {% for entry in entries %}
+        {% include "parts/entry.html" %}
+    {% else %}
+        <p>{{ __("There is nothing here yet.") }}</p>
+    {% endfor %}
+
+    {% include "parts/pages.html" %}
+{% endblock %}

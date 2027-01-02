@@ -2,15 +2,18 @@
 //! their list.
 //!
 //! It is the example of an [`Extension`]. The content package knows nothing of it. It keeps what it adds in a table of
-//! its own, which the site's pages read ([`listing`]).
+//! its own, which the site's pages read ([`listing`]). Where a theme draws the site, it says it there itself ([`said`]).
 
 use std::collections::BTreeMap;
 
 use laravel::container::Registrar;
 use laravel::db;
 use laravel::foundation::ServiceProvider;
+use laravel::head::{self, Head};
 use laravel::prelude::*;
+use laravel::view::Html;
 use otwdesign_admin::{Cells, Column, Extension, Field, Invalid, Person, RegistersAdmin, Values};
+use otwdesign_content::{Kind, Place, RegistersContent, ShownPage};
 
 laravel::db::migrations!(fn migrations = "database/seo");
 
@@ -23,7 +26,28 @@ impl ServiceProvider for SeoServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.migrations().add(migrations());
         app.admin().extend("posts", Seo);
+        app.content().place(Place::Head, said);
     }
+}
+
+/// What was written for the post of a page, in its head: it takes the place of what the theme says there.
+async fn said(page: ShownPage) -> laravel::Result<Option<Html>> {
+    let Some(post) = page.entry().filter(|entry| entry.kind == Kind::Post) else {
+        return Ok(None);
+    };
+    let Some(listing) = listing(post.id).await? else {
+        return Ok(None);
+    };
+    let mut words = Head::new();
+    if !listing.title.is_empty() {
+        words = words.exact_title(listing.title);
+    }
+    if !listing.description.is_empty() {
+        words = words.description(listing.description);
+    }
+    head::merge(words);
+
+    Ok(None)
 }
 
 /// What was written for one post.

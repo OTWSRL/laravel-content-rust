@@ -4,5 +4,6 @@
 /test-results
 /playwright-report
 
-# The browser tests' application runs in a folder of its own.
+# The browser tests' applications run in folders of their own.
 /e2e/.run
+/e2e/.run-themed

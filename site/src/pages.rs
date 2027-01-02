@@ -19,7 +19,7 @@ use otwdesign_content::{
 use crate::{app, seo};
 
 /// `value` as text in a page, or inside a quoted attribute.
-fn text(value: &str) -> String {
+pub(crate) fn text(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -28,9 +28,9 @@ fn text(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// `value` as one segment of a path: every byte but a letter, a digit, `-`, `.`, `_` and `~` is
+/// `value` as one segment of a path, or as a part of what stands behind the `?`: every byte but a letter, a digit, `-`, `.`, `_` and `~` is
 /// written as `%` and its two hexadecimal digits. What comes out needs no other escaping.
-fn segment(value: &str) -> String {
+pub(crate) fn segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {

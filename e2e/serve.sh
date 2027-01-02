@@ -1,10 +1,13 @@
 #!/bin/sh
-# Starts the host application, with a fresh database and one test account for each role.
+# Starts the host application, with a fresh database and one test account for each role:
+#
+#   ./e2e/serve.sh           draws its own pages, on port 8771
+#   ./e2e/serve.sh themed    has a theme in front (site/themes/aurora) and something to read, on port 8775
 #
 # It empties the database it runs on. So where it runs is not something it can be told: it runs
 # on its own SQLite file, or, with E2E_DATABASE set to postgres, mysql or mariadb, on the
-# database named content_e2e on that server of tests/databases.yml, at the address written
-# below. No address and no port is taken from the shell: the admin's script took an address and
+# database named content_e2e or themed_e2e on that server of tests/databases.yml, at the address
+# written below. No address and no port is taken from the shell: the admin's script took an address and
 # checked it, and four versions of that check were talked past.
 #
 # Nothing else decides where the tables are dropped either. The application reads its settings
@@ -16,7 +19,25 @@ set -eu
 unset CDPATH
 cd "$(dirname "$0")"
 here=$(pwd)
-run="$here/.run"
+
+case "${1:-}" in
+    '')
+        name=content-site
+        port=8771
+        database=content_e2e
+        run="$here/.run"
+        ;;
+    themed)
+        name=themed-site
+        port=8775
+        database=themed_e2e
+        run="$here/.run-themed"
+        ;;
+    *)
+        echo "Usage: ./e2e/serve.sh [themed]" >&2
+        exit 1
+        ;;
+esac
 
 # The admin's start script once read an address from this variable. Whoever sets it here expects
 # it to be used, and would have their tables dropped somewhere else: say so, and stop.
@@ -33,15 +54,15 @@ case "${E2E_DATABASE:-sqlite}" in
         ;;
     postgres)
         connection=postgres
-        url="postgres://postgres@127.0.0.1:54771/content_e2e"
+        url="postgres://postgres@127.0.0.1:54771/$database"
         ;;
     mysql)
         connection=mysql
-        url="mysql://root@127.0.0.1:33771/content_e2e"
+        url="mysql://root@127.0.0.1:33771/$database"
         ;;
     mariadb)
         connection=mariadb
-        url="mariadb://root@127.0.0.1:33772/content_e2e"
+        url="mariadb://root@127.0.0.1:33772/$database"
         ;;
     *)
         echo "E2E_DATABASE is one of sqlite, postgres, mysql or mariadb: the servers of tests/databases.yml." >&2
@@ -51,7 +72,7 @@ case "${E2E_DATABASE:-sqlite}" in
 esac
 
 # Built, and found where cargo says it built it.
-bin=$(cd ../site && "$here/build.sh" content-site)
+bin=$(cd ../site && "$here/build.sh" "$name")
 
 # The application's folder: made new each time, so nothing in it is left from another run.
 rm -rf "$run"
@@ -61,7 +82,7 @@ APP_NAME="Content Site"
 APP_ENV=local
 APP_KEY=
 APP_DEBUG=true
-APP_URL=http://127.0.0.1:8771
+APP_URL=http://127.0.0.1:$port
 LOG_CHANNEL=stderr
 LOG_LEVEL=info
 DB_CONNECTION=$connection
@@ -84,5 +105,8 @@ site() {
 site key:generate
 site migrate:fresh --force
 site e2e:seed
+if [ "$name" = themed-site ]; then
+    site e2e:write
+fi
 
-exec env -i PATH="$PATH" HOME="$HOME" "$bin" serve --host 127.0.0.1 --port 8771
+exec env -i PATH="$PATH" HOME="$HOME" "$bin" serve --host 127.0.0.1 --port "$port"

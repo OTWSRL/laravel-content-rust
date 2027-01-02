@@ -1,0 +1,56 @@
+{% extends "layout.html" %}
+
+{# One chapter of the handbook, with all the others beside it. #}
+{% macro chapters(all) %}
+    <ul>
+        {% for chapter in all %}
+            <li>
+                <a href="{{ chapter.url }}" {% if chapter.current %}aria-current="page"{% endif %}>{{ chapter.title }}</a>
+                {# Only the way to where we are is open. #}
+                {% if chapter.children and (chapter.active or chapter.current) %}{{ chapters(chapter.children) }}{% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+{% block content %}
+    <div class="beside">
+        <nav class="chapters" aria-label="{{ __("Chapters") }}">{{ chapters(here.tree) }}</nav>
+
+        <article>
+            {% if here.breadcrumbs %}
+                <p class="quiet">
+                    {% for above in here.breadcrumbs %}
+                        <a href="{{ above.url }}">{{ above.title }}</a> ›
+                    {% endfor %}
+                </p>
+            {% endif %}
+            <h1>{{ entry.title }}</h1>
+
+            {% if entry.headings %}
+                <nav aria-label="{{ __("On this page") }}">
+                    <ul>
+                        {% for heading in entry.headings %}
+                            <li class="level-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.text }}</a></li>
+                        {% endfor %}
+                    </ul>
+                </nav>
+            {% endif %}
+
+            {{ before_entry() }}
+            {{ entry.body }}
+            {{ after_entry() }}
+
+            {% if entry.edit_url %}
+                <p class="quiet"><a href="{{ entry.edit_url }}">{{ __("Edit") }}</a></p>
+            {% endif %}
+
+            {% if entry.previous or entry.next %}
+                <nav class="pages" aria-label="{{ __("More chapters") }}">
+                    {% if entry.previous %}<a href="{{ entry.previous.url }}" rel="prev">{{ entry.previous.title }}</a>{% endif %}
+                    {% if entry.next %}<a href="{{ entry.next.url }}" rel="next">{{ entry.next.title }}</a>{% endif %}
+                </nav>
+            {% endif %}
+        </article>
+    </div>
+{% endblock %}

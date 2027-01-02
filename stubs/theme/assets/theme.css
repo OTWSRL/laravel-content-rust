@@ -90,6 +90,18 @@ pre {
     overflow-x: auto;
 }
 
+table {
+    border-collapse: collapse;
+}
+
+th,
+td {
+    padding: 0.25rem 1rem 0.25rem 0;
+    border-block-end: 1px solid var(--line);
+    text-align: start;
+    vertical-align: top;
+}
+
 .alignleft {
     float: left;
     margin: 0.5rem 1.5rem 0.5rem 0;

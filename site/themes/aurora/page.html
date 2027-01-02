@@ -1,0 +1,16 @@
+{% extends "layout.html" %}
+
+{# One page. #}
+{% block content %}
+    <article>
+        <h1>{{ entry.title }}</h1>
+
+        {{ before_entry() }}
+        {{ entry.body }}
+        {{ after_entry() }}
+
+        {% if entry.edit_url %}
+            <p class="quiet"><a href="{{ entry.edit_url }}">{{ __("Edit") }}</a></p>
+        {% endif %}
+    </article>
+{% endblock %}

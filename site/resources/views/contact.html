@@ -1,0 +1,15 @@
+{% extends "theme::layout.html" %}
+
+{# A page of the host's own, in the frame of the theme. #}
+{% block content %}
+    <h1>{{ here.title }}</h1>
+    <form method="post">
+        {{ csrf_field() }}
+        {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
+        <p>
+            <label for="message">Your message</label><br>
+            <textarea id="message" name="message" rows="6" cols="30"></textarea>
+        </p>
+        <p><button>Send</button></p>
+    </form>
+{% endblock %}

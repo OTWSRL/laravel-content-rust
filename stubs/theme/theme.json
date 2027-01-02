@@ -6,7 +6,7 @@
     "settings": {
         "accent": {
             "type": "color",
-            "label": "Accent colour",
+            "label": "Accent color",
             "default": "#2f6f4f"
         }
     }
