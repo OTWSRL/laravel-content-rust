@@ -405,10 +405,16 @@ impl Check {
 
         match in_rounds(&view, &drawing).await {
             Ok(html) => {
-                for Problem { at, says, is_a_note } in judge::problems(&html, &drawing.page, scene, template) {
+                for Problem {
+                    at,
+                    says,
+                    tag,
+                    is_a_note,
+                } in judge::problems(&html, &drawing.page, scene, template)
+                {
                     let (file, line) = self.place_of(at, template);
                     let mistake = Mistake {
-                        on: Some(on.clone()),
+                        on: Some(tag.map_or_else(|| on.clone(), |tag| format!("{on}: `{tag}`"))),
                         ..Mistake::in_file(&file, line, says)
                     };
                     if is_a_note {

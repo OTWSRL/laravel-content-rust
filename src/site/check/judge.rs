@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use otwdesign_admin::{HtmlPiece, HtmlTag, read_html};
 
 use super::super::address::page_of;
+use super::super::html::plain;
 use super::super::page::{Page, What};
 use super::super::words::{for_html, runs_from_the_right};
 use super::made_up::{BODY, MARKS, Mark};
@@ -22,6 +23,8 @@ pub(super) const AFTER: &str = "x-after";
 pub(super) struct Problem {
     pub(super) at: At,
     pub(super) says: String,
+    /// The tag that it is about, where a page has many of the kind.
+    pub(super) tag: Option<String>,
     /// Whether it is worth knowing, and no mistake.
     pub(super) is_a_note: bool,
 }
@@ -65,6 +68,8 @@ struct Seen<'a> {
     /// The texts that are HTML here, and those that stand in an attribute and end it.
     printed_as_html: Vec<&'static Mark>,
     ends_an_attribute: Vec<&'static Mark>,
+    /// The first link or button in which nothing says what it is for.
+    without_words: Option<HtmlTag<'a>>,
 }
 
 impl<'a> Seen<'a> {
@@ -76,16 +81,29 @@ impl<'a> Seen<'a> {
         };
         // In which part of the page a tag stands.
         let (mut in_head, mut in_body) = (false, false);
+        // The link or the button that isn't over yet, as long as nothing in it says what it is for.
+        let mut silent: Option<HtmlTag<'_>> = None;
         for (place, piece) in read_html(html).enumerate() {
             let tag = match piece {
                 HtmlPiece::Start(tag) => tag,
                 HtmlPiece::End(name) => {
                     in_head &= !name.eq_ignore_ascii_case("head");
                     in_body &= !name.eq_ignore_ascii_case("body");
+                    if let Some(tag) = silent.take_if(|tag| tag.is(name)) {
+                        seen.without_words.get_or_insert(tag);
+                    }
                     continue;
                 }
-                HtmlPiece::Text(_) => continue,
+                HtmlPiece::Text(text) => {
+                    silent.take_if(|_| plain(text).chars().any(|letter| !letter.is_whitespace()));
+                    continue;
+                }
             };
+            if says_what_it_is(&tag) {
+                silent = None;
+            } else if is_pressed(&tag) {
+                silent = Some(tag);
+            }
             match tag.name().to_ascii_lowercase().as_str() {
                 "html" => seen.html = seen.html.or(Some(tag)),
                 "head" => in_head = true,
@@ -124,6 +142,27 @@ impl<'a> Seen<'a> {
     }
 }
 
+/// Whether `tag` is a link or a button for everybody: one that is hidden from who hears the page has another beside it.
+fn is_pressed(tag: &HtmlTag<'_>) -> bool {
+    (tag.is("a") && tag.attribute("href").is_some() || tag.is("button")) && tag.attribute("aria-hidden") != Some("true")
+}
+
+/// Whether `tag` has words for itself or for the link that it stands in: a picture with a text, or the title of a drawing.
+fn says_what_it_is(tag: &HtmlTag<'_>) -> bool {
+    tag.is("title")
+        || ["aria-label", "aria-labelledby", "title", "alt"]
+            .iter()
+            .any(|name| tag.attribute(name).is_some_and(|words| !words.trim().is_empty()))
+}
+
+/// `tag` as a message shows it: with what names it in a template.
+fn in_short(tag: &HtmlTag<'_>) -> String {
+    let named = ["id", "class", "href"].iter();
+    let named = named.filter_map(|name| Some(format!(" {name}=\"{}\"", tag.attribute(name)?)));
+
+    format!("<{}{}>", tag.name(), named.collect::<String>())
+}
+
 /// What is wrong with `html`, which a theme drew for `page` of the site `scene` with the template `template`.
 pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -> Vec<Problem> {
     let seen = Seen::of(html);
@@ -132,6 +171,7 @@ pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -
         problems.push(Problem {
             at,
             says: says.to_owned(),
+            tag: None,
             is_a_note: false,
         });
     };
@@ -160,8 +200,19 @@ pub(super) fn problems(html: &str, page: &Page, scene: &Scene, template: &str) -
             ),
         );
     }
+    if let Some(tag) = &seen.without_words {
+        problems.push(Problem {
+            at: At::Template,
+            says: "a link or a button has no words: nobody sees or hears what it is for. Write some into it, give its picture an \
+                   `alt`, or give it an `aria-label`. Where it has nothing to show, leave it out"
+                .to_owned(),
+            tag: Some(in_short(tag)),
+            is_a_note: false,
+        });
+    }
     if seen.headings == 0 && !matches!(page.what, What::Own) {
         problems.push(Problem {
+            tag: None,
             at: At::Template,
             says: "there is no `<h1>`. Who has a page read aloud goes from heading to heading: write \
                    `<h1>{{ here.title }}</h1>`"
@@ -366,6 +417,43 @@ mod tests {
             assert_eq!(places(html), says, "{html}");
         }
         assert_eq!(places("<head></head><body></body>").len(), 2, "both are missing");
+    }
+
+    #[test]
+    fn a_link_or_a_button_says_what_it_is_for() {
+        let silent = |html: &str| Seen::of(html).without_words.as_ref().map(in_short);
+
+        for html in [
+            "<a href=\"/\">Home</a>",
+            "<a href=\"/\"><span>\u{2192}</span></a>",
+            "<a href=\"/\"><img src=\"/a.png\" alt=\"The logo\"></a>",
+            "<a href=\"/\" aria-label=\"Home\"><svg></svg></a>",
+            "<button><svg aria-label=\"Menu\"></svg></button>",
+            "<button><svg><title>Menu</title></svg></button>",
+            "<a href=\"/\" class=\"whole-card\" aria-hidden=\"true\" tabindex=\"-1\"></a>",
+            "<a id=\"here\"></a>",
+            "<a href=\"/\">never ends",
+        ] {
+            assert_eq!(silent(html), None, "{html}");
+        }
+        for (html, shown) in [
+            ("<a href=\"/a\"></a>", "<a href=\"/a\">"),
+            (
+                "<h2><A class=\"card\" href=\"/a\"> \n&nbsp;<span></span></A></h2>",
+                "<A class=\"card\" href=\"/a\">",
+            ),
+            (
+                "<a href=\"/a\"><img src=\"/a.png\" alt=\"\"></a><a href=\"/b\"></a>",
+                "<a href=\"/a\">",
+            ),
+            (
+                "<button id=\"menu\" aria-label=\" \"><svg></svg></button>",
+                "<button id=\"menu\">",
+            ),
+            ("<a href=\"/a\">A</a> and <a href=\"/b\"></a>", "<a href=\"/b\">"),
+        ] {
+            assert_eq!(silent(html).as_deref(), Some(shown), "{html}");
+        }
     }
 
     #[test]

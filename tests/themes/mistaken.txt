@@ -21,6 +21,7 @@ layout.html:10: `site` has no `titel`. It has: direction, feed_url, language, lo
 layout.html:11: what somebody typed for a setting is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on an address where nothing is, with every setting filled in)
 layout.html:12: `theme` has no `letter`. It has: letters, note
 page.html: the text of the entry isn't on its page. Write `{{ entry.body }}` where it belongs (on a page that has everything)
+single.html: a link or a button has no words: nobody sees or hears what it is for. Write some into it, give its picture an `alt`, or give it an `aria-label`. Where it has nothing to show, leave it out (on a post with a few words: `<a class="picture" href="/blog/entry-1000">`)
 single.html:4: the title of an entry is printed as HTML, and it is a text: whoever typed it can put anything into the page. Leave out `|safe` (on a post that has everything)
 single.html:5: the `alt` of a picture stands in an attribute and ends it. Put the attribute between quotes, and leave out `|safe` (on a post that has everything)
 single.html:6: `entry` has no `nmae`. It has: author, body, categories, children, date, edit_url, excerpt, has_excerpt, headings, id, image, next, previous, slug, tags, title, type, updated, url

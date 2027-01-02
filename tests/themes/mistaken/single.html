@@ -6,4 +6,5 @@
     {% if entry.tags|length > 90 %}{{ entry.nmae }}{% endif %}
     {{ before_entry() }}
     {{ entry.body }}
+    <a class="picture" href="{{ entry.url }}">{{ image(entry.image) }}</a>
 {% endblock %}
