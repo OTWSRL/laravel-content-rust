@@ -63,7 +63,7 @@ use otwdesign_admin::{Admin, AdminUser, RegistersAdmin, SiteAddress, begin_again
 
 use on_site::{Page, Site};
 use registry::{Registry, Type};
-use site::{Public, Site as PublicSide};
+use site::{MakeTheme, Public, Site as PublicSide};
 
 pub use brief::Brief;
 pub use changes::{About, Change, ContentChanged};
@@ -334,6 +334,10 @@ impl<U: AdminUser> ServiceProvider for ContentServiceProvider<U> {
         on_each::register::<unfiled::Notes>(app);
         on_each::register::<unfiled::Said>(app);
         app.commands().add::<mending::MendTags>();
+        // Whoever makes a theme has the site's sources. A program for a server goes without the files of a new one.
+        if cfg!(debug_assertions) {
+            app.commands().add::<MakeTheme>();
+        }
         on_each::register::<mending::Said>(app);
         on_each::register::<filing::Pause>(app);
         on_each::register::<prune::Waiting>(app);

@@ -17,7 +17,9 @@ mod functions;
 mod given;
 mod head;
 mod html;
+mod in_front;
 mod kept;
+mod make;
 mod mark;
 mod own;
 mod page;
@@ -38,6 +40,7 @@ mod visitor;
 mod words;
 mod xml;
 
+pub(crate) use make::MakeTheme;
 pub use mark::redraw_pages;
 pub use own::in_theme;
 pub use places::{PageKind, Part, Place, ShownPage};

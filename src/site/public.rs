@@ -16,7 +16,6 @@ use otwdesign_admin::{AdminConfig, AdminUser, RegistersAdmin as _, SiteAddress};
 
 use crate::actor::names;
 use crate::capability::EDIT_THEME_OPTIONS;
-use crate::config::ContentConfig;
 use crate::entry::Kind;
 use crate::on_each;
 use crate::on_site::Page;
@@ -121,13 +120,7 @@ async fn engine<U: AdminUser>(app: &Container, theme: Theme, scripts: bool) -> l
         return Err(laravel::Error::msg(problem));
     }
     let registry = app.resolve::<Registry>().await?;
-    let added: Vec<(Kind, String)> = registry
-        .added()
-        .iter()
-        .filter_map(|of| Some((of.kind, of.address.as_deref()?.to_owned())))
-        .collect();
-    let addresses = Addresses::new(app.config().section::<ContentConfig>(), &added, &application.url)
-        .map_err(laravel::Error::msg)?;
+    let addresses = Addresses::of(app.config(), &registry).map_err(laravel::Error::msg)?;
     let types = registry
         .types()
         .iter()

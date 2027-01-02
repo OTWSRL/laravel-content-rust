@@ -1,11 +1,13 @@
 //! Where everything is on the site: the address of an entry, of a category and of a list, and what an address may mean.
 
+use laravel::config::Config;
 use otwdesign_admin::SiteAddress;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use crate::config::ContentConfig;
 use crate::entry::Kind;
 use crate::on_site::in_the_log;
+use crate::registry::Registry;
 use crate::term::TermKind;
 
 pub(crate) const FRONT: &str = "/";
@@ -135,6 +137,21 @@ pub(crate) struct Addresses {
 }
 
 impl Addresses {
+    /// Where everything is on the site of an application with these settings and these types of content.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with a setting, for the start.
+    pub(crate) fn of(config: &Config, registry: &Registry) -> Result<Self, String> {
+        let added: Vec<(Kind, String)> = registry
+            .added()
+            .iter()
+            .filter_map(|of| Some((of.kind, of.address.as_deref()?.to_owned())))
+            .collect();
+
+        Self::new(config.section::<ContentConfig>(), &added, &config.app.url)
+    }
+
     /// What the settings say, and each type of content with its address, for an application that is at `url`.
     ///
     /// # Errors
@@ -216,6 +233,24 @@ impl Addresses {
     /// Whether the page of each entry of `kind` is on this application, and not on another host.
     pub(crate) fn is_shown_here(&self, kind: Kind) -> bool {
         self.of_kind(kind).is_some_and(|at| at.here.is_some())
+    }
+
+    /// The address of each page and each file that this application shows, with `{}` where a name stands.
+    pub(crate) fn patterns(&self) -> Vec<String> {
+        let entries = self.entries.iter().map(|(_, at)| at);
+        let here = entries.chain(self.terms.iter().map(|(_, at)| at)).filter_map(|at| {
+            let (before, after) = at.here.as_ref()?;
+
+            Some(format!("{before}{{}}{after}"))
+        });
+        let lists = self.entries.iter().filter_map(|(kind, _)| self.list(*kind));
+
+        [FRONT, FEED, SITEMAP, ROBOTS]
+            .into_iter()
+            .chain(lists)
+            .map(str::to_owned)
+            .chain(here)
+            .collect()
     }
 
     fn of_kind(&self, kind: Kind) -> Option<&Where> {
