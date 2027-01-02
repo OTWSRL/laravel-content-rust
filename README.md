@@ -150,6 +150,9 @@ stops in the way of the third where one of the names is taken (`tests/menus_migr
 a run that was cut short after each of its statements). None of the three points at a table that was there, so nobody waits for
 it and it waits for nobody (`nobody_waits_for_the_tables_and_they_wait_for_nobody`).
 
+A site with [a search for visitors](#a-search-for-visitors) gets one migration more, which makes the table `content_search`. Any
+other has neither (`a_site_without_a_search_has_no_table_and_asks_nothing_more`).
+
 Neither the tables, their indexes nor a migration's own name, which `migrate` writes into the application's
 database, says whose the package is: see "Under another name" in the admin's README.
 
@@ -311,6 +314,8 @@ unfinished. Look at its end and leave it.
 - **Menus are put together in the admin** ("Menus"), where a site has a theme or names a place for one. On every other site nothing
   is different. Once a place is named, a deletion for good asks whether a menu has what goes: `migrate` has to have run by then
   (`before_the_migration_only_what_needs_the_tables_fails`).
+- **A site can have a search for visitors** ("A search for visitors"). Until the application switches it on nothing is different: no
+  table, no address, and no statement more at a save.
 - **Code that builds a `ContentConfig` field by field** has two more to fill in, `category_address` and `tag_address`.
 - **The package is called Content** in its texts. The menus are still Posts and Pages, and no name in your code is another.
 
@@ -900,6 +905,7 @@ their pages share.
 | `.previews(page)` | The function that the site draws one with, for a [preview](#where-the-site-shows-an-entry-and-previews). [A theme](#a-theme-draws-the-site) draws both itself. | Without a theme there is no preview. |
 | `.checks(check)` | Says whether an entry may be saved: "[Checked before it is saved](#checked-before-it-is-saved)". | Nobody asks. |
 | `.read_only()` | A program writes the entries: "[Written by a program](#written-by-a-program)". | People write them. |
+| `.searchable(false)` | [The search for visitors](#a-search-for-visitors) doesn't find the entries: the questions of a list, say, or the texts of a footer. | It finds them, where the application has one. |
 
 - **The key is for good.** It is a small letter, then small letters, digits and `_`, twenty at most: the type's name in the table,
   the address of its screens (`{admin}/docs`) and a part of its capabilities' names (`edit_docs`).
@@ -1375,6 +1381,7 @@ A site that names no theme has none of this: no address, no screen, no query, an
 | `/about/team` | A page, below those it stands under | `CONTENT_PAGE_ADDRESS`, and with `/{slug}` it is at its own name alone: `/team` |
 | `/category/news`, `/tag/rust` | The posts of a category and of those below it; the posts with a tag | `CONTENT_CATEGORY_ADDRESS`, `CONTENT_TAG_ADDRESS` |
 | `/docs/install`, `/docs` | An entry of a [type that was added](#content-types), and the list of them | `.at("/docs/{path}")` |
+| `/search?s=water` | What visitors find, where the application has [a search](#a-search-for-visitors) | `Search::new().at("/find")` |
 | `/feed` | The ten latest posts, as RSS | |
 | `/sitemap.xml`, `/robots.txt` | Every address that a search engine may find, ten thousand in a file | |
 | `/vendor/theme/…` | The files in the theme's folder `assets` | |
@@ -1431,6 +1438,7 @@ themes/aurora/
   index.html        any page that has no template of its own
   single.html       a post
   page.html         a page
+  search.html       what was found
   404.html          an address where nothing is
   parts/            what several templates share
   assets/           styles, scripts, fonts, pictures
@@ -1449,6 +1457,7 @@ order (`a_page_takes_the_first_template_that_is_there_as_wordpress_does`):
 | An entry of the type `docs` | `single-docs-{slug}`, `single-docs`, `single`, `singular`, `index` |
 | The list of that type | `archive-docs`, `archive`, `index` |
 | A category, a tag | `category-{slug}`, `category`, `archive`, `index`; `tag-{slug}`, `tag`, and so on |
+| The search for visitors, with what was found and before anybody looks for anything | `search`, `index` |
 | An address where nothing is | `404`, `index` |
 
 The templates are written as all templates of the framework are, and each of them is given:
@@ -1460,6 +1469,7 @@ The templates are written as all templates of the framework are, and each of the
 | `entry`, and each of `entries` | `title`, `url`, `body`, `excerpt`, `image`, `date`, `updated`, `author`, `categories`, `tags`, `type`, `type_title`, `previous`, `next`, `children`, `headings`, `edit_url` and a few more |
 | `pagination` | `current`, `last`, `total`, `previous`, `next`, `pages` |
 | `term` | `name`, `url`, `description`, `slug`, `kind`, `children` |
+| `search` | `url`, `text`, `type`, `busy`; on a site without a search it is nothing |
 | `menus`, `theme` | each [menu](#menus) by its place in `theme.json`, and each setting by its name |
 | the theme's functions | `head()`, `foot()`, `before_entry()`, `after_entry()`; `asset("theme.css")`, `image(entry.image)`, `latest(3)`, `categories()`, `tags(20)`, `absolute(entry.url)`; `__("Older posts")`, `trans_choice(..)` |
 
@@ -1468,6 +1478,8 @@ The templates are written as all templates of the framework are, and each of the
   `a_visitor_is_told_nothing_of_it_and_the_log_everything`). One in `theme.json` stops the application as it starts, and says the
   line and what to write (`a_mistake_in_theme_json_stops_the_start`).
 - **What a template doesn't ask for isn't read from the database.** A list that prints no author asks for none.
+- **`entry.excerpt` is what somebody typed, or the first 55 words of the text,** 400 characters at most and without its tags. In those a `·`
+  stands between two parts, such as a heading and what is under it, where the first has no sign at its end.
 - **The files in `assets` are sent compressed, and a style sheet without its comments**
   (`a_style_is_sent_compressed_and_without_its_comments`). One that begins with `/*!` stays. With `APP_DEBUG=true` a browser is
   given the file as it is.
@@ -1759,6 +1771,293 @@ settings, and costs it 1 to 83 µs.
 
 The screen has a script and a stylesheet of its own: 11.3 and 2.7 KB compressed, 36.7 and 10.3 KB as they are. They bring moving by
 the mouse, a finger and the keyboard with them and need no library. No other page of the admin loads them, and no page of the site.
+
+## A search for visitors
+
+One more line on the provider, and visitors find what is published:
+
+```rust
+use otwdesign_content::{Search, theme};
+
+otwdesign_content::service_provider::<User>().theme(theme!("themes/aurora")).search(Search::new())
+```
+
+```sh
+cargo run -- migrate           # makes the table content_search
+cargo run -- content:search    # writes the words of every entry that is there already
+```
+
+Run `migrate` before the new program answers: until the table is there, whoever saves something public in the admin gets an error with
+nothing changed, and whoever searches gets one too (`without_the_table_the_command_says_what_comes_first`). `content:search` can run
+while the site is used.
+
+From then on each save writes the words of its entry. An application without that line has nothing of it: no table, no address,
+no statement more at a save, and next to none of its code in the program (`a_site_without_a_search_has_no_table_and_asks_nothing_more`,
+`a_site_without_a_search_has_no_page_for_it`).
+
+**Run `content:search` again when the search was off for a while,** and not only the first time. What was saved meanwhile is found by the
+words that it had before, until the command has run (`what_was_saved_while_the_search_was_off_is_put_right`). Nothing says so by
+itself: a search that finds too little has no line in the log.
+
+### What is found
+
+- **Only what is public, at the moment of the search.** A draft, an entry in the Trash, one that is scheduled for later and one that
+  stands under any of those are neither found nor counted (`nothing_is_found_or_counted_that_is_not_public`). A scheduled entry is
+  found from its time on, and one under a page that is published again at once, with nothing having run for it
+  (`an_entry_under_one_that_is_not_public_is_found_once_that_one_is`).
+- **Posts, pages, and each type that was added.** `.searchable(false)` leaves out a type where it is added, and `Search::new().without(Kind::Page)`
+  leaves one out for this application. The page of a theme shows those that have an address on the site.
+- **By the title, the text and the excerpt.** Names of categories, tags and authors aren't looked in, nor is what a page shows around
+  its text, nor what nobody reads there: a comment in the HTML, a script, the description of a picture.
+- **Every word has to be there.** The last one may be the beginning of one, from its third letter on: `garden wat` finds "water garden",
+  for whoever searches while they type. Capitals and accents make no difference, and no word is too common or too short to be one
+  (`every_word_has_to_be_there_and_the_title_counts_the_most`). Where nothing has all the words, they are tried without their
+  endings, one letter shorter and then up to three: `gardens` finds "garden".
+- **The title counts the most:** first what has all the words in its title, then what has some of them there, then what says them often or
+  in a heading, and among equals the newest.
+- **What isn't a letter or a digit stands between two words.** `"`, `-`, `*`, `&` and `:` mean nothing, and no word that somebody types
+  is one of the database's own (`signs_mean_nothing`). So `C++` looks for "c", and `.env` for "env".
+- **Names out of code are found whole and by their parts.** `Admin::menu`, `content_menu_items` and `HttpClient` are found as they are
+  written, as one word (`httpclient`), and by each part, `menu` or `client`. What has the name as it was typed comes before what only
+  has its parts. The end of a part is none: `lient` finds nothing (`names_are_found_whole_and_by_their_parts`).
+- **Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese** are found by every two characters that stand side by side, since nothing
+  there says where a word ends: `東京` finds "東京の天気". It also finds what has the two characters by chance: `京都` finds "東京都". Each
+  database does so in the same way, and none needs a plugin for it (`a_language_without_spaces_finds_what_it_says`).
+- **Of what was typed** 120 characters and eight words are looked at, and of a word forty letters.
+
+### The page of a theme
+
+It is at `/search`, or where `Search::new().at("/find")` says, and the words are in `?s=`, as in WordPress. A form for it in the
+theme's `layout.html`:
+
+```html
+{% if search %}
+    <form action="{{ search.url }}" role="search">
+        <input type="search" name="s" value="{{ search.text }}" aria-label="{{ __("Search") }}" required>
+        <button>{{ __("Search") }}</button>
+    </form>
+{% endif %}
+```
+
+The theme's `search.html` draws what was found, and where it has none, `index.html` does. It is a list as the others are, `entries`
+with its `pagination`, and the `excerpt` of each entry is the piece of its text around the words, with each of them in a `<mark>`. That is HTML
+already, and those marks are the only tags in it, whatever the entry says
+(`a_result_shows_the_words_where_they_stand`, `what_was_typed_is_a_text_wherever_it_stands`). A `·` stands in it where a heading, an
+item of a list or another part of the text ends without a sign of its own. `entry.type_title` says what an entry is, such as
+"Post" or the `singular` of a type of yours. `site/themes/aurora/search.html` is one. A hidden field, `<input type="hidden" name="type" value="docs">`, keeps a form to one type.
+
+- **`/search` is the search's from then on.** A page of yours with that address gives way: say `.at(..)`, or give the page another.
+  A route of the application's own comes first, as everywhere (`a_page_of_the_applications_own_knows_what_was_looked_for`).
+- **There are ten pages of results at most.** `pagination.total` says how many were found in all, which may be more.
+- **Nothing of it is kept and nothing is indexed.** The page of a search goes to whoever asked, with `Cache-Control: private, no-store`, and
+  it tells search engines `noindex` (`nothing_of_a_search_is_kept`). The page with the empty form is kept as every other.
+- **What somebody looked for stands in the address,** as with every search by a form like this. So it is in the access log of whatever stands in
+  front of the site, and in the browser's history. This package writes it into no log, and hands it to the database as a value,
+  beside the statement and not in it (`nobody_is_told_what_was_looked_for`). A database server that is told to log its statements,
+  the slow ones say, logs their values too.
+
+### Too many searches at once
+
+A search by a common word goes through thousands of entries, so it may cost the other visitors only so much. Each copy of the
+application makes four searches at a time, and never more than half as many as it has connections to the database: the pages keep theirs
+(`only_a_few_search_at_a_time`, `a_small_application_searches_too`). Sixty-four more wait for two seconds at most, and whoever comes behind them is told at once. The database itself ends a statement that takes three seconds
+(`the_database_ends_what_takes_too_long`), and a place is free again when the database is through with it, not when the
+visitor has gone (`a_place_is_free_again_when_the_database_is_through`).
+
+Whoever finds no place is told "Too many searches at the moment. Try again in a moment.", on a page of the theme, where
+`search.busy` is true (`too_many_searches_are_said_on_a_page_of_the_theme`).
+
+- **The log says that somebody was turned away,** once a minute at most and with the reason, and nothing of what they looked for.
+- **That answer is a `429` with a `Retry-After`, and it says that the site is busy with searches.** It doesn't say that this visitor
+  asked too often, which is what a `429` in the log of a proxy is easily taken for.
+- **The places are everybody's.** Somebody who asks again and again by a common word can keep others from searching for as
+  long as they go on, though never from reading the pages. Against that a site limits how often one address may search: in front of
+  the application, where a proxy or a CDN does it, or by a middleware in front of everything:
+
+  ```rust
+  use laravel::http::{Next, Request, Response, middleware};
+  use laravel::http::middleware::Throttle;
+
+  /// Thirty searches a minute for each visitor.
+  #[middleware]
+  async fn few_searches(request: Request, next: Next) -> laravel::Result<Response> {
+      if request.path() != "/search" {
+          return Ok(next.run(request).await);
+      }
+
+      Throttle::per_minute(30).bucket("searches").handle(request, next).await
+  }
+
+  .with_middleware(|middleware, _| {
+      middleware.append(few_searches);
+  })
+  ```
+
+  Its `429` is the framework's own page and not one of the theme's (`a_site_gives_each_visitor_so_many_searches`). And it goes by
+  the address that the framework knows. Behind a proxy that the application wasn't told to trust (`trust_proxies`) that is the
+  proxy's: all visitors count as one, and the limit is everybody's together.
+
+### A page or an answer of your own
+
+What the page of a theme shows is there for any program, in an application without a theme too:
+
+```rust
+use laravel::prelude::*;
+use otwdesign_content::{Kind, search_for};
+
+#[laravel::query]
+pub struct Looking {
+    s: Option<String>,
+    page: Option<u64>,
+}
+
+/// `GET /find?s=…`
+pub async fn find(Query(looking): Query<Looking>) -> laravel::Result<View> {
+    let search = search_for(looking.s.as_deref().unwrap_or_default()).kind(Kind::Post);
+    let text = search.text().to_owned();
+    let Some(found) = search.page(looking.page.unwrap_or(1)).await? else {
+        laravel::abort!(404);
+    };
+
+    Ok(view("find", data! { text => text, found => found }))
+}
+```
+
+```html
+<form action="/find"><input type="search" name="s" value="{{ text }}" aria-label="Search"></form>
+<h1>{{ found.total }} found</h1>
+{% for result in found.entries %}
+    <h2><a href="/blog/{{ result.path }}">{{ result.entry.title }}</a></h2>
+    <p>{{ result.piece.marked|safe }}</p>
+{% endfor %}
+```
+
+(`a_page_of_the_applications_own_shows_what_is_found` is this page.) `.kind(..)` once more adds a type, without it every type is looked
+in, `.per_page(20)` is the most a page may have, and with `.any_word()` one of the words is enough.
+`result.piece.heading` names the heading that the words stand under, for a link that leads there. `.keys()` in place of `.page(..)` hands out the
+keys alone, a thousand at most, for an application that reads and orders the entries itself. Where there is no place the error is
+`SearchIsBusy`: handed on by `?` it is the same `429`, and `error.is::<SearchIsBusy>()` is for who says it on a page.
+
+### `content:search`
+
+The command goes through all entries, the newest first, and writes the words of each that has none or others, a few at a time and each few in a
+change of their own. So the site is used meanwhile. A run that was cut short has done what it has done, and the next one goes on with the
+rest. It says how many were missing, and ends with `1` where some are left (`an_entry_that_is_refused_is_left_and_said`). Before
+`migrate` has made the table it says that, and ends with `1` too (`without_the_table_the_command_says_what_comes_first`).
+
+It is for what was there before the search was switched on, or switched on again; for an entry that a query wrote **past the
+model**, of which this package hears nothing (`what_a_query_changed_is_put_right`); for one that a program saved outside of a transaction
+where the words could not be written, which that program was told; and for a new version of this package that says to run it.
+
+`content:search --fresh` empties the table first, and writes all of it anew. Until the command is through, visitors find what is written
+again already, and nothing else. It is for MySQL and MariaDB, where [the index of the words only grows](#what-the-search-costs).
+
+**Where the disk is slow,** MySQL can be busy with its index for a minute on end, and the command ends with `1` when five entries in a row
+found no time. On a disk that writes 25 MB a second it had written the words of 4,900 entries after five minutes. On one of 6 MB a second
+it ended after 21 minutes with 5,300 of 21,500 done, and the next time after three minutes with 330 more. Nothing is lost by that, so run
+it until it ends with `0`:
+
+```sh
+for try in $(seq 30); do ./your-application content:search && break; sleep 60; done
+```
+
+That ends after thirty times at the latest: a mistake that no waiting mends, such as no database, ends the command with `1` too.
+
+### What the search costs
+
+Measured on 2 January 2027 with a release build on a server with eight threads and some other work (a load of 1 to 4), each database in a
+container on it: 20,000 posts and 2,000 entries of a nested type, of 1,500 to 8,500 letters each, 20,960 of them public. MySQL and MariaDB
+had room in memory for both tables (see below). A search took this long in the middle of thirteen times:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| A word that nearly every entry has | 121 ms | 50 ms | 116 ms | 85 ms |
+| One that a tenth have | 18 ms | 8.9 ms | 20 ms | 13 ms |
+| One that four entries have | 3.2 ms | 1.2 ms | 4.9 ms | 3.4 ms |
+| One that none has | 8.2 ms | 1.2 ms | 7.5 ms | 5.2 ms |
+| Eight of them | 144 ms | 60 ms | 224 ms | 158 ms |
+| The tenth page | 128 ms | 58 ms | 111 ms | 86 ms |
+
+What takes long is that every entry with the word is counted and put in order. The page of a theme took up to fifteen milliseconds more.
+While thirty people searched for such words without a pause, a post that was drawn for the first time took at most 2 ms longer in the
+middle and a save 1 ms, and on SQLite the post took 14 in place of 7 ms.
+
+A save of an entry through the model took this long in the middle of 1,200 times, and 95 in a hundred were within what stands in brackets:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| Without the search | 0.07 ms (0.2) | 1.1 ms (2.4) | 3.1 ms (10.0) | 1.0 ms (2.1) |
+| With it | 0.7 ms (33) | 2.5 ms (14) | 4.2 ms (11) | 1.6 ms (3.5) |
+
+On PostgreSQL the words of a few entries wait together until one save puts them all into the index. In two runs of 300 saves that was one in
+about sixty, and it took up to 62 ms. An entry of 500,000 letters, the longest that the form takes, took about 0.1 s to save on the three
+servers and 0.05 s on SQLite, in place of 2 to 22 ms.
+
+On the disk, for these 22,000 entries:
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| The entries | 133 MB | 86 MB | 176 MB | 176 MB |
+| The table of the search | 2 MB | 75 MB | 124 MB | 124 MB |
+| Its index | 15 MB | 39 MB | 250 to 800 MB | 250 to 710 MB |
+| `content:search` took | 64 s | 46 s | 77 s | 59 s |
+
+**On MySQL and MariaDB the index of the words grows with every save.** What a save or a deletion takes out of an entry stays in the index,
+though nobody finds it any more. A hundred saves a day are 36,500 in a year. So many, of these entries and by
+four people at once, came to this on a twelve-core machine:
+
+| | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- |
+| The index after `content:search` | 801 MB | 709 MB |
+| After 36,480 saves | 1,671 MB | 1,303 MB |
+| After `content:search --fresh` | 777 MB | 701 MB |
+| That took | 36 s | 45 s |
+
+That is 16 to 24 KB for each save, and more where the texts are longer. `--fresh` gives back what has come since, and no more: the same words
+of the same entries took from 250 to 800 MB after one filling and another, as the server happened to write them. So leave room for the larger
+of the two, and run it when the index is well above that. With `innodb_ft_cache_size = 80000000` in the configuration of MySQL, in place of its
+8 MB, the three were 641, 1,178 and 601 MB. How large the index is, whoever has the privilege `PROCESS` is told by:
+
+```sql
+select round(sum(file_size) / 1048576) as megabytes
+from information_schema.innodb_tablespaces   -- innodb_sys_tablespaces on MariaDB
+where name like concat(database(), '/fts%');
+```
+
+- **A search is one statement that finds and counts,** one for the texts of the entries that are shown, and one for where they stand where a
+  type is nested. Where nothing has all the words the first is asked again without their endings, twice at most. On PostgreSQL one more sets
+  the limit of time, within a transaction of their own. It is so however much there is (`a_search_runs_a_fixed_number_of_statements`).
+- **A save of a public entry is two statements more,** three on SQLite: the entry is read once more, and its words are written. One that takes an
+  entry off the site takes the words out. A draft costs nothing (`a_site_without_a_search_has_no_table_and_asks_nothing_more` counts each).
+- **Several copies of an application, or a pooler in front of the database,** share its connections, and each copy makes its own four searches.
+  Where a pooler has no more connections to give than those come to, the pages wait behind the searches. A copy with `DB_MAX_CONNECTIONS=4`
+  makes two at a time, and one with 2 or 3 makes one.
+- **On PostgreSQL a search is a transaction of its own** that sets its limit and is always undone. So with read replicas it goes to the
+  connection for writes. It can be made within a change of yours, which stays as it is (`a_search_within_a_change_leaves_the_change_as_it_is`).
+- **A save that changes no word writes nothing into the table,** and a change beside the texts, such as giving the entries of one user to
+  another, doesn't read them either (`a_change_that_leaves_every_word_writes_nothing`).
+
+What to know of the databases:
+
+- **PostgreSQL** needs a database in UTF8, and `migrate` says so where it isn't one (`an_encoding_without_every_letter_is_refused`).
+- **MySQL and MariaDB need room in memory for both tables,** `content_entries` and `content_search`. A word that nearly every entry has is found
+  by reading the two, and with the 128 MB that these servers give all their tables as installed (`innodb_buffer_pool_size`) they come from the
+  disk at each such search. That took 1.4 s on MySQL and 2.6 s on MariaDB, and more than three on a server with four threads, in place of 0.12
+  and 0.09 s. A rare word takes about 4 ms either way. So set it to more than the two have together, here 300 MB, which the server says:
+
+  ```sql
+  analyze table content_entries, content_search;
+
+  select round(sum(data_length) / 1048576) as megabytes
+  from information_schema.tables
+  where table_schema = database() and table_name in ('content_entries', 'content_search');
+  ```
+
+  Where it is too small, a search for such a word can go over its three seconds though nobody else is searching. The visitor then reads "Too many
+  searches at the moment. Try again in a moment.", a `429` with `Retry-After: 5`, and the log says "a search was turned away …: it took too long".
+- **MySQL and MariaDB** find what is committed. A test of yours that saves an entry and looks for it within one transaction, as tests mostly run,
+  finds nothing there. And a server that was told an `innodb_ft_min_token_size` above 3, which is what it is as installed, knows no words of one letter.
+- **SQLite** has to have FTS5, which the framework's own build of it has.
 
 ## Where the site shows an entry, and previews
 
@@ -2357,6 +2656,8 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Choosing the menu of a place; deleting a menu | 8; 10, and one more for each place that showed it |
 | A program's [`NewMenu`](#menus), for one place | 8; and at each start after it 1, or 2 where the menu has another name by then |
 
+What [a search for visitors](#what-the-search-costs) adds to a save, on a site that has one, is said there.
+
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the
 image alone or takes it off ask nothing. What the answer costs is the library's own: Media's is two queries, so a
@@ -2583,6 +2884,9 @@ On a site with a theme, what goes wrong while a page is drawn is an error in the
 a template, a part of another package's that failed or took too long (which place, and which function), a signed-in visitor of whom
 it can't be read what they may edit, and an answer that couldn't be compressed. The visitor of the first is shown the page for
 errors, and the others are sent their page without the part, without the Edit link, and as it is. A visit leaves no line.
+
+Of [a search](#a-search-for-visitors) there is a line when somebody was turned away, once a minute at most, and an error for an entry
+whose words `content:search` couldn't write. Neither says what was looked for.
 
 Left as it is: the line is written by the process, after the change is kept. A process that is killed between the
 two leaves the change without its line: in a test the process was killed eight times under load, and 14 of 7,244
@@ -2834,8 +3138,8 @@ entries at once; a version's categories, tags, image or status; comparing two ve
 the browser for when there is no connection; "somebody else is editing this"; comments; custom fields that a user makes up (a
 package's are above); languages; another author for many entries at once; private and password-protected posts; a "Mine" view; a
 preview of categories, tags or an image that aren't saved yet; sticky posts. Of [menus](#menus): new pages that add themselves to
-one, and the CSS classes, the link relation and the description of an item. Of a site with a theme: a search for visitors, comments,
-widgets, shortcodes, the bar at the top for whoever is signed in, and another theme by a click.
+one, and the CSS classes, the link relation and the description of an item. Of a site with a theme: comments, widgets, shortcodes,
+the bar at the top for whoever is signed in, and another theme by a click.
 
 ## Developing
 
