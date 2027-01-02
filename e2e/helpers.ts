@@ -41,3 +41,9 @@ export async function deleteMenus(browser: Browser, baseURL: string | undefined)
     }
     await page.context().close();
 }
+
+/** Where the head, the text and the foot of a page of the theme begin, in pixels from the left. */
+export const beginnings = (page: Page) =>
+    page.evaluate(() =>
+        ['header', 'main', 'footer'].map((part) => document.querySelector(`body > ${part}`)!.getBoundingClientRect().left),
+    );

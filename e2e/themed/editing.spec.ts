@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { signIn, visitor } from '../helpers';
+import { beginnings, signIn, visitor } from '../helpers';
 
 /** No other engine's run gives these names. The slugs that are made of titles end with it. */
 const run = Date.now().toString(36);
@@ -147,6 +147,8 @@ test('a page is given another template', async ({ page }) => {
     const before = await width();
     await choose('Full width');
     expect(await width()).toBeGreaterThan(before);
+    const [head, text, foot] = await beginnings(page);
+    expect([head, foot]).toEqual([text, text]);
     await choose('Default template');
     expect(await width()).toBe(before);
 });

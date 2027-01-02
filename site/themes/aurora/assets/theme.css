@@ -25,8 +25,8 @@ body > footer {
     padding: 1.5rem 1rem;
 }
 
-/* Pages with the template wide.html. */
-body.template-wide > main {
+/* Pages with the template wide.html. The head and the foot go with the text, so that all three begin in one line. */
+body.template-wide > * {
     max-width: 80rem;
 }
 
@@ -77,6 +77,20 @@ h3 {
 .pages {
     justify-content: space-between;
     margin-block-start: 3rem;
+}
+
+/* Each browser draws these in letters and colours of its own. Here they have those of the page. */
+button,
+input,
+select,
+textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--quiet);
+    background: var(--paper);
+    color: inherit;
+    font: inherit;
 }
 
 /* What somebody writes into a text. Nothing of it is wider than the screen. */
@@ -160,7 +174,7 @@ figure.code pre {
 }
 
 /* A chapter of the handbook beside the list of all of them, or below it where there is no room. */
-body.entry.type-docs > main {
+body.entry.type-docs > * {
     max-width: 64rem;
 }
 

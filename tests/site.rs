@@ -12,7 +12,7 @@ use common::site::{
     HILLS, PAPER, SEA, SECRET, SITE, Statements, begun, drawn_by, html, line, probe, said, shown, walked, with_files,
 };
 use common::types::{doc, nested_docs, set, under};
-use common::{Account, add, add_category, bare, bulk, enter, moment, page, people, plant, titled};
+use common::{Account, add, add_category, bare, bulk, enter, moment, page, people, plant, titled, with};
 
 fn create() -> Application {
     drawn_by(probe()).create()
@@ -944,15 +944,34 @@ async fn the_scripts_of_a_text_run_unless_the_site_says_no() -> laravel::Result<
     assert!(page.contains(WITH_A_SCRIPT), "{page}");
     assert!(feed.contains("alert(2"), "{feed}");
 
-    let [page, feed] = with_a_script(service_provider().theme(begun()).without_scripts()).await?;
-    assert!(page.contains("<p>Come in</p>"), "{page}");
-    for (name, answer) in [("page", page), ("feed", feed)] {
-        for gone in ["alert(", "No frames", "iframe"] {
-            assert!(!answer.contains(gone), "{gone} is in the {name}: {answer}");
+    for without in [
+        service_provider().theme(begun()).without_scripts(),
+        service_provider().without_scripts().theme(begun()),
+    ] {
+        let [page, feed] = with_a_script(without).await?;
+        assert!(page.contains("<p>Come in</p>"), "{page}");
+        for (name, answer) in [("page", page), ("feed", feed)] {
+            for gone in ["alert(", "No frames", "iframe"] {
+                assert!(!answer.contains(gone), "{gone} is in the {name}: {answer}");
+            }
         }
     }
 
     Ok(())
+}
+
+/// Whoever asks for texts without scripts counts on it. Where no theme draws the pages nothing takes them out, so they are told.
+#[laravel::test]
+async fn nobody_counts_on_texts_without_scripts_where_no_theme_takes_them_out() {
+    let failed = with(service_provider().without_scripts())
+        .create()
+        .boot()
+        .await
+        .expect_err("no theme takes them out");
+    let failed = failed.to_string();
+    for says in ["`.without_scripts()`", "`.theme(..)`", "filter_html(&entry.body)"] {
+        assert!(failed.contains(says), "{says}: {failed}");
+    }
 }
 
 #[laravel::test(app = create)]

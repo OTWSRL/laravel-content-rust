@@ -10,8 +10,8 @@ use laravel::http::{Method, Next, middleware};
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use laravel::view::use_csp_nonce;
-use otwdesign_content::{Kind, Status, redraw_pages};
+use laravel::view::{Html, use_csp_nonce};
+use otwdesign_content::{Kind, Place, RegistersContent, Status, redraw_pages};
 
 mod common;
 
@@ -316,11 +316,11 @@ async fn a_site_that_search_engines_leave_out_says_so_wherever_they_look(app: Ap
     Ok(())
 }
 
-/// A folder of an application with `files` in its `public`.
+/// A folder of an application with `files` in it.
 fn folder_with(name: &str, files: &[(&str, &str)]) -> String {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     for (path, written) in files {
-        let file = folder.join("public").join(path);
+        let file = folder.join(path);
         fs::create_dir_all(file.parent().expect("a folder")).expect("a folder for the files");
         fs::write(file, written).expect("a file");
     }
@@ -333,9 +333,9 @@ async fn a_file_in_public_comes_before_what_the_site_has_there() -> laravel::Res
     let folder = folder_with(
         "files-in-front",
         &[
-            ("robots.txt", "User-agent: *\nDisallow: /\n"),
-            ("about", "a file"),
-            ("pictures/sea.txt", "the sea"),
+            ("public/robots.txt", "User-agent: *\nDisallow: /\n"),
+            ("public/about", "a file"),
+            ("public/pictures/sea.txt", "the sea"),
         ],
     );
     let app = drawn_by(begun()).with_env("APP_BASE_PATH", &folder).create();
@@ -367,6 +367,49 @@ async fn a_file_in_public_comes_before_what_the_site_has_there() -> laravel::Res
         Ok::<_, laravel::Error>(())
     })
     .await
+}
+
+/// A server may be asked for a page by any name that somebody writes into their request. What is drawn for them is kept for all
+/// who come after, by the site's own name.
+#[laravel::test]
+async fn nobody_is_given_a_page_with_the_name_that_another_asked_by() -> laravel::Result<()> {
+    let page = "framework: {{ url(\"/x\") }}\npackage: {{ foot() }}\n";
+    let folder = folder_with("by-another-name", &[("resources/views/vendor/theme/page.html", page)]);
+    for (says_its_own, asked_by) in [
+        (false, "package: <p></p>"),
+        (true, "package: <p>https://evil.example.com/y</p>"),
+    ] {
+        let app = drawn_by(begun())
+            .with_env("APP_BASE_PATH", &folder)
+            .with_services(move |app| {
+                app.content().place(Place::Foot, move |_| async move {
+                    let address = if says_its_own {
+                        laravel::url::to("/y")
+                    } else {
+                        String::new()
+                    };
+
+                    Ok(Html::raw(format!("<p>{address}</p>")))
+                });
+            })
+            .create();
+        app.scope(async || {
+            let people = people().await?;
+            plant(Kind::Page, &people.author, "About", Status::Publish, moment(THEN)).await?;
+            let theirs = app.get("/about").header("host", "evil.example.com").await.text();
+            assert!(theirs.contains(&format!("framework: {SITE}/x\n")), "{theirs}");
+            assert!(theirs.contains(asked_by), "{theirs}");
+
+            let ours = html(&app, "/about").await;
+            assert!(ours.contains(&format!("framework: {SITE}/x\n")), "{ours}");
+            assert!(!ours.contains("evil"), "{ours}");
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
 #[laravel::test(app = create)]

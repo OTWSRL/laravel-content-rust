@@ -1377,8 +1377,9 @@ A site that names no theme has none of this: no address, no screen, no query, an
 - **Each page has one address.** `/Blog/Hello/` leads to `/blog/hello`, and a page that is asked for by its last name alone to its
   whole path (`a_page_has_one_address_and_every_other_spelling_leads_there`). [An address that an entry had
   before](#an-address-that-an-entry-had-before) leads to the one it has now.
-- **What isn't public is at no address,** in no list, in no feed and in no sitemap, and nobody is told that it is there
-  (`what_is_not_public_is_at_no_address`, `nobody_is_told_of_an_entry_that_is_not_on_the_site`).
+- **What isn't public is at no address,** in no list and no number of one, in no menu, in no feed and in no sitemap, and nobody is
+  told that it is there (`what_is_not_public_is_at_no_address`, `no_page_says_a_word_of_what_is_not_public`,
+  `nobody_is_told_of_an_entry_that_is_not_on_the_site`).
 - **Whatever the site names leads somewhere.** An entry that another program stored with a slug that no address has, none at all
   or one with a `/` in it, is in no list, no menu, no feed and no sitemap (`whatever_is_on_the_site_leads_somewhere`). A page of a
   list shows one fewer then.
@@ -1475,8 +1476,11 @@ yet kept is missed by none (`what_one_copy_of_the_site_changes_the_other_shows_a
   text. So does a proxy: the pages go out with `Cache-Control: public, no-cache` and an `ETag`. They are compressed once, with
   Brotli or gzip, for whoever takes them so.
 - **Whatever is changed in the admin shows at once,** and what a program changes through the models too. An entry that is planned
-  is there at its minute (`a_planned_post_is_there_at_its_minute`). What nobody tells of, such as an author's new name or a row
-  that was changed by hand, shows after ten minutes at the most (`no_page_is_older_than_ten_minutes`).
+  is there at its minute (`a_planned_post_is_there_at_its_minute`). What nobody tells of, such as an author's new name, a row
+  that was changed by hand or a database that was put back to an earlier day, shows after ten minutes at the most
+  (`no_page_is_older_than_ten_minutes`, `a_database_that_was_put_back_has_its_pages_kept_again`).
+- **While the database has no answer there is no page,** not even one that is kept: it may have been taken back since
+  (`while_the_database_has_no_answer_there_is_no_page_and_then_it_is_back`).
 - **A program that writes past the models** calls `otwdesign_content::redraw_pages().await?` at the end of its transaction.
 - **The pages take 24 MB at the most** in each running copy, which is about a thousand of them. Those that nobody asked for in a
   while make room for others. A page that many ask for at the same moment is drawn once for all of them
@@ -1531,7 +1535,8 @@ async fn share(page: ShownPage) -> laravel::Result<Option<Html>> {
 - **`place_for_each_visit`** is for what each visitor sees otherwise. Its page is made ready at every visit and no proxy keeps it.
   Where a script can fetch the same thing, the page stays as quick as any other.
 - **What fails, or takes more than three seconds, is left out** and told to the log. The page is there all the same, and is drawn
-  again a minute later (`a_page_without_a_part_that_failed_is_kept_for_a_minute`).
+  again a minute later (`a_page_without_a_part_that_failed_is_kept_for_a_minute`,
+  `a_part_that_never_comes_keeps_its_page_for_three_seconds_and_no_other`).
 
 `site/src/seo.rs` and `site/src/reader.rs` are two such packages, and `site/src/themed.rs` is a whole site with a theme, a form of
 its own and types of another package.
@@ -1546,6 +1551,9 @@ and what is stored stays as it is (`the_scripts_of_a_text_run_unless_the_site_sa
 ```rust
 otwdesign_content::service_provider::<User>().theme(otwdesign_content::theme!("themes/aurora")).without_scripts()
 ```
+
+An application without a theme doesn't start with that line, since nothing would take them out of its own pages
+(`nobody_counts_on_texts_without_scripts_where_no_theme_takes_them_out`): print `otwdesign_admin::filter_html(&entry.body)` there.
 
 ## Where the site shows an entry, and previews
 

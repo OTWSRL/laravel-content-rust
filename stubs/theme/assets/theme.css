@@ -74,6 +74,20 @@ h3 {
     margin-block-start: 3rem;
 }
 
+/* Each browser draws these in letters and colours of its own. Here they have those of the page. */
+button,
+input,
+select,
+textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--quiet);
+    background: var(--paper);
+    color: inherit;
+    font: inherit;
+}
+
 /* What somebody writes into a text. Nothing of it is wider than the screen. */
 img,
 video,
