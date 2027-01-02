@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::view::view;
 use laravel::{Application, model};
 use otwdesign_admin::RegistersAdmin;
-use otwdesign_content::{in_theme, theme};
+use otwdesign_content::{Search, in_theme, theme};
 
 use crate::app::migrations;
 use crate::docs::DocsServiceProvider;
@@ -25,7 +25,11 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_providers(|providers| {
             providers.add(otwdesign_admin::service_provider::<Account>());
-            providers.add(otwdesign_content::service_provider::<Account>().theme(theme!("themes/aurora")));
+            providers.add(
+                otwdesign_content::service_provider::<Account>()
+                    .theme(theme!("themes/aurora"))
+                    .search(Search::new()),
+            );
             // Two other packages, which know nothing of each other and nothing of the theme. Both put something on its pages.
             providers.add(SeoServiceProvider);
             providers.add(ReaderServiceProvider);

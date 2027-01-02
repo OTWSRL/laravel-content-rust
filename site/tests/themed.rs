@@ -214,3 +214,20 @@ async fn a_form_of_the_hosts_own_stands_in_the_frame_of_the_theme(app: Applicati
 
     Ok(())
 }
+
+/// The form is on every page, and what is found is drawn by a template of the theme.
+#[laravel::test(app = create)]
+async fn a_visitor_finds_what_is_written(app: Application) -> laravel::Result<()> {
+    for path in ["/", "/contact", "/search"] {
+        let page = read(&app, path).await;
+        assert!(
+            page.contains("<form class=\"search-form\" action=\"/search\" role=\"search\">"),
+            "{page}"
+        );
+    }
+    let page = read(&app, "/search?s=rye+%22bread%22").await;
+    assert!(page.contains("name=\"s\" value=\"rye &quot;bread&quot;\""), "{page}");
+    assert!(page.contains("Nothing has all of these words."), "{page}");
+
+    Ok(())
+}

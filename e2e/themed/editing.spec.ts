@@ -46,19 +46,25 @@ test('a visitor sees each change of a post at once, and its page leads back to t
     await expect(wayToTheForm(reader)).toHaveCount(0);
     await reader.goto('/');
     await expect(reader.getByRole('link', { name: title })).toBeVisible();
+    await reader.goto(`/search?s=new+loaf+${run}`);
+    await expect(reader.getByRole('link', { name: title })).toBeVisible();
 
     await wayToTheForm(page).click();
     await expect(titleOf(page)).toHaveValue(title);
     await titleOf(page).fill(`${title}, with seeds`);
     await page.getByRole('button', { name: 'Update', exact: true }).click();
     await expect(said(page)).toContainText('Post updated.');
-    await reader.reload();
-    await expect(reader.getByRole('link', { name: `${title}, with seeds` })).toBeVisible();
+    for (const list of [`/search?s=seeds+${run}`, '/']) {
+        await reader.goto(list);
+        await expect(reader.getByRole('link', { name: `${title}, with seeds` })).toBeVisible();
+    }
 
     await page.getByRole('link', { name: 'Move to Trash' }).or(page.getByRole('button', { name: 'Move to Trash' })).click();
     await expect(page).toHaveURL(/\/admin\/posts(\?|$)/);
-    await reader.reload();
-    await expect(reader.getByRole('link', { name: `${title}, with seeds` })).toHaveCount(0);
+    for (const list of [`/search?s=seeds+${run}`, '/']) {
+        await reader.goto(list);
+        await expect(reader.getByRole('link', { name: `${title}, with seeds` })).toHaveCount(0);
+    }
     expect((await reader.goto(address))?.status()).toBe(404);
     await expect(heading(reader, 'Page not found')).toBeVisible();
     await reader.context().close();
