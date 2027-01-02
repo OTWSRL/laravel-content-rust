@@ -109,7 +109,7 @@ struct Ticked {
     /// What that one is called, where it is another.
     other: Option<String>,
     /// How many of the site's first pages are shown there now, where that is what there is until it has a menu.
-    pages: Option<u64>,
+    pages: Option<u8>,
 }
 
 /// A box beside the menu, with something to add to it.

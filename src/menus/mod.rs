@@ -29,7 +29,7 @@ pub use menu::{Menu, menu};
 pub(crate) use item::{Item, Menus, Ways};
 pub(crate) use marks::{Here, as_shown};
 pub(crate) use menu::{AsSaid, begins_of};
-pub(crate) use places::{A_NAME, OfTheTheme, Place, Said, is_a_name, some_place_has_one};
+pub(crate) use places::{A_NAME, FIRST_PAGES, OfTheTheme, Place, Said, is_a_name, some_place_has_one};
 pub(crate) use read::{at_the_places, first_pages};
 
 /// Registers what an application that shows menus has of them.

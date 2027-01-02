@@ -61,7 +61,7 @@ pub(crate) async fn at_the_places(places: Vec<String>, ways: &Ways) -> laravel::
 
 /// The first pages of the site, as the first place of a theme has them until somebody puts a menu there.
 pub(crate) async fn first_pages(ways: &Ways) -> laravel::Result<Vec<Item>> {
-    let pages = path::first_pages(FIRST_PAGES).await?;
+    let pages = path::first_pages(FIRST_PAGES.into()).await?;
 
     Ok(pages
         .into_iter()

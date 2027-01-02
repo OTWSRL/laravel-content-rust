@@ -11,7 +11,7 @@ use otwdesign_admin::Attachment;
 
 use crate::brief::Brief;
 use crate::entry::Kind;
-use crate::menus::{Item, Menus};
+use crate::menus::{FIRST_PAGES, Item, Menus};
 use crate::reading::Term;
 use crate::registry::Type;
 use crate::term::TermKind;
@@ -211,16 +211,7 @@ impl MadeUp {
     /// What somebody has put together: pages on three levels, a word without an address on two of them, a category, and a link
     /// to another site in a new tab.
     fn a_menu(&self, facts: &Facts) -> Vec<Item> {
-        const ELSEWHERE: &str = "https://www.example.org/?one=1&two=2";
-
-        let item = |level: usize, title: &str, url: String| Item {
-            title: title.to_owned(),
-            new_tab: url == ELSEWHERE,
-            level,
-            at: facts.engine.addresses.at(&url),
-            url,
-            is_a_category: false,
-        };
+        let item = |level, title: &str, url| an_item(facts, level, title, url);
         let ways = facts.ways();
         let mut menu = vec![item(0, &ways.home, FRONT.to_owned())];
         for (level, has) in [
@@ -249,6 +240,18 @@ impl MadeUp {
         menu
     }
 
+    /// What a site has at the first place of its theme until somebody puts a menu there.
+    fn first_pages(&self, facts: &Facts) -> Vec<Item> {
+        let ways = facts.ways();
+
+        self.of_kind(Kind::Page)
+            .iter()
+            .filter(|page| page.level == 0)
+            .take(FIRST_PAGES.into())
+            .map(|page| an_item(facts, 0, &ways.titled(&page.brief.title), page.listed(facts).url))
+            .collect()
+    }
+
     fn as_a_tree(&self, facts: &Facts, kind: Kind) -> Tree {
         self.of_kind(kind)
             .iter()
@@ -260,6 +263,20 @@ impl MadeUp {
                 level: made.level,
             })
             .collect()
+    }
+}
+
+/// Another site, which an item of a menu leads to in a new tab.
+const ELSEWHERE: &str = "https://www.example.org/?one=1&two=2";
+
+fn an_item(facts: &Facts, level: usize, title: &str, url: String) -> Item {
+    Item {
+        title: title.to_owned(),
+        new_tab: url == ELSEWHERE,
+        level,
+        at: facts.engine.addresses.at(&url),
+        url,
+        is_a_category: false,
     }
 }
 
@@ -507,6 +524,16 @@ impl Source for MadeUp {
 
     /// Each place has the same one.
     fn menus<'a>(&'a self, facts: &'a Facts) -> Reading<'a, Menus> {
+        if !facts.settings.has_menus {
+            let first = facts.first_place();
+
+            return ready(
+                first
+                    .map(|place| (place.to_owned(), self.first_pages(facts)))
+                    .into_iter()
+                    .collect(),
+            );
+        }
         let menu = self.a_menu(facts);
 
         ready(

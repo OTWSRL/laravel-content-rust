@@ -18,7 +18,7 @@ use super::stored::PLACES;
 const LONGEST: usize = 40;
 
 /// How many pages the first place of a theme has until somebody puts a menu there: about as many as are read in one line.
-pub(crate) const FIRST_PAGES: u64 = 10;
+pub(crate) const FIRST_PAGES: u8 = 10;
 
 /// What the name of a place is, for whoever wrote one that is none.
 pub(crate) const A_NAME: &str = "a small letter, then small letters, digits and `_`, 40 characters at most";
