@@ -1,5 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { barriers } from '../helpers';
 
 /** One of every kind of page that the theme draws. What is on them is in `site/src/written.rs`. */
 const PAGES = [
@@ -44,13 +44,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
                 const said = complaints(page);
                 for (const address of PAGES) {
                     await page.goto(address);
-                    const { violations } = await new AxeBuilder({ page })
-                        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
-                        .analyze();
-                    const found = violations.map(
-                        (rule) => `${rule.id}: ${rule.nodes.map((node) => node.target.join(' ')).join(', ')}`,
-                    );
-                    expect(found, address).toEqual([]);
+                    expect(await barriers(page), address).toEqual([]);
                 }
                 expect(said).toEqual([]);
             });

@@ -487,3 +487,56 @@ async fn a_page_is_at_its_path_and_in_the_menu(app: Application) -> laravel::Res
 
     Ok(())
 }
+
+/// A menu that somebody has put together is on each page at its place, as text, and marks the one that is shown. What has no
+/// address is a heading for what is below it.
+#[laravel::test(app = create)]
+async fn the_menus_of_the_site_are_on_every_page(app: Application) -> laravel::Result<()> {
+    row("About", "about", "").await?;
+    db::table(TABLE).update(values! { "type": "page" }).await?;
+    row("Hello", "hello", "").await?;
+    let about: i64 = db::table(TABLE)
+        .filter(db::col("slug").eq("about"))
+        .max("id")
+        .await?
+        .expect("the page");
+    let menu = db::table("content_menus")
+        .insert_get_id(values! { name: "Main", name_key: "0" }, "id")
+        .await?;
+    db::table("content_menu_places")
+        .insert(values! { place: "top", menu_id: menu })
+        .await?;
+    let item = |position: i32, level: i32, leads_to: &str| {
+        values! { menu_id: menu, position: position, level: level, leads_to: leads_to }
+    };
+    let items = [
+        item(0, 0, "link").set("words", "More <b>"),
+        item(1, 1, "entry").set("target_id", about),
+        item(2, 0, "link")
+            .set("words", "Out")
+            .set("address", "https://example.org/?a=1&b=2")
+            .set("new_tab", true),
+    ];
+    for item in items {
+        db::table("content_menu_items").insert(item).await?;
+    }
+    let shown = |current: &str| {
+        format!(
+            "<nav aria-label=\"Top\"><ul><li><span>More &lt;b&gt;</span><ul><li><a href=\"/about\"{current}>About</a></li></ul>\
+             </li><li><a href=\"https://example.org/?a=1&amp;b=2\" target=\"_blank\">Out</a></li></ul></nav>"
+        )
+    };
+
+    for (path, current) in [("/", ""), ("/about", " aria-current=\"page\""), ("/blog/hello", "")] {
+        let page = app.get(path).await;
+        page.assert_ok();
+        let page = page.text();
+        assert!(page.starts_with(&shown(current)), "{path}: {page}");
+        assert!(
+            !page.contains("aria-label=\"Foot\""),
+            "nobody has put a menu there: {page}"
+        );
+    }
+
+    Ok(())
+}

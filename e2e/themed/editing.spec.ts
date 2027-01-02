@@ -1,5 +1,5 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
-import { signIn } from '../helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { signIn, visitor } from '../helpers';
 
 /** No other engine's run gives these names. The slugs that are made of titles end with it. */
 const run = Date.now().toString(36);
@@ -10,11 +10,6 @@ const heading = (page: Page, name: string) => page.getByRole('heading', { level:
 const wayToTheForm = (page: Page) => page.getByRole('link', { name: 'Edit', exact: true });
 const choice = (page: Page, name: string) => page.getByRole('combobox', { name, exact: true });
 const accentColor = (page: Page) => page.getByRole('textbox', { name: 'Accent color (required)', exact: true });
-
-/** Somebody who was never here. */
-async function visitor(browser: Browser, baseURL: string | undefined): Promise<Page> {
-    return (await browser.newContext({ baseURL })).newPage();
-}
 
 /** Adds a post titled `title`, publishes it, and follows the link to it. */
 async function publish(page: Page, title: string) {
