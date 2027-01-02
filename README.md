@@ -1643,8 +1643,67 @@ menu of its own names a place for it in the same way, and whoever uses the packa
   `.at(..)` of a type, categories and tags by `CONTENT_CATEGORY_ADDRESS` and `CONTENT_TAG_ADDRESS`, its front page, and links
   (`what_the_site_has_not_said_an_address_of_is_not_there`).
 - **A page that shows a menu is right at once,** whoever changes it: a page of a theme is drawn anew
-  (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is. A program that writes the three tables itself
-  calls `redraw_pages()` on a site with a theme.
+  (`the_pages_of_a_theme_show_each_change_at_once`), and `menu` reads what there is.
+- **A program makes a menu with `NewMenu`:** the example of a site, a package that is set up, an import. The three tables are no
+  interface, and their columns may change.
+
+```rust
+use otwdesign_content::{NewMenu, NewMenuItem};
+
+NewMenu::called("Main menu")
+    .shown_at("top")
+    .items([
+        NewMenuItem::front(),
+        NewMenuItem::entry(about.id).children([NewMenuItem::entry(team.id).called("Who we are")]),
+        NewMenuItem::posts(),
+        NewMenuItem::list("docs"),
+        NewMenuItem::heading("More").children([
+            NewMenuItem::term(news.id),
+            NewMenuItem::link("Our shop", "https://shop.example.org").in_a_new_tab(),
+        ]),
+    ])
+    .create_once()
+    .await?;
+```
+
+It goes through what the screen's save goes through, and the rows are the same
+(`a_program_makes_the_menu_that_somebody_would_have_made_on_the_screen`). What is wrong is an error that names each item and says
+why, and nothing is kept: also an item that leads to nothing, which the screen leaves out and tells the person of
+(`what_is_wrong_is_said_of_each_item_and_nothing_is_kept`). Inside a transaction of yours it is kept or undone with the rest, and
+comes behind what that does with entries, categories and tags; elsewhere it has one of its own.
+
+`create_once` is for a program that runs at each start or with each deployment. It makes nothing where a menu has the name, or where
+each of its places has ever had one. So what somebody has done since stays: another name, another menu at the place, or none because
+they took this one off or deleted it (`what_somebody_has_done_since_stays_at_each_start`). `create` says instead that the name or the
+place is taken. Neither changes a menu that is there.
+
+**What menus cost.** A page of a theme that is kept asks nothing for them. After a change the page that comes first reads all menus of
+the site in one statement, each item with the title and the address of what it leads to, and in a second one the addresses of those that
+stand under another entry; the pages after it ask for neither. Where the first place has no menu, one statement brings the first ten
+pages. It is the same however many items there are
+(`menus_take_one_statement_for_all_pages_and_one_more_for_entries_under_others`). On a site without a theme each `menu(..)` is these
+one or two statements for its own place. What the screen, a save and a deletion run is under
+[What a page costs](#what-a-page-costs), and `tests/menu_costs.rs` holds it.
+
+Measured on 2 January 2027 on the machine and in the way that the pages of a site were (at the end of
+[What a page costs](#what-a-page-costs)), with 20,000 posts, 9,000 pages in the Trash and menus of 200 items each: the version before there were menus and this one in turns, 25 times for a
+page, 150 for a deletion of one page and 30 for one of fifty. In the middle it took
+
+| | SQLite | PostgreSQL 17 | MySQL 8.4 | MariaDB 11.4 |
+| --- | --- | --- | --- | --- |
+| A post, drawn without a menu and with two | 1.6, 5.6 ms | 5.9, 9.6 ms | 8.9, 13.8 ms | 5.8, 10.9 ms |
+| The same, kept | 0.1, 0.1 ms | 0.3, 0.3 ms | 0.4, 0.4 ms | 0.4, 0.5 ms |
+| One page deleted for good, before and now | 52.1, 51.2 ms | 10.0, 10.4 ms | 28.1, 28.8 ms | 24.9, 25.5 ms |
+| Fifty at once, before and now | 38.1, 37.5 ms | 11.0, 11.6 ms | 40.3, 43.3 ms | 22.5, 21.9 ms |
+| A menu, saved | 3.6 ms | 10.0 ms | 10.2 ms | 12.2 ms |
+| The screen with a menu | 7.2 ms | 6.5 ms | 7.6 ms | 7.5 ms |
+| Its box of posts: the latest, a search, all of them | 2, 56, 99 ms | 2, 13, 16 ms | 3, 73, 153 ms | 3, 69, 159 ms |
+
+A page with both menus is 52 KB, and 9 KB without them. Whether a menu was made at all is asked within the statement of the site's
+settings, and costs it 1 to 83 µs.
+
+The screen has a script and a stylesheet of its own: 11.3 and 2.7 KB compressed, 36.7 and 10.3 KB as they are. They bring moving by
+the mouse, a finger and the keyboard with them and need no library. No other page of the admin loads them, and no page of the site.
 
 ## Where the site shows an entry, and previews
 
@@ -2239,6 +2298,7 @@ Every admin page runs the admin's own two queries first: the signed-in user, and
 | Deleting anything for good on a site that shows [menus](#menus) | one more than that, for all that goes at once: whether a menu has some of it. Where one has, three more, and for each such menu one that takes the items out and one for each level that what stood below them comes to. So for one item of one menu five |
 | Saving a menu | 11; 12 where it has fewer items than before, and 12 for a new one that is given a place. Its items are written in one statement |
 | Choosing the menu of a place; deleting a menu | 8; 10, and one more for each place that showed it |
+| A program's [`NewMenu`](#menus), for one place | 8; and at each start after it 1, or 2 where the menu has another name by then |
 
 A featured image adds no query of this package's to any of them. The form of an entry that has one asks the library for
 the file, once, and so does the save that brings another; the lists, a form without one and a save that leaves the

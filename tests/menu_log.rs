@@ -10,7 +10,7 @@ use common::{account_as, bulk, driver, enter, moment, plant};
 use laravel::db::{self, col};
 use laravel::foundation::Application;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, RegistersContent, Status};
+use otwdesign_content::{Kind, NewMenu, NewMenuItem, RegistersContent, Status};
 use serde_json::json;
 
 const THEN: &str = "2026-12-01T10:00:00Z";
@@ -118,6 +118,47 @@ async fn every_change_of_a_menu_leaves_its_line(app: Application) -> laravel::Re
         .await;
     deleted.assert_redirect();
     one_line(&["a menu was deleted", &by_ada, &menu, "no_longer_at=[\"foot\"]"]);
+
+    choose(0, other).await.assert_redirect();
+    logged();
+
+    // A program is nobody. Inside a change of its own the line is there once that is kept, and never of what was undone.
+    let of_a_program = || {
+        NewMenu::called("Secret plans")
+            .shown_at("top")
+            .items([NewMenuItem::link("Secret", "/")])
+    };
+    let made = of_a_program().create().await?;
+    one_line(&[
+        "a menu was saved",
+        "actor=the application ",
+        &format!("menu={made} new=true items=1 left_out=0 shown_at=[\"top\"] no_longer_at=[]"),
+    ]);
+    assert_eq!(of_a_program().create_once().await?, None);
+    assert!(
+        of_a_program().create().await.is_err(),
+        "the name and the place are taken"
+    );
+    let in_a_change = async |is_kept: bool| -> laravel::Result<()> {
+        db::transaction(async |_| {
+            NewMenu::called("Secret").create().await?;
+            assert_eq!(logged(), Vec::<String>::new());
+
+            if is_kept {
+                Ok(())
+            } else {
+                Err(laravel::Error::msg("undone"))
+            }
+        })
+        .await
+    };
+    assert!(in_a_change(false).await.is_err(), "it is undone");
+    let said = logged();
+    assert!(said.is_empty(), "{said:?}");
+    in_a_change(true).await?;
+    one_line(&["a menu was saved", "actor=the application ", "items=0 "]);
+    choose(0, made).await.assert_redirect();
+    logged();
 
     // A client that leaves, on SQLite only: see `tests/record.rs`.
     if driver() != "sqlite" {

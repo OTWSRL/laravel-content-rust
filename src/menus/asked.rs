@@ -13,38 +13,38 @@ use super::outline::{MOST_ITEMS, MOST_LEVELS, without};
 /// The most characters a menu's name has, and what an item is called: the tables hold no more.
 const LONGEST: usize = 200;
 
-/// A menu, as the screen sends it.
+/// A menu, as the screen sends it, and a program hands it over.
 #[laravel::input]
 pub(super) struct Sent {
     /// Nothing for a menu that isn't there yet.
-    id: Option<i64>,
+    pub(super) id: Option<i64>,
     /// How often the menu had been saved when the page was opened.
-    version: Option<i64>,
-    name: Option<String>,
-    items: Option<Vec<SentItem>>,
-    places: Option<BTreeMap<String, SentPlace>>,
+    pub(super) version: Option<i64>,
+    pub(super) name: Option<String>,
+    pub(super) items: Option<Vec<SentItem>>,
+    pub(super) places: Option<BTreeMap<String, SentPlace>>,
 }
 
 #[laravel::input]
-struct SentItem {
-    leads_to: Option<String>,
-    id: Option<i64>,
+pub(super) struct SentItem {
+    pub(super) leads_to: Option<String>,
+    pub(super) id: Option<i64>,
     /// The type whose list it leads to, by its key.
-    of: Option<String>,
-    address: Option<String>,
+    pub(super) of: Option<String>,
+    pub(super) address: Option<String>,
     /// What it is called. Nothing where that is the title of what it leads to.
-    words: Option<String>,
-    new_tab: Option<bool>,
+    pub(super) words: Option<String>,
+    pub(super) new_tab: Option<bool>,
     /// How many items stand above it.
-    level: Option<u16>,
+    pub(super) level: Option<u16>,
 }
 
 #[laravel::input]
-struct SentPlace {
+pub(super) struct SentPlace {
     /// The menu that the page says is shown there.
-    shown: Option<i64>,
+    pub(super) shown: Option<i64>,
     /// Whether this one is to be.
-    ticked: Option<bool>,
+    pub(super) ticked: Option<bool>,
 }
 
 /// A menu as somebody wants it to be.

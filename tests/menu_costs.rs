@@ -10,7 +10,7 @@ use common::{add_category, bulk, enter, moment, people, plant};
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, RegistersContent, Status, menu};
+use otwdesign_content::{Kind, NewMenu, NewMenuItem, RegistersContent, Status, menu};
 use serde_json::{Value, json};
 
 const THEN: &str = "2026-12-01T10:00:00Z";
@@ -257,6 +257,49 @@ async fn a_deletion_for_good_asks_once_whether_a_menu_has_it() -> laravel::Resul
     }
     // Three more where a menu has it, and two for each such menu: its items, and the level of what stood below.
     assert_eq!(ran, [vec![9, 9], vec![10, 10, 15, 17]]);
+
+    Ok(())
+}
+
+/// What a program runs for a menu: one that it makes, and one that it makes the first time alone, as it is asked for again at each
+/// start. The one that is there by its name costs one statement, and the one whose places have had a menu two.
+#[laravel::test(app = create)]
+async fn a_menu_of_a_program_runs_as_many_statements_however_long_it_is(app: Application) -> laravel::Result<()> {
+    let people = people().await?;
+    let adas = enter(&app, "Ada").await;
+    let news = add_category(&app, &adas, "News", None).await?;
+    let mut entries = Vec::new();
+    for number in 0..40 {
+        let page = under(Kind::Page, &people.author, &format!("Page {number}"), None).await?;
+        entries.push(page.id);
+    }
+    let mut ran = Vec::new();
+    for (round, some) in [(0, &entries[..1]), (1, &entries[..])] {
+        let named = |name: &str| {
+            let items = some
+                .iter()
+                .map(|id| NewMenuItem::entry(*id).children([NewMenuItem::term(news), NewMenuItem::front()]));
+
+            NewMenu::called(format!("{name} {round}")).items(items)
+        };
+        let mut of_this = Vec::new();
+        for (menu, is_made) in [
+            (named("First").shown_at(["top", "foot"][round]), true),
+            (named("First"), false),
+            (named("Second").shown_at(["top", "foot"][round]), false),
+        ] {
+            let statements = Statements::listen();
+            assert_eq!(menu.create_once().await?.is_some(), is_made);
+            of_this.push(statements.take().len());
+        }
+        let statements = Statements::listen();
+        named("Third").create().await?;
+        of_this.push(statements.take().len());
+        ran.push(of_this);
+    }
+    assert_eq!(ran[0], ran[1]);
+    // The name, the places, what the items lead to in two, the place held, the menu, its items, and the place given to it.
+    assert_eq!(ran[0], [8, 1, 2, 5]);
 
     Ok(())
 }

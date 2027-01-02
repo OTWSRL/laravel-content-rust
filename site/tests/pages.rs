@@ -8,7 +8,7 @@ use laravel::db::{self, values};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use otwdesign_content::{Entry, Kind, Status, TABLE, published};
+use otwdesign_content::{Entry, Kind, NewMenu, NewMenuItem, Status, TABLE, published};
 use serde_json::json;
 use spatie_permission::HasRoles;
 use spatie_tags::{HasTags, Tags};
@@ -500,26 +500,14 @@ async fn the_menus_of_the_site_are_on_every_page(app: Application) -> laravel::R
         .max("id")
         .await?
         .expect("the page");
-    let menu = db::table("content_menus")
-        .insert_get_id(values! { name: "Main", name_key: "0" }, "id")
+    NewMenu::called("Main")
+        .shown_at("top")
+        .items([
+            NewMenuItem::heading("More <b>").children([NewMenuItem::entry(about)]),
+            NewMenuItem::link("Out", "https://example.org/?a=1&b=2").in_a_new_tab(),
+        ])
+        .create()
         .await?;
-    db::table("content_menu_places")
-        .insert(values! { place: "top", menu_id: menu })
-        .await?;
-    let item = |position: i32, level: i32, leads_to: &str| {
-        values! { menu_id: menu, position: position, level: level, leads_to: leads_to }
-    };
-    let items = [
-        item(0, 0, "link").set("words", "More <b>"),
-        item(1, 1, "entry").set("target_id", about),
-        item(2, 0, "link")
-            .set("words", "Out")
-            .set("address", "https://example.org/?a=1&b=2")
-            .set("new_tab", true),
-    ];
-    for item in items {
-        db::table("content_menu_items").insert(item).await?;
-    }
     let shown = |current: &str| {
         format!(
             "<nav aria-label=\"Top\"><ul><li><span>More &lt;b&gt;</span><ul><li><a href=\"/about\"{current}>About</a></li></ul>\

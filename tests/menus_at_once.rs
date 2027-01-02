@@ -16,7 +16,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::prelude::Application;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use otwdesign_content::{Kind, RegistersContent, Status};
+use otwdesign_content::{Kind, NewMenu, NewMenuItem, RegistersContent, Status};
 use serde_json::{Value, json};
 use spatie_permission::HasRoles;
 
@@ -52,21 +52,21 @@ async fn two_at(
 }
 
 /// Sends `first` and, as it is about to be kept, `second`, which waits for it.
-async fn meet(
+async fn meet<First, Second>(
     stop: &Stop,
-    first: impl Future<Output = TestResponse>,
-    second: impl Future<Output = TestResponse>,
-) -> laravel::Result<[TestResponse; 2]> {
+    first: impl Future<Output = First>,
+    second: impl Future<Output = Second>,
+) -> laravel::Result<(First, Second)> {
     meet_as(stop, first, second, async { Ok(()) }).await
 }
 
 /// As [`meet`], with `meanwhile` done while the second one waits.
-async fn meet_as(
+async fn meet_as<First, Second>(
     stop: &Stop,
-    first: impl Future<Output = TestResponse>,
-    second: impl Future<Output = TestResponse>,
+    first: impl Future<Output = First>,
+    second: impl Future<Output = Second>,
     meanwhile: impl Future<Output = laravel::Result<()>>,
-) -> laravel::Result<[TestResponse; 2]> {
+) -> laravel::Result<(First, Second)> {
     stop.the_next();
     let second = async {
         stop.stands().await;
@@ -83,7 +83,7 @@ async fn meet_as(
     };
     let (first, second) = tokio::join!(first, second);
 
-    Ok([first, second?])
+    Ok((first, second?))
 }
 
 /// Returns once a change waits for a row.
@@ -145,7 +145,7 @@ async fn choose(app: &Application, session: &TestResponse, places: &[(&str, i64,
 async fn of_two_who_save_one_menu_the_second_is_told() -> laravel::Result<()> {
     two_at("content_menus_one", async |app, stop, [ada, abe]| {
         let id = stored("Main", &["top"], &[link("Old", "/")]).await?;
-        let [first, second] = meet(
+        let (first, second) = meet(
             stop,
             send(app, ada, menu(id, 1, "Main", &links(3, "Ada's"))),
             send(app, abe, menu(id, 1, "Main", &links(1, "Abe's"))),
@@ -157,7 +157,7 @@ async fn of_two_who_save_one_menu_the_second_is_told() -> laravel::Result<()> {
         assert_eq!(kept(id).await?, ["0 link / \"Ada's\""; 3]);
 
         // Two who were both told of it: the third of them is told again.
-        let [first, second] = meet(
+        let (first, second) = meet(
             stop,
             send(app, abe, menu(id, 2, "Main", &links(1, "Abe's"))),
             send(app, ada, menu(id, 2, "Main", &links(2, "Ada's"))),
@@ -178,7 +178,7 @@ async fn a_place_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     two_at("content_menus_place", async |app, stop, [ada, abe]| {
         let new = |name: &str| json!({ "name": name, "items": links(1, name), "places": { "top": { "ticked": true } } });
         for had_one in [false, true] {
-            let [first, second] = meet(stop, send(app, ada, new("One")), send(app, abe, new("Two"))).await?;
+            let (first, second) = meet(stop, send(app, ada, new("One")), send(app, abe, new("Two"))).await?;
 
             let one = id_in(&first);
             assert_eq!(second.status(), 409, "it had a menu: {had_one}");
@@ -247,7 +247,7 @@ async fn a_place_that_was_read_is_nobody_elses_until_the_menu_is_kept() -> larav
 async fn a_name_goes_to_the_first_of_two_new_menus() -> laravel::Result<()> {
     two_at("content_menus_name", async |app, stop, [ada, abe]| {
         let new = |name: &str| json!({ "name": name, "items": links(2, name) });
-        let [first, second] = meet(stop, send(app, ada, new("Main")), send(app, abe, new("MAIN"))).await?;
+        let (first, second) = meet(stop, send(app, ada, new("Main")), send(app, abe, new("MAIN"))).await?;
 
         let id = id_in(&first);
         assert_eq!(second.status(), 422);
@@ -327,10 +327,10 @@ async fn what_is_deleted_as_a_menu_is_saved_is_not_in_it() -> laravel::Result<()
                 let deletes = bulk(app, abe, list, "delete", &goes);
 
                 let (saved, deleted) = if saves_first {
-                    let [saved, deleted] = meet(stop, saves, deletes).await?;
+                    let (saved, deleted) = meet(stop, saves, deletes).await?;
                     (saved, deleted)
                 } else {
-                    let [deleted, saved] = meet(stop, deletes, saves).await?;
+                    let (deleted, saved) = meet(stop, deletes, saves).await?;
                     (saved, deleted)
                 };
                 deleted.assert_redirect();
@@ -364,7 +364,7 @@ async fn what_is_deleted_as_a_menu_is_saved_is_not_in_it() -> laravel::Result<()
 async fn a_menu_that_is_deleted_as_it_is_chosen_is_shown_nowhere() -> laravel::Result<()> {
     two_at("content_menus_chosen", async |app, stop, [ada, abe]| {
         let id = stored("Main", &[], &[link("One", "/")]).await?;
-        let [_, chosen] = meet(stop, delete(app, abe, id), choose(app, ada, &[("top", 0, id)])).await?;
+        let (_, chosen) = meet(stop, delete(app, abe, id), choose(app, ada, &[("top", 0, id)])).await?;
         assert_eq!(
             notice(app, &chosen, "/admin/nav-menus/locations").await,
             json!({ "kind": "error", "message": "A menu that you chose isn't there any more. Nothing was changed: choose again." })
@@ -372,7 +372,7 @@ async fn a_menu_that_is_deleted_as_it_is_chosen_is_shown_nowhere() -> laravel::R
         assert_eq!(at_the_places().await?, []);
 
         let id = stored("Main", &[], &[link("One", "/")]).await?;
-        let [chosen, deleted] = meet(stop, choose(app, ada, &[("top", 0, id)]), delete(app, abe, id)).await?;
+        let (chosen, deleted) = meet(stop, choose(app, ada, &[("top", 0, id)]), delete(app, abe, id)).await?;
         assert_eq!(
             notice(app, &chosen, "/admin/nav-menus/locations").await["message"],
             "Menu locations updated."
@@ -384,6 +384,101 @@ async fn a_menu_that_is_deleted_as_it_is_chosen_is_shown_nowhere() -> laravel::R
         assert_eq!(at_the_places().await?, []);
         assert_eq!(db::table("content_menus").count().await?, 0);
         assert_eq!(db::table("content_menu_items").count().await?, 0);
+
+        Ok(())
+    })
+    .await
+}
+
+/// Two copies of the application start at one moment, and each makes the menu that the site begins with. It is there once, for a
+/// place and for none, and neither of the two stops for the other.
+#[laravel::test]
+async fn of_two_copies_that_start_at_once_one_makes_the_menu() -> laravel::Result<()> {
+    two_at("content_menus_copies", async |_, stop, _| {
+        for places in [&["top", "foot"][..], &[]] {
+            let starts = || {
+                let menu = NewMenu::called(format!("For {}", places.len())).items([NewMenuItem::front()]);
+
+                places
+                    .iter()
+                    .fold(menu, |menu, place| menu.shown_at(*place))
+                    .create_once()
+            };
+            let (first, second) = meet(stop, starts(), starts()).await?;
+            let made = first?.expect("nobody has made it before");
+            assert_eq!(second?, None, "{places:?}");
+
+            assert_eq!(kept(made).await?, ["0 front"]);
+            let shown: Vec<String> = at_the_places().await?.into_iter().map(|(place, _)| place).collect();
+            assert_eq!(shown, ["foot", "top"]);
+        }
+        assert_eq!(db::table("content_menus").count().await?, 2);
+
+        Ok(())
+    })
+    .await
+}
+
+/// A program's change has read something before, and on MySQL and MariaDB it reads everything as it was at that moment. A menu that
+/// somebody has given a place since is there all the same, and stays.
+#[laravel::test]
+async fn a_place_that_was_given_a_menu_since_a_change_began_is_not_taken_from_it() -> laravel::Result<()> {
+    two_at("content_menus_since", async |app, _, [ada, _]| {
+        for (place, had_one) in [("top", false), ("foot", true)] {
+            if had_one {
+                let first = NewMenu::called("First").shown_at(place).create().await?;
+                delete(app, ada, first).await.assert_redirect();
+            }
+            let mut change = db::begin().await?;
+            change.scope(async |_| db::table("content_menus").count().await).await?;
+            let name = format!("Ada's at {place}");
+            let theirs = json!({ "name": name, "items": [], "places": { place: { "ticked": true } } });
+            let theirs = id_in(&send(app, ada, theirs).await);
+
+            let ours = || NewMenu::called("Ours").shown_at(place).items([NewMenuItem::front()]);
+            let (at_once, made) = change
+                .scope(async |_| Ok::<_, laravel::Error>((ours().create_once().await?, ours().create().await)))
+                .await?;
+            change.commit().await?;
+
+            assert_eq!(at_once, None, "{place}");
+            let said = made.expect_err("the place has a menu").to_string();
+            assert!(said.contains(&format!("`{place}` shows the menu “")), "{said}");
+            assert!(at_the_places().await?.contains(&(place.to_owned(), theirs)));
+        }
+        assert_eq!(db::table("content_menus").count().await?, 2);
+
+        Ok(())
+    })
+    .await
+}
+
+/// What an item leads to is deleted for good while a program makes its menu. Whoever is first: no item leads to what isn't there.
+#[laravel::test]
+async fn what_is_deleted_as_a_program_makes_a_menu_is_not_in_it() -> laravel::Result<()> {
+    two_at("content_menus_program", async |app, stop, [ada, _]| {
+        let eve = account_as("Eve", "editor").await?;
+        for (list, item) in [
+            ("pages", NewMenuItem::entry as fn(i64) -> NewMenuItem),
+            ("categories", NewMenuItem::term),
+            ("tags", NewMenuItem::term),
+        ] {
+            let of = |id: i64| NewMenu::called(list).items([item(id), NewMenuItem::front()]).create();
+            let goes = [add_to(app, ada, &eve, list, "Goes first").await?];
+            let (deleted, made) = meet(stop, bulk(app, ada, list, "delete", &goes), of(goes[0])).await?;
+            deleted.assert_redirect();
+            let said = made.expect_err("there is no such thing any more").to_string();
+            assert!(said.contains("Item 1: there is no "), "{list}: {said}");
+            assert_eq!(
+                db::table("content_menus").filter(col("name").eq(list)).count().await?,
+                0
+            );
+
+            let goes = [add_to(app, ada, &eve, list, "Goes second").await?];
+            let (made, deleted) = meet(stop, of(goes[0]), bulk(app, ada, list, "delete", &goes)).await?;
+            deleted.assert_redirect();
+            assert_eq!(kept(made?).await?, ["0 front"], "{list}");
+        }
 
         Ok(())
     })
@@ -501,7 +596,7 @@ async fn whoever_loses_the_right_while_their_change_waits_changes_nothing() -> l
             };
             let loses = async { bea.remove_role("administrator").await.map(drop) };
             let saves = send(app, ada, menu(id, version, "Main", &links(2, change)));
-            let [saved, refused] = meet_as(stop, saves, waits, loses).await?;
+            let (saved, refused) = meet_as(stop, saves, waits, loses).await?;
 
             assert_eq!(id_in(&saved), id);
             assert_eq!(refused.status(), 403, "{change}");
