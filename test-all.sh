@@ -216,8 +216,9 @@ packed_crate() {
     done <<LIST
 $packed
 LIST
-    # Everything the build reads goes out: the sources, and the migrations the crate carries.
-    git ls-files -- src database/migrations build.rs | while IFS= read -r file; do
+    # Everything the build reads goes out: the sources, what `make:theme` writes a theme from, and the migrations the crate
+    # carries.
+    git ls-files -- src stubs database/migrations build.rs | while IFS= read -r file; do
         if ! printf '%s\n' "$packed" | grep -qxF -- "$file"; then
             echo "The crate would be published without $file." >&2
             exit 1
@@ -401,7 +402,7 @@ step "What a migration and a change ask of their server, on PostgreSQL 11"
 if here; then
     tests_on postgres11 postgres://postgres@127.0.0.1:54772 \
         --test tables --test upgrade --test before_revisions --test history --test on_a_server --test left_behind \
-        --test old_addresses --test nested
+        --test old_addresses --test nested --test site_kept
 fi
 step "Rust tests on MariaDB 10.6"
 if here; then tests_on mariadb106 mariadb://root@127.0.0.1:33773 --workspace; fi

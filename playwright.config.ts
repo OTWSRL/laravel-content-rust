@@ -21,7 +21,20 @@ const others =
           ]
         : [];
 
-// Port 8771, where e2e/serve.sh starts the example site.
+const engines = [{ name: 'chromium', use: { browserName: 'chromium' as const } }, ...others];
+
+// Where e2e/serve.sh starts the example site: with pages of its own, and with a theme that draws them.
+const OWN_PAGES = 'http://127.0.0.1:8771';
+const THEMED = 'http://127.0.0.1:8775';
+
+const started = (command: string, address: string, env: Record<string, string> = {}) => ({
+    command,
+    url: `${address}/admin/login`,
+    reuseExistingServer: false,
+    timeout: 900_000,
+    env: { E2E_PASSWORD: PASSWORD, ...env },
+});
+
 export default defineConfig({
     testDir: 'e2e',
     workers: 1,
@@ -29,16 +42,16 @@ export default defineConfig({
     timeout: 90_000,
     expect: { timeout: 15_000 },
     use: {
-        baseURL: 'http://127.0.0.1:8771',
         // On GitHub nobody can look at the browser: what a failed test did and saw is kept with the run.
         trace: process.env.CI ? 'retain-on-failure' : 'off',
     },
-    projects: [{ name: 'chromium', use: { browserName: 'chromium' } }, ...others],
-    webServer: {
-        command: './e2e/serve.sh',
-        url: 'http://127.0.0.1:8771/admin/login',
-        reuseExistingServer: false,
-        timeout: 900_000,
-        env: { E2E_PASSWORD: PASSWORD },
-    },
+    projects: engines.flatMap(({ name, use }) => [
+        { name, testIgnore: 'themed/**', use: { ...use, baseURL: OWN_PAGES } },
+        { name: `${name}-themed`, testMatch: 'themed/**', use: { ...use, baseURL: THEMED } },
+    ]),
+    webServer: [
+        started('./e2e/serve.sh', OWN_PAGES),
+        // What the theme draws is kept, as visitors get it.
+        started('./e2e/serve.sh themed', THEMED, { E2E_KEEP_PAGES: '1' }),
+    ],
 });

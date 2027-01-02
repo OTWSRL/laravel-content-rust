@@ -4,6 +4,9 @@
 #   ./e2e/serve.sh           draws its own pages, on port 8771
 #   ./e2e/serve.sh themed    has a theme in front (site/themes/aurora) and something to read, on port 8775
 #
+# What is changed in the folder of the theme shows at the next reload. With E2E_KEEP_PAGES=1 the pages are as visitors get
+# them, each drawn once and kept, as the browser tests have it.
+#
 # It empties the database it runs on. So where it runs is not something it can be told: it runs
 # on its own SQLite file, or, with E2E_DATABASE set to postgres, mysql or mariadb, on the
 # database named content_e2e or themed_e2e on that server of tests/databases.yml, at the address
@@ -71,6 +74,9 @@ case "${E2E_DATABASE:-sqlite}" in
         ;;
 esac
 
+debug=true
+[ "${E2E_KEEP_PAGES:-}" != 1 ] || debug=false
+
 # Built, and found where cargo says it built it.
 bin=$(cd ../site && "$here/build.sh" "$name")
 
@@ -81,7 +87,7 @@ cat > "$run/.env" <<ENV
 APP_NAME="Content Site"
 APP_ENV=local
 APP_KEY=
-APP_DEBUG=true
+APP_DEBUG=$debug
 APP_URL=http://127.0.0.1:$port
 LOG_CHANNEL=stderr
 LOG_LEVEL=info
